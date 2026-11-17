@@ -124,6 +124,16 @@ def discover(root: Path = APPS_ROOT, *, app_id: str | None = None) -> dict[str, 
                 raise ValueError(f"Invalid scheduled action id: {app_id}/{action_id}")
             if not isinstance(action.get("name"), str) or not action["name"].strip():
                 raise ValueError(f"Missing scheduled action name: {app_id}/{action_id}")
+            # 动作契约版本：字符串主版本计数（^\d+$）；缺失或格式非法即发现失败，
+            # 让包被平台隔离而不是带着未声明契约的动作进入调度。
+            version = str(action.get("version") or "")
+            if not version:
+                raise ValueError(f"scheduled action {app_id}/{action_id} missing version")
+            if not re.fullmatch(r"\d+", version):
+                raise ValueError(
+                    f"Invalid scheduled action version (decimal major counter): "
+                    f"{app_id}/{action_id}: {version}"
+                )
             action["queue"] = action.get("queue") or backend.get("queue") or ""
             actions.append(action)
         if actions:
@@ -234,8 +244,9 @@ def load_symbol(reference):
 def scheduled_actions(manifests=None) -> list[dict]:
     """All schedulable actions declared by applications, in dependency order.
 
-    每项含全局唯一 full_id（<app_id>.<action_id>）、属主队列与四个符号引用；
-    由「定时任务」应用读取：创建时校验参数、派发时投递、结算时查询状态。
+    每项含全局唯一 full_id（<app_id>.<action_id>）、声明契约版本 version
+    （缺省 '1'）、属主队列与四个符号引用；由「定时任务」应用读取：
+    创建时校验参数、派发时投递、结算时查询状态。
     """
     manifests = manifests if manifests is not None else discover()
     actions = []
@@ -248,6 +259,7 @@ def scheduled_actions(manifests=None) -> list[dict]:
                     "action_id": action["id"],
                     "name": action["name"],
                     "description": action.get("description") or "",
+                    "version": str(action.get("version") or "1"),
                     "task": action["task"],
                     "queue": action["queue"],
                     "params_model": action.get("params_model"),

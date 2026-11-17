@@ -4214,6 +4214,32 @@ check_items:
     expected_count: 1
     require_rule_evaluation: false
   status: active
+- id: system.clock
+  version: 1
+  name: Device system clock
+  category: system
+  description: Capture the device system clock for audit and time-drift comparison.
+  result_mode: evidence_only
+  assessment_mode: evidence
+  canonical_contract:
+    entity_type: device
+    identity_dimensions:
+    - device_id
+    observations:
+    - observation_type: device.system.clock
+      semantic_type: state
+      canonical_field: system_clock
+    parser_field_vocabulary:
+      system_clock:
+        aliases:
+        - clock
+        - system_clock
+        - device_clock
+        observation_type: device.system.clock
+        role: state
+  report_projection: device_clock
+  applicability: {}
+
 implementations:
 - id: h3c-device-version
   version: 2
@@ -4671,6 +4697,21 @@ implementations:
     vendor: H3C
   commands:
   - command: display mac-address count
+    priority: 100
+  collector: cli
+  parser_requirement: evidence_only
+  template_scope: null
+  selection_priority: 100
+  status: active
+- id: huawei-display-clock
+  version: 1
+  name: Huawei display clock raw text
+  check_item_ids:
+  - system.clock
+  match:
+    vendor: Huawei
+  commands:
+  - command: display clock
     priority: 100
   collector: cli
   parser_requirement: evidence_only

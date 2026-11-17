@@ -42,6 +42,19 @@
 .schd-divider { color: #a7afbb; }
 .schd-title { color: #434d5e; font-size: 13px; font-weight: 500; }
 .schd-toolbar-right { display: flex; align-items: center; gap: 14px; }
+
+/* 调度器心跳横幅 */
+.schd-alert-banner {
+  width: calc(100% - 48px);
+  margin: 0 auto 16px;
+}
+.schd-alert-banner .ant-alert {
+  border-radius: 12px;
+  border: 1px solid #ffe3a3;
+  background: #fff9e8;
+  box-shadow: 0 4px 16px -10px #b3741e40;
+}
+.schd-alert-banner .ant-alert-message { color: #8c5a00; font-weight: 500; }
 .schd-account {
   width: 30px;
   height: 30px;
@@ -125,6 +138,10 @@
 }
 .schd-side-note .anticon { margin-top: 3px; color: #8095af; }
 .schd-side-note b { color: #596b83; font-weight: 500; }
+.schd-side-note + .schd-side-note { margin-top: 12px; }
+.schd-side-note.is-stale,
+.schd-side-note.is-stale .anticon { color: #ad6800; }
+.schd-side-note.is-stale b { color: #ad6800; }
 
 .schd-main { min-width: 0; padding: 34px 42px 28px; }
 .schd-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
@@ -137,7 +154,18 @@
 .schd-stat b { font-size: 21px; font-weight: 500; color: #33435a; margin-right: 6px; font-variant-numeric: tabular-nums; }
 .schd-stat b.is-danger { color: #a33427; }
 
-.schd-table-tools { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.schd-table-tools { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
+.schd-tools-left { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+.schd-tools-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.schd-tz-note {
+  font-size: 11.5px;
+  color: #1d4f91;
+  background: #eaf2ff;
+  border: 1px solid #d0e3fa;
+  border-radius: 999px;
+  padding: 4px 11px;
+  white-space: nowrap;
+}
 .schd-search { max-width: 260px; border-color: transparent; background: #f5f7fa; border-radius: 8px; }
 .schd-search:hover, .schd-search:focus-within { background: #eff3f8; }
 .schd-modes { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: #dde3ec; }
@@ -173,6 +201,26 @@
 .schd-num { font-variant-numeric: tabular-nums; }
 .schd-dim { color: #929db0; }
 .schd-row-actions { display: inline-flex; gap: 2px; }
+
+/* 系统自动暂停（paused_reason）警示与迁移引导 */
+.schd-paused-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.schd-paused-row .schd-paused-tag { margin-inline-end: 0; }
+.schd-migrate-btn { padding-inline-start: 0; font-size: 12px; }
+
+/* 手动触发徽标 */
+.schd-run-trigger {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 7px;
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #8c5a00;
+  background: #fff7e6;
+  border: 1px solid #ffe0a3;
+}
 
 .schd-badge {
   display: inline-flex;
@@ -255,6 +303,35 @@
   color: #2e3f57;
 }
 .schd-switch-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #242b38; }
+.schd-policy-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+.schd-policy-grid .schd-label { margin-bottom: 8px; }
+
+/* 操作审计（执行历史抽屉底部） */
+.schd-audit-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--schd-line); }
+.schd-audit-title { font-size: 13px; font-weight: 600; color: #334157; margin-bottom: 10px; }
+.schd-audit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.schd-audit-item {
+  border: 1px solid var(--schd-hair);
+  background: #f8fafc;
+  border-radius: 9px;
+  padding: 9px 12px;
+}
+.schd-audit-meta { display: flex; align-items: center; gap: 10px; font-size: 12.5px; flex-wrap: wrap; }
+.schd-audit-action { color: #24344c; font-weight: 500; }
+.schd-audit-actor { color: var(--schd-muted-2); }
+.schd-audit-time { margin-left: auto; font-size: 11.5px; color: #929db0; }
+.schd-audit-detail {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--schd-muted);
+  line-height: 1.6;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.schd-audit-empty { font-size: 12px; color: #929db0; padding: 10px 0 2px; }
 .schd-notice {
   display: flex;
   gap: 10px;
@@ -271,7 +348,120 @@
 .schd-notice b { color: #425774; font-weight: 500; }
 .schd-drawer-footer { display: flex; justify-content: flex-end; gap: 10px; }
 
+/* mono 展示（full_id / cron_effective / 时区等次行） */
+.schd-mono {
+  font-family: SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.1px;
+}
+.schd-inline-code {
+  font-family: SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  color: #2e3f57;
+  background: #f5f7fa;
+  border: 1px solid #e4eaf2;
+  border-radius: 6px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.schd-version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1362c4;
+  background: #eaf2ff;
+  border: 1px solid #d0e3fa;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.schd-def-desc {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--schd-muted);
+  font-size: 12.5px;
+}
+
+/* 任务定义行展开详情（参数说明 + input_schema，只读） */
+.schd-def-detail { padding: 2px 6px 10px; }
+.schd-def-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--schd-muted);
+  margin-bottom: 14px;
+}
+.schd-def-meta code {
+  font-family: SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  color: #2e3f57;
+  background: #eef2f8;
+  border: 1px solid #e0e6ee;
+  border-radius: 6px;
+  padding: 1px 6px;
+  word-break: break-all;
+}
+.schd-def-block { margin-bottom: 14px; }
+.schd-def-block:last-child { margin-bottom: 0; }
+.schd-def-block-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334157;
+  margin-bottom: 8px;
+}
+.schd-def-params { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.schd-def-param {
+  border: 1px solid var(--schd-hair);
+  background: #f8fafc;
+  border-radius: 9px;
+  padding: 9px 12px;
+}
+.schd-def-param-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.schd-def-param-head code {
+  font-family: SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  color: #2e3f57;
+  background: #eef2f8;
+  border: 1px solid #e0e6ee;
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.schd-def-param-name { font-size: 12.5px; color: #334157; font-weight: 500; }
+.schd-widget-tag { margin-inline-end: 0; font-size: 11px; border-radius: 8px; }
+.schd-def-param-desc { margin-top: 6px; font-size: 12px; color: var(--schd-muted); line-height: 1.6; }
+.schd-def-empty { font-size: 12px; color: #929db0; }
+.schd-json {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  font-family: SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  background: #f5f7fa;
+  border: 1px solid #e4eaf2;
+  border-radius: 9px;
+  padding: 12px 14px;
+  color: #2e3f57;
+  white-space: pre;
+}
+
+/* 调度计划视图（连续失败警示） */
+.schd-fail-note {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #a33427;
+}
+
 @media (max-width: 1100px) {
   .schd-main { padding: 26px 24px 20px; }
   .schd-stat-strip { gap: 18px; }
+  .schd-policy-grid { grid-template-columns: 1fr; }
 }

@@ -35,6 +35,9 @@ backend:
   - id: launch_production
     name: 发起在线巡检
     description: 按巡检应用原始发起流程，定时提交一次生产巡检批次
+    # 动作契约版本：字符串主版本计数（^\d+$），仅破坏性参数变更才 bump；
+    # 与 scheduled_actions.ACTION_VERSION 保持一致。
+    version: '1'
     task: netops.scheduled.patrol_launch
     params_model: src.apps.inspection.backend.scheduled_actions:PatrolLaunchParams
     describe: src.apps.inspection.backend.scheduled_actions:describe_params

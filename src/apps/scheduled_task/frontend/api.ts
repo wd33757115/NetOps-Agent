@@ -15,6 +15,8 @@ export interface ScheduledTaskSchedule {
   label: string
 }
 
+export type ScheduledTaskRunStatus = 'dispatched' | 'success' | 'failed' | 'stopped' | 'skipped'
+
 export interface ScheduledTaskRun {
   id: string
   task_id: string
@@ -23,14 +25,21 @@ export interface ScheduledTaskRun {
   owner_name: string
   action_id?: string
   planned_at: string | null
-  status: 'dispatched' | 'success' | 'failed' | 'stopped'
+  status: ScheduledTaskRunStatus
   origin_ref: string | null
   started_at: string | null
   finished_at: string | null
   duration_ms: number | null
   summary: Record<string, unknown> | null
   error: string | null
+  trigger_type?: 'schedule' | 'manual'
 }
+
+/** 错过执行策略：调度器停摆恢复后，对错过时间窗的处理方式。 */
+export type MisfirePolicy = 'skip' | 'fire_once' | 'catch_up' | 'latest_only'
+
+/** 并发策略：上一次执行尚未完成时的处理方式。 */
+export type ConcurrencyPolicy = 'forbid' | 'allow'
 
 export interface ScheduledTask {
   id: string
@@ -44,11 +53,20 @@ export interface ScheduledTask {
   scope_summary: string
   enabled: boolean
   paused_at: string | null
+  /** 系统自动暂停原因（版本失配 / 身份失效 / 动作下线），null = 非系统暂停。 */
+  paused_reason: string | null
   last_fired_at: string | null
   next_fire_at: string | null
   created_at: string
   updated_at: string
   last_run: ScheduledTaskRun | null
+  misfire_policy?: MisfirePolicy
+  concurrency_policy?: ConcurrencyPolicy
+  timezone?: string
+  action_version?: string
+  consecutive_failures?: number
+  /** 任务的全部调度计划快照（主计划在前）。 */
+  schedules?: ScheduledTaskSchedule[]
 }
 
 export interface ScheduledTaskUpsert {
@@ -61,6 +79,93 @@ export interface ScheduledTaskUpsert {
   cron_expr?: string | null
   action_id: string
   params: Record<string, unknown>
+  misfire_policy?: MisfirePolicy
+  concurrency_policy?: ConcurrencyPolicy
+  timezone?: string
+}
+
+/** 调度器心跳（无行时后端返回 {}，字段均可缺省）。 */
+export interface SchedulerHealth {
+  instance?: string
+  last_dispatch_at?: string | null
+  last_sync_at?: string | null
+  dispatch_errors?: number
+  sync_errors?: number
+}
+
+/** 任务操作审计（创建/修改/暂停/恢复/删除/触发/管理员代操作）。 */
+export interface TaskAuditEntry {
+  id: string
+  actor_id: string
+  actor_name: string
+  action: string
+  task_id: string
+  detail: string | null
+  created_at: string
+}
+
+/** 任务定义的 JSON Schema 属性（带 x-widget / x-preview 平台扩展注解）。 */
+export interface TaskDefinitionSchemaProperty {
+  type?: string
+  title?: string
+  description?: string
+  'x-widget'?: string
+  'x-preview'?: unknown
+  [key: string]: unknown
+}
+
+/** 任务定义的 input_schema（JSON Schema 对象）。 */
+export interface TaskDefinitionInputSchema {
+  type?: string
+  properties?: Record<string, TaskDefinitionSchemaProperty>
+  required?: string[]
+  [key: string]: unknown
+}
+
+/** 平台注册表中的任务定义：由各应用在部署中声明，前端只读。 */
+export interface TaskDefinition {
+  full_id: string
+  app_id: string
+  action_id: string
+  name: string
+  description: string | null
+  version: string
+  /** Celery 调度入口任务路径。 */
+  task: string
+  /** 执行队列。 */
+  queue: string
+  input_schema: TaskDefinitionInputSchema
+  /** 引用该动作的定时任务数量。 */
+  refs: number
+}
+
+/** 调度计划（APScheduler job 快照；concurrency_policy 在 job 上，随行带出）。 */
+export interface SchedulePlan {
+  id: string
+  job_id: string
+  job_name: string
+  owner_name: string
+  name: string
+  schedule_kind: ScheduledTaskSchedule['kind']
+  time_of_day: string
+  weekday: number | null
+  month_day: number | null
+  cron_expr: string | null
+  cron_effective: string
+  frequency_label: string
+  timezone: string
+  misfire_policy: MisfirePolicy
+  concurrency_policy: ConcurrencyPolicy
+  enabled: boolean
+  next_fire_at: string | null
+  last_fired_at: string | null
+  consecutive_failures: number
+}
+
+/** 调度计划部分更新载荷（当前仅支持启停与错过策略）。 */
+export interface SchedulePlanPatch {
+  enabled?: boolean
+  misfire_policy?: string
 }
 
 export interface ScheduledTaskOverview {
@@ -86,7 +191,7 @@ export interface ScheduleEvent {
   frequency_label?: string
   scope_summary?: string
   status?: ScheduledTaskRun['status']
-  batch_id?: string | null
+  origin_ref?: string | null
   started_at?: string | null
   finished_at?: string | null
   duration_ms?: number | null
@@ -121,6 +226,18 @@ export const scheduledTaskApi = {
     (await api.get<{ items: ScheduledActionInfo[] }>(`${BASE}/actions/`)).data.items,
   overview: async (): Promise<ScheduledTaskOverview> =>
     (await api.get<ScheduledTaskOverview>(`${BASE}/overview/`)).data,
+  /** 任务列表；scope=all 仅管理员可用。 */
+  tasks: async (scope: 'mine' | 'all' = 'mine'): Promise<ScheduledTask[]> =>
+    (await api.get<{ items: ScheduledTask[] }>(`${BASE}/tasks/`, { params: { scope } })).data.items,
+  /** 平台任务定义注册表（由各应用在部署中声明，只读）。 */
+  definitions: async (): Promise<TaskDefinition[]> =>
+    (await api.get<{ items: TaskDefinition[] }>(`${BASE}/definitions/`)).data.items,
+  /** 调度计划列表；scope=all 仅管理员可用。 */
+  schedules: async (scope: 'mine' | 'all' = 'mine'): Promise<SchedulePlan[]> =>
+    (await api.get<{ items: SchedulePlan[] }>(`${BASE}/schedules/`, { params: { scope } })).data.items,
+  /** 部分更新调度计划（启停 / 错过策略）；返回更新后的计划。 */
+  updateSchedule: async (id: string, body: SchedulePlanPatch): Promise<SchedulePlan> =>
+    (await api.patch<SchedulePlan>(`${BASE}/schedules/${id}/`, body)).data,
   create: async (data: ScheduledTaskUpsert): Promise<ScheduledTask> =>
     (await api.post<ScheduledTask>(`${BASE}/tasks/`, data)).data,
   get: async (id: string): Promise<ScheduledTask> =>
@@ -134,19 +251,77 @@ export const scheduledTaskApi = {
     (await api.post<ScheduledTask>(`${BASE}/tasks/${id}/pause/`)).data,
   resume: async (id: string): Promise<ScheduledTask> =>
     (await api.post<ScheduledTask>(`${BASE}/tasks/${id}/resume/`)).data,
+  /** 手动触发一次执行；409 = 上次执行尚未完成（并发策略 forbid）。 */
+  trigger: async (id: string): Promise<ScheduledTaskRun> =>
+    (await api.post<ScheduledTaskRun>(`${BASE}/tasks/${id}/trigger/`)).data,
   runs: async (id: string, limit = 50): Promise<ScheduledTaskRun[]> =>
     (await api.get<{ items: ScheduledTaskRun[] }>(`${BASE}/tasks/${id}/runs/`, { params: { limit } })).data.items,
+  audit: async (id: string, limit = 50): Promise<TaskAuditEntry[]> =>
+    (await api.get<{ items: TaskAuditEntry[] }>(`${BASE}/tasks/${id}/audit/`, { params: { limit } })).data.items,
   myRuns: async (limit = 50): Promise<ScheduledTaskRun[]> =>
     (await api.get<{ items: ScheduledTaskRun[] }>(`${BASE}/runs/`, { params: { limit } })).data.items,
   calendar: async (start: string, end: string): Promise<ScheduleCalendar> =>
     (await api.get<ScheduleCalendar>(`${BASE}/calendar/`, { params: { start, end } })).data,
+  /** 调度器心跳；进程尚无心跳行时返回 {}。 */
+  health: async (): Promise<SchedulerHealth> =>
+    (await api.get<SchedulerHealth>(`${BASE}/health/`)).data,
+}
+
+/* ------------------------------------------------------------------ */
+/* 北京时间（UTC+8）统一时间格式化：平台约定所有展示时间均为北京时间。   */
+/* ------------------------------------------------------------------ */
+
+const BJ_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+export interface BjParts {
+  y: number
+  m: number
+  d: number
+  hh: string
+  mm: string
+  dateKey: string
+}
+
+/** 北京时区的日历字段：日程与任务列表的时间轴按北京时间展开。 */
+export function bjParts(iso: string | null | undefined): BjParts | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  const parts = Object.fromEntries(
+    BJ_FORMATTER.formatToParts(date).map((part) => [part.type, part.value]),
+  )
+  return {
+    y: Number(parts.year),
+    m: Number(parts.month),
+    d: Number(parts.day),
+    hh: parts.hour === '24' ? '00' : parts.hour,
+    mm: parts.minute,
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
+  }
+}
+
+/** 统一展示格式：`M 月 D 日 HH:mm`（北京时间）；withTime=false 时仅日期。 */
+export function fmtBj(iso: string | null | undefined, withTime = true): string {
+  const parts = bjParts(iso)
+  if (!parts) return '—'
+  const dateText = `${parts.m} 月 ${parts.d} 日`
+  return withTime ? `${dateText} ${parts.hh}:${parts.mm}` : dateText
 }
 
 /** 巡检范围：与巡检应用同一套设备数据与预检流程（原始设计）。 */
 export const patrolScopeApi = {
   devices: async (): Promise<ManagedDevice[]> => {
+    // inspectionDeviceApi.list 已返回响应 body（含 items），此处不再二次解包。
     const response = await inspectionDeviceApi.list({ status: 'active', limit: 500 })
-    return response.data?.items ?? []
+    return response.items ?? []
   },
   preview: async (payload: DevicePatrolLaunchRequest): Promise<DevicePatrolPreview> =>
     inspectionDeviceApi.previewPatrol(payload),

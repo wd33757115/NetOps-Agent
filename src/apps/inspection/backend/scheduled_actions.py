@@ -4,6 +4,21 @@
 （DevicePatrolLaunchRequest 同构），到期由本模块按巡检原始流程
 launch_patrol 提交批次；执行结果由巡检自行映射为调度器认可的通用终态
 （success / failed / stopped）。调度器不解析、不解释这些参数。
+
+动作契约版本（ACTION_VERSION，须与 app.yaml scheduled_actions 条目的
+version 声明一致）：字符串主版本计数（^\\d+$）。维护者契约——仅当参数
+发生破坏性变更（旧声明无法被新执行者解释）时才 bump；纯增量扩展不 bump。
+
+query_status 三态契约（调度器结算依据）：
+- 批次记录不存在 → 返回 {"found": False}；调度器按「缺失超时」策略处理
+  （超过 10 分钟仍缺失判 failed）；
+- 批次存在但未到终态（batch_status_projection 返回 None）→ 返回 None，
+  调度器继续等待；
+- 批次到达终态 → 返回 {"found": True, "status": 终态,
+  "origin_ref": batch_id, "summary": ..., "started_at": ...,
+  "finished_at": ..., "error": ..., "reason_code": ...}；reason_code 为
+  尽力提取的失败归因分类（authorization / device_failure / cancelled），
+  提取不到则省略该键。
 """
 
 from __future__ import annotations
@@ -22,6 +37,9 @@ log = get_logger(__name__)
 ACTION_ID = "launch_production"
 ACTION_NAME = "发起在线巡检"
 ACTION_DESCRIPTION = "按巡检应用原始发起流程，定时提交一次生产巡检批次"
+# 动作契约版本：与 app.yaml scheduled_actions[].version 保持一致；
+# 仅破坏性参数变更才 bump（维护者契约，见模块 docstring）。
+ACTION_VERSION = "1"
 
 TASK = "netops.scheduled.patrol_launch"
 PARAMS_MODEL = "src.apps.inspection.backend.scheduled_actions:PatrolLaunchParams"
@@ -84,7 +102,10 @@ def batch_status_projection(
     return None
 
 
-@celery.task(name=TASK)
+# acks_late + reject_on_worker_lost：worker 崩溃时消息重投；
+# request_id 由 (scheduled_task_id, planned_stamp) 确定性推导，重投幂等，
+# 不会重复建批次。
+@celery.task(name=TASK, acks_late=True, reject_on_worker_lost=True)
 def patrol_launch_task(owner_id: str, params: dict, origin: dict) -> dict:
     """到期动作：按巡检原始流程提交一次生产巡检批次。"""
     from fastapi import HTTPException
@@ -133,10 +154,67 @@ def patrol_launch_task(owner_id: str, params: dict, origin: dict) -> dict:
     }
 
 
-def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
-    """批次终态 → 调度器通用终态；仍在运行返回 None。
+# 失败归因关键词（尽力提取，大小写不敏感，命中即归类；供通知分类）。
+_REASON_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "authorization",
+        (
+            "authoriz",
+            "qualific",
+            "permission",
+            "forbidden",
+            "denied",
+            "credential",
+            "授权",
+            "权限",
+            "凭据",
+            "资质",
+        ),
+    ),
+    ("cancelled", ("cancel", "revok", "停止", "取消")),
+)
 
-    batch_id 由 (owner_id, request_id) 确定性推导，无需额外存储。
+
+def _classify_reason(text: str) -> str | None:
+    lowered = text.lower()
+    for category, keywords in _REASON_KEYWORDS:
+        if any(keyword in lowered for keyword in keywords):
+            return category
+    return None
+
+
+def _failure_reason_code(
+    dispatch_error: str | None, failure_codes: list[str], status: str
+) -> str | None:
+    """尽力把终态归因到通知分类；提取不到返回 None（调用方省略 reason_code）。
+
+    stopped → cancelled；failed 依次看批次 dispatch_error 与设备 failure_code：
+    dispatch_error 仅在命中关键词时归类（无法分类不强行归类），设备
+    failure_code 的存在本身即设备失败证据，未命中关键词归 device_failure。
+    """
+    if status == "stopped":
+        return "cancelled"
+    if status != "failed":
+        return None
+    if dispatch_error and dispatch_error.strip():
+        category = _classify_reason(dispatch_error)
+        if category:
+            return category
+    for code in failure_codes:
+        category = _classify_reason(code)
+        if category:
+            return category
+    return "device_failure" if failure_codes else None
+
+
+def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
+    """批次结算三态契约；batch_id 由 (owner_id, request_id) 确定性推导。
+
+    - 批次记录不存在 → {"found": False}（调度器按缺失超时策略：>10 分钟判 failed）
+    - 仍在运行（batch_status_projection 返回 None）→ None（调度器继续等待）
+    - 到达终态 → {"found": True, "status": ..., "origin_ref": batch_id,
+      "summary": ..., "started_at": ..., "finished_at": ..., "error": ...,
+      "reason_code": ...（尽力提取，提取不到省略）}
     """
     from src.infrastructure.db.models import PatrolBatchDeviceRecord, PatrolBatchRecord
     from src.infrastructure.db.postgres import get_db_session
@@ -149,7 +227,7 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
     with get_db_session() as db:
         batch = db.get(PatrolBatchRecord, batch_id)
         if batch is None:
-            return None
+            return {"found": False}
         counts: dict[str, int] = {}
         for status, total in (
             db.query(
@@ -168,11 +246,20 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
         )
         if status is None:
             return None
-        finished = batch.dispatch_completed_at
-        started = batch.created_at
-        return {
+        failure_codes = [
+            str(code)
+            for (code,) in db.query(PatrolBatchDeviceRecord.failure_code)
+            .filter(
+                PatrolBatchDeviceRecord.patrol_batch_id == batch_id,
+                PatrolBatchDeviceRecord.failure_code.isnot(None),
+            )
+            .all()
+            if code
+        ]
+        result = {
+            "found": True,
             "status": status,
-            "batch_id": batch_id,
+            "origin_ref": batch_id,
             "summary": {
                 "dispatch_status": str(batch.dispatch_status or "pending"),
                 "report_status": str(batch.report_status or "") if batch.report_status else None,
@@ -181,8 +268,8 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
                 "skipped_count": int(batch.skipped_count or 0),
                 "device_counts": counts,
             },
-            "started_at": started,
-            "finished_at": finished,
+            "started_at": batch.created_at,
+            "finished_at": batch.dispatch_completed_at,
             "error": None
             if status == "success"
             else f"失败 · {counts.get('failed', 0)} 台设备未通过"
@@ -191,3 +278,11 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
             if counts.get("cancelled")
             else f"批次终态 {batch.dispatch_status}",
         }
+        reason_code = _failure_reason_code(
+            str(batch.dispatch_error) if batch.dispatch_error else None,
+            failure_codes,
+            status,
+        )
+        if reason_code:
+            result["reason_code"] = reason_code
+        return result

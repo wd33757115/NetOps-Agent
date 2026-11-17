@@ -1,4 +1,4 @@
-"""定时任务应用 API：个人任务管理 + 平台日程聚合。"""
+"""定时任务应用 API：任务定义 + 个人任务/调度计划管理 + 平台日程聚合 + 调度可观测。"""
 
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +26,60 @@ class TaskUpsert(BaseModel):
     cron_expr: str | None = Field(default=None, max_length=64)
     action_id: str = Field(min_length=1, max_length=96)
     params: dict
+    # 可靠性策略（可选）：取值校验在服务层（非法 400，含时区 zoneinfo 校验）
+    misfire_policy: str | None = Field(default=None, max_length=16)
+    concurrency_policy: str | None = Field(default=None, max_length=16)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+class SchedulePatch(BaseModel):
+    """调度计划修改：v1 仅开放计划级启停与失补策略。"""
+
+    enabled: bool | None = None
+    misfire_policy: str | None = Field(default=None, max_length=16)
+
+
+@router.get("/definitions")
+def list_definitions(user: CurrentUser = Depends(app_user)):
+    """任务定义：注册表动作 + 存量任务引用计数与版本失配状态。"""
+    from .service import list_definitions as definitions
+
+    return {"items": definitions()}
+
+
+@router.get("/schedules")
+def list_schedules(
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    user: CurrentUser = Depends(app_user),
+):
+    """调度计划视图（next_fire_at 升序）；scope=all 仅管理员。"""
+    from .service import list_schedules as schedules
+
+    return {"items": schedules(user, scope)}
+
+
+@router.patch("/schedules/{schedule_id}")
+def update_schedule(schedule_id: str, data: SchedulePatch, user: CurrentUser = Depends(app_user)):
+    """计划级修改（enabled 切换 / misfire_policy，改后重算 next_fire_at）。"""
+    from .service import update_schedule as patch
+
+    return patch(user, schedule_id, data.model_dump(exclude_none=True))
+
+
+@router.post("/schedules/{schedule_id}/pause")
+def pause_schedule(schedule_id: str, user: CurrentUser = Depends(app_user)):
+    """计划级停用：禁用的计划不参与派发，作业状态不变。"""
+    from .service import pause_schedule as pause
+
+    return pause(user, schedule_id)
+
+
+@router.post("/schedules/{schedule_id}/resume")
+def resume_schedule(schedule_id: str, user: CurrentUser = Depends(app_user)):
+    """计划级恢复：重新计算未来槽位。"""
+    from .service import resume_schedule as resume
+
+    return resume(user, schedule_id)
 
 
 @router.get("/actions")
@@ -62,9 +116,22 @@ def overview(user: CurrentUser = Depends(app_user)):
     }
 
 
+@router.get("/health")
+def scheduler_health(user: CurrentUser = Depends(app_user)):
+    """调度器心跳单行（无行返回空对象；stale 由前端按 updated_at 计算）。"""
+    from .service import scheduler_health as health
+
+    return health()
+
+
 @router.get("/tasks")
-def list_my_tasks(user: CurrentUser = Depends(app_user)):
-    return {"items": list_tasks(user)}
+def list_my_tasks(
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    user: CurrentUser = Depends(app_user),
+):
+    from .service import list_tasks
+
+    return {"items": list_tasks(user, scope)}
 
 
 @router.post("/tasks")
@@ -108,6 +175,22 @@ def resume_task(task_id: str, user: CurrentUser = Depends(app_user)):
     from .service import resume_task as resume
 
     return resume(user, task_id)
+
+
+@router.post("/tasks/{task_id}/trigger")
+def trigger_task(task_id: str, user: CurrentUser = Depends(app_user)):
+    """手动触发一次执行（绕开分钟级幂等，每次都真实执行）。"""
+    from .service import trigger_task
+
+    return trigger_task(user, task_id)
+
+
+@router.get("/tasks/{task_id}/audit")
+def task_audit(task_id: str, user: CurrentUser = Depends(app_user)):
+    """任务操作审计（最近 50 条，倒序）。"""
+    from .service import task_audit as audit
+
+    return {"items": audit(user, task_id)}
 
 
 @router.get("/tasks/{task_id}/runs")

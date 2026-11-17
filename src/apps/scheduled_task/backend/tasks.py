@@ -19,6 +19,13 @@ def dispatch_due_task() -> dict[str, Any]:
         return {"success": False, "fired": 0}
     if result.get("fired"):
         log.info("scheduled_task dispatched %s due task(s)", result["fired"])
+    if result.get("skipped") or result.get("system_paused") or result.get("dispatch_errors"):
+        log.info(
+            "scheduled_task dispatch tick skipped=%s system_paused=%s dispatch_errors=%s",
+            result.get("skipped"),
+            result.get("system_paused"),
+            result.get("dispatch_errors"),
+        )
     return {"success": True, **result}
 
 
@@ -31,4 +38,6 @@ def sync_runs_task() -> dict[str, Any]:
     except Exception:
         log.exception("scheduled_task sync_runs failed")
         return {"success": False, "updated": 0}
+    if result.get("sync_errors"):
+        log.info("scheduled_task sync tick had %s status_query error(s)", result["sync_errors"])
     return {"success": True, **result}

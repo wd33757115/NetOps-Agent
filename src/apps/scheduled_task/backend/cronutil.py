@@ -2,7 +2,8 @@
 
 解析与校验委托 celery 自带的 crontab_parser（celery.schedules.schedules），
 不做自研 cron 方言；预设（每天/每周/每月）编译成标准 5 段 cron 表达式，
-槽位推进复用已验证的日跳格循环。所有墙上时间为北京时间（平台约定）。
+槽位推进复用已验证的日跳格循环。墙上时间按传入时区解释（默认北京，
+平台约定；服务层为每任务传入 ZoneInfo）。
 """
 
 import re
@@ -125,11 +126,12 @@ def parse(expr: str) -> dict:
     return parsed
 
 
-def _as_beijing(moment: datetime) -> datetime:
-    """naive 视为北京墙上时间；aware 统一换算到北京时区。"""
+def _as_beijing(moment: datetime, tz=None) -> datetime:
+    """naive 视为该时区（默认北京）墙上时间；aware 统一换算到该时区。"""
+    zone = tz or BEIJING
     if moment.tzinfo is None:
-        return moment.replace(tzinfo=BEIJING)
-    return moment.astimezone(BEIJING)
+        return moment.replace(tzinfo=zone)
+    return moment.astimezone(zone)
 
 
 def _cron_dow(moment: datetime) -> int:
@@ -137,17 +139,18 @@ def _cron_dow(moment: datetime) -> int:
     return (moment.weekday() + 1) % 7
 
 
-def next_after(expr: str, after: datetime | None = None) -> datetime:
-    """表达式在 after 之后的下一个触发时刻（北京时间，naive）。"""
+def next_after(expr: str, after: datetime | None = None, tz=None) -> datetime:
+    """表达式在 after 之后的下一个触发时刻（该时区墙上时间，naive；默认北京）。"""
+    zone = tz or BEIJING
     fields = parse(expr)
-    moment = _as_beijing(after or datetime.now(BEIJING)).replace(
+    moment = _as_beijing(after or datetime.now(zone), tz).replace(
         second=0, microsecond=0
     ) + timedelta(minutes=1)
     limit = moment + timedelta(days=366 * 5)
     while moment < limit:
         if moment.month not in fields["month"]:
             year, month = (moment.year + 1, 1) if moment.month == 12 else (moment.year, moment.month + 1)
-            moment = datetime(year, month, 1, tzinfo=BEIJING)
+            moment = datetime(year, month, 1, tzinfo=zone)
             continue
         day_ok = moment.day in fields["dom"]
         dow_ok = _cron_dow(moment) in fields["dow"]
@@ -172,16 +175,16 @@ def next_after(expr: str, after: datetime | None = None) -> datetime:
     raise CronError("cron 表达式在五年内没有可执行的时点")
 
 
-def occurrences_between(expr: str, start: datetime, end: datetime) -> list[datetime]:
-    """[start, end] 窗口内的全部触发时刻（北京时间，naive，升序）。"""
+def occurrences_between(expr: str, start: datetime, end: datetime, tz=None) -> list[datetime]:
+    """[start, end] 窗口内的全部触发时刻（该时区墙上时间，naive，升序）。"""
     result: list[datetime] = []
-    cursor = _as_beijing(start).replace(second=0, microsecond=0)
-    limit = _as_beijing(end).replace(tzinfo=None)
+    cursor = _as_beijing(start, tz).replace(second=0, microsecond=0)
+    limit = _as_beijing(end, tz).replace(tzinfo=None)
     guard = 0
     while guard < 1500:
         guard += 1
         try:
-            moment = next_after(expr, cursor - timedelta(minutes=1))
+            moment = next_after(expr, cursor - timedelta(minutes=1), tz)
         except CronError:
             break
         if moment > limit:

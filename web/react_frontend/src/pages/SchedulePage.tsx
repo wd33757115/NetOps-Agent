@@ -10,6 +10,8 @@ import {
 } from '@ant-design/icons'
 import { useAuth } from '../context/AuthContext'
 import {
+  bjParts,
+  fmtBj,
   scheduledTaskApi,
   type ScheduleEvent,
 } from '../../../../src/apps/scheduled_task/frontend/api'
@@ -17,7 +19,7 @@ import './SchedulePage.css'
 
 const WEEKDAY_HEADERS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
-type StatusFilter = 'all' | 'planned' | 'success' | 'failed' | 'stopped'
+type StatusFilter = 'all' | 'planned' | 'success' | 'failed' | 'stopped' | 'skipped'
 
 interface GridCell {
   key: string
@@ -33,39 +35,7 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
   success: { label: '成功', className: 'evt-done' },
   failed: { label: '失败', className: 'evt-fail' },
   stopped: { label: '已停止', className: 'evt-stopped' },
-}
-
-/** 北京时区的日历字段：日程的时间轴按北京时间展开。 */
-function bjParts(iso: string | null | undefined) {
-  if (!iso) return null
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  const formatter = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-  const parts = Object.fromEntries(
-    formatter.formatToParts(date).map((part) => [part.type, part.value]),
-  )
-  return {
-    y: Number(parts.year),
-    m: Number(parts.month),
-    d: Number(parts.day),
-    hh: parts.hour === '24' ? '00' : parts.hour,
-    mm: parts.minute,
-    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
-  }
-}
-
-function fmtBj(iso: string | null | undefined): string {
-  const parts = bjParts(iso)
-  if (!parts) return '—'
-  return `${parts.m} 月 ${parts.d} 日 ${parts.hh}:${parts.mm}`
+  skipped: { label: '已跳过', className: 'evt-stopped' },
 }
 
 function fmtDuration(ms: number | null | undefined): string {
@@ -221,7 +191,10 @@ export default function SchedulePage() {
         <div>
           <div className="schedule-eyebrow">PLATFORM SCHEDULE</div>
           <h1>日程</h1>
-          <p>平台共享 · 汇总所有用户的定时巡检计划与执行结果，全员可观测</p>
+          <p>
+            平台共享 · 汇总所有用户的定时巡检计划与执行结果，全员可观测
+            <span className="schedule-tz-note">时间为北京时间（UTC+8）</span>
+          </p>
         </div>
       </header>
 
@@ -279,12 +252,14 @@ export default function SchedulePage() {
             <option value="success">已完成</option>
             <option value="failed">失败</option>
             <option value="stopped">已停止</option>
+            <option value="skipped">已跳过</option>
           </select>
           <div className="schedule-legend">
             <span><i className="dot dot-plan" />计划中</span>
             <span><i className="dot dot-done" />已完成</span>
             <span><i className="dot dot-fail" />失败</span>
             <span><i className="dot dot-stopped" />已停止</span>
+            <span><i className="dot dot-skipped" />已跳过</span>
           </div>
         </div>
       </div>

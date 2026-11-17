@@ -2,6 +2,14 @@ catalog_id: netops.canonical-observations
 catalog_version: 9
 status: active
 observation_types:
+- id: device.system.clock
+  description: Device system clock reading for audit and time-drift comparison.
+  semantic_type: state
+  value_types:
+  - text
+  dimensions: []
+  assessment_roles:
+  - evidence
 - id: device.software.version
   description: Device operating-system software version as an inventory fact.
   semantic_type: state

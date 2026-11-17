@@ -23,6 +23,19 @@
 .schedule-eyebrow { font-size: 11px; color: var(--cal-muted-2); letter-spacing: 0.7px; margin-bottom: 9px; }
 .schedule-head h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.8px; color: #202836; }
 .schedule-head p { margin: 7px 0 0; font-size: 12.5px; color: var(--cal-muted); }
+.schedule-tz-note {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #eaf2ff;
+  border: 1px solid #d0e3fa;
+  color: #1362c4;
+  font-size: 11px;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
 
 .schedule-toolbar {
   display: flex;
@@ -81,6 +94,7 @@
 .dot-done { background: #34c759; }
 .dot-fail { background: #d0453c; }
 .dot-stopped { background: #5d6c82; }
+.dot-skipped { background: #9aa7b8; }
 
 .schedule-loading { flex: 1; display: grid; place-items: center; }
 

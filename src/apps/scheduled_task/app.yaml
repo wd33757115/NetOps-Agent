@@ -27,10 +27,13 @@ frontend:
 database:
   mode: package
   migrations: migrations
-  head: scheduled_task_0002
+  head: scheduled_task_0004
   tables:
   - app_scheduled_task_tasks
+  - app_scheduled_task_job_schedules
   - app_scheduled_task_runs
+  - app_scheduled_task_scheduler_health
+  - app_scheduled_task_job_audit_logs
 lifecycle:
   drain: src.apps.scheduled_task.backend.lifecycle:drain
   pending: src.apps.scheduled_task.backend.lifecycle:pending
