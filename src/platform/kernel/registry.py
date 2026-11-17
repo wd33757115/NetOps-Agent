@@ -114,13 +114,28 @@ def discover(root: Path = APPS_ROOT, *, app_id: str | None = None) -> dict[str, 
         for key in ("name", "icon"):
             if not isinstance(data.get(key), str) or not data[key].strip():
                 raise ValueError(f"Missing {key}: {app_id}")
+        backend = data["backend"]
+        actions = []
+        for action in backend.get("scheduled_actions") or []:
+            if not isinstance(action, dict):
+                raise ValueError(f"Invalid scheduled action entry: {app_id}")
+            action_id = str(action.get("id") or "")
+            if not re.fullmatch(r"[a-z][a-z0-9_-]*", action_id):
+                raise ValueError(f"Invalid scheduled action id: {app_id}/{action_id}")
+            if not isinstance(action.get("name"), str) or not action["name"].strip():
+                raise ValueError(f"Missing scheduled action name: {app_id}/{action_id}")
+            action["queue"] = action.get("queue") or backend.get("queue") or ""
+            actions.append(action)
+        if actions:
+            data["backend"]["scheduled_actions"] = actions
+            if not re.fullmatch(r"[a-zA-Z0-9_.-]+", data["backend"].get("queue", "")):
+                raise ValueError(f"Invalid task queue: {app_id}")
         entry = (path.parent / data["frontend"]["entry"]).resolve()
         if not entry.is_relative_to(path.parent.resolve()) or not entry.is_file():
             raise ValueError(f"Invalid frontend entry: {app_id}")
         flag = data["frontend"].get("enabled_env")
         if flag and not re.fullmatch(r"VITE_[A-Z0-9_]+", flag):
             raise ValueError(f"Invalid frontend feature flag: {app_id}")
-        backend = data["backend"]
         symbols = [backend["router"], *backend.get("task_modules", [])]
         database = data.get("database", {"mode": "none"})
         if database.get("bootstrap"):
@@ -129,6 +144,11 @@ def discover(root: Path = APPS_ROOT, *, app_id: str | None = None) -> dict[str, 
             symbols.append(database["bootstrap"])
         if data.get("agent", {}).get("tools"):
             symbols.append(data["agent"]["tools"])
+        for action in data["backend"].get("scheduled_actions") or []:
+            # task 是 celery 任务名（非 python 符号）；其余三个是包内 python 符号
+            for key in ("params_model", "describe", "status_query"):
+                if action.get(key):
+                    symbols.append(action[key])
         if data.get("workflow", {}).get("actions"):
             symbols.append(data["workflow"]["actions"])
         lifecycle = data.get("lifecycle", {})
@@ -209,6 +229,33 @@ def discover(root: Path = APPS_ROOT, *, app_id: str | None = None) -> dict[str, 
 def load_symbol(reference):
     module, name = reference.split(":", 1)
     return getattr(importlib.import_module(module), name)
+
+
+def scheduled_actions(manifests=None) -> list[dict]:
+    """All schedulable actions declared by applications, in dependency order.
+
+    每项含全局唯一 full_id（<app_id>.<action_id>）、属主队列与四个符号引用；
+    由「定时任务」应用读取：创建时校验参数、派发时投递、结算时查询状态。
+    """
+    manifests = manifests if manifests is not None else discover()
+    actions = []
+    for manifest in manifests.values():
+        for action in manifest.data["backend"].get("scheduled_actions") or []:
+            actions.append(
+                {
+                    "full_id": f"{manifest.id}.{action['id']}",
+                    "app_id": manifest.id,
+                    "action_id": action["id"],
+                    "name": action["name"],
+                    "description": action.get("description") or "",
+                    "task": action["task"],
+                    "queue": action["queue"],
+                    "params_model": action.get("params_model"),
+                    "describe": action.get("describe"),
+                    "status_query": action.get("status_query"),
+                }
+            )
+    return actions
 
 
 def migrated_skill_app(skill_name):

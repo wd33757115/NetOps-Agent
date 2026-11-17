@@ -36,6 +36,7 @@ def deployment_decision(app_id, manifests=None):
 
 
 def decision(user, app_id, *, manifests=None):
+    manifests = manifests if manifests is not None else discover(app_id=app_id)
     code = deployment_decision(app_id, manifests)
     if code != 200:
         return code
@@ -45,6 +46,11 @@ def decision(user, app_id, *, manifests=None):
     user = get_user_model().objects.filter(pk=user.pk, is_active=True).first()
     if user is None:
         return 401
+    manifest = manifests.get(app_id)
+    if manifest is not None and manifest.data.get("access") == "all-users":
+        # 平台共享应用（如「日程」）：已认证用户即可观测；应用内部接口
+        # 仍按用户归属做读写校验，这里的放行只解决"可见性"。
+        return 200
     if get_user_role(user) == "admin":
         return 200
     return (
