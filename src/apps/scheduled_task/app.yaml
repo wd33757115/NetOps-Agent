@@ -1,0 +1,36 @@
+manifest_version: 1
+id: scheduled-task
+name: 定时任务
+version: 0.1.0
+platform_api: '>=1.0,<2.0'
+icon: clock
+access: all-users
+dependencies:
+  inspection: '>=1.4.0,<2.0.0'
+backend:
+  router: src.apps.scheduled_task.backend.api:router
+  task_modules:
+  - src.apps.scheduled_task.backend.tasks
+  task_names:
+  - app.scheduled_task.dispatch_due
+  - app.scheduled_task.sync_runs
+  queue: app.scheduled_task
+  schedules:
+  - name: dispatch-due
+    task: app.scheduled_task.dispatch_due
+    seconds: 30
+  - name: sync-runs
+    task: app.scheduled_task.sync_runs
+    seconds: 60
+frontend:
+  entry: frontend/index.tsx
+database:
+  mode: package
+  migrations: migrations
+  head: scheduled_task_0002
+  tables:
+  - app_scheduled_task_tasks
+  - app_scheduled_task_runs
+lifecycle:
+  drain: src.apps.scheduled_task.backend.lifecycle:drain
+  pending: src.apps.scheduled_task.backend.lifecycle:pending
