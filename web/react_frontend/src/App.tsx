@@ -26,6 +26,7 @@ const WorkbenchPage = React.lazy(() => import('./pages/WorkbenchPage'))
 const PatrolAppPage = React.lazy(() => import('./pages/PatrolAppPage'))
 const PatrolRulesAppPage = React.lazy(() => import('./pages/PatrolRulesAppPage'))
 const RuleAssetSourceJobDetailPage = React.lazy(() => import('./pages/RuleAssetSourceJobDetailPage'))
+const SchedulePage = React.lazy(() => import('./pages/SchedulePage'))
 
 const pageFallback = (
   <div className="grok-page-loading" role="status" aria-label="页面加载中">
@@ -59,6 +60,7 @@ const App: React.FC = () => {
               <Route key={`${app.id}/${path}`} path={`apps/${app.id}${path ? '/' + path : ''}`} element={<PackageRoute appId={app.id}><Page /></PackageRoute>} />
             )))}
             <Route path="skills" element={<SkillsPage />} />
+            <Route path="schedule" element={<SchedulePage />} />
             <Route path="workbench" element={workbenchEnabled ? <WorkbenchPage /> : <Navigate to="/chat" replace />} />
             <Route path="apps/patrol" element={<BusinessRoute><PackageRoute appId="inspection"><PatrolAppPage /></PackageRoute></BusinessRoute>} />
             <Route path="apps/patrol-rules" element={<BusinessRoute><PackageRoute appId="rule-governance"><PatrolRulesAppPage /></PackageRoute></BusinessRoute>} />

@@ -42,7 +42,7 @@ export function AppGlyph({ id }: { id?: string }) {
   const symbol = id ? findApp(id)?.symbol : undefined;
   return (
     <span
-      className={`desktop-glyph ${symbol === "shield" ? "is-firewall" : symbol === "radar" ? "is-patrol" : symbol === "document" ? "is-document" : id ? "is-rules" : "is-folder"}`}
+      className={`desktop-glyph ${symbol === "shield" ? "is-firewall" : symbol === "radar" ? "is-patrol" : symbol === "document" ? "is-document" : symbol === "clock" ? "is-clock" : id ? "is-rules" : "is-folder"}`}
     >
       <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
         {!id ? (
@@ -106,6 +106,8 @@ export function AppGlyph({ id }: { id?: string }) {
             <circle cx="20" cy="40" r="3" fill="#b1ffdd" />
             <circle cx="42" cy="39" r="2" fill="#b1ffdd" />
           </>
+        ) : symbol === "clock" ? (
+          <><circle cx="32" cy="32" r="22" fill="white" fillOpacity=".95" /><path d="M32 20v12l8 5" stroke="#9a5b00" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" /><path d="M32 8a24 24 0 0 1 17 7" stroke="white" strokeWidth="3" strokeLinecap="round" /></>
         ) : (
           <>
             <rect

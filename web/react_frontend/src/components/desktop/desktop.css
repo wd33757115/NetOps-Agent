@@ -184,6 +184,7 @@
 }
 .desktop-glyph.is-document { background: linear-gradient(155deg, #74bdff, #3979d1 60%, #275eae); }
 .desktop-glyph.is-firewall { background: linear-gradient(155deg, #85b4e4, #447bb7 65%, #326298); }
+.desktop-glyph.is-clock { background: linear-gradient(155deg, #ffd98a, #f0a63f 52%, #c97e22); }
 .desktop-glyph.is-folder {
   background: none;
   box-shadow: none;

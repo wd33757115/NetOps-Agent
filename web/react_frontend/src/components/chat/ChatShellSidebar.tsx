@@ -7,6 +7,7 @@ import {
   SearchOutlined,
   EditOutlined,
   AppstoreOutlined,
+  CalendarOutlined,
   CloudOutlined,
   TeamOutlined,
   LogoutOutlined,
@@ -104,6 +105,7 @@ const ChatShellSidebar: React.FC<ChatShellSidebarProps> = ({ embedded = false, o
     () => [
       { key: 'search', icon: <SearchOutlined />, label: '搜索', action: 'search' as const },
       { key: 'new-chat', icon: <EditOutlined />, label: '新建聊天', action: 'new-chat' as const },
+      { key: '/schedule', icon: <CalendarOutlined />, label: '日程', action: 'route' as const },
       ...(workbenchEnabled ? [{ key: '/workbench', icon: <AppstoreOutlined />, label: '工作台', action: 'route' as const }] : []),
       { key: '/skills', icon: <AppstoreOutlined />, label: 'Skills', action: 'route' as const },
       { key: '/storage', icon: <CloudOutlined />, label: '网盘', action: 'route' as const },
