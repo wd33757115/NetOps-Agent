@@ -553,6 +553,66 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       }
     });
   };
+  const cancelPatrolBatchDevice = useMutation(({
+    batchId,
+    deviceId,
+    reason
+  }: {
+    batchId: string;
+    deviceId: string;
+    reason: string;
+  }) => workflowApi.cancelPatrolBatchDevice(batchId, deviceId, {
+    reason
+  }), {
+    onSuccess: async result => {
+      if (result.finalization_errors?.length) {
+        message.warning(`设备已标记停止，但结算未完成：${result.finalization_errors.map(item => item.device_id).join('、')}`);
+      } else {
+        message.success('设备已停止：未启动的任务已撤销，执行中的任务将在当前命令执行完后中断');
+      }
+      await Promise.all([refetchPatrolBatches(), refetchActiveBatchRuns(), refetchActiveBatchResultSummary()]);
+    },
+    onError: (error: any) => message.error(extractErrorMessage(error, '停止设备失败'))
+  });
+  const confirmCancelPatrolBatchDevice = (batchId: string, deviceId: string, deviceName: string) => {
+    let reason = '';
+    Modal.confirm({
+      title: `停止设备 ${deviceName || deviceId}`,
+      icon: <StopOutlined />,
+      content: <Space direction="vertical" size={8} style={{
+        width: '100%'
+      }}>
+          <Typography.Text type="secondary">停止后：</Typography.Text>
+          <Typography.Text type="secondary">
+            · 该设备未启动的任务立即取消，不再发起采集；
+            <br />
+            · 正在执行的命令将在当前命令执行完后中断，已完成的命令结果保留；
+            <br />
+            · 已采集数据保留并计入批次报告，执行结果写入「日程」。
+          </Typography.Text>
+          <Input.TextArea rows={3} maxLength={1000} showCount placeholder="请输入停止原因（必填）" onChange={event => {
+          reason = event.target.value;
+        }} />
+        </Space>,
+      okText: '确认停止',
+      okButtonProps: {
+        danger: true
+      },
+      cancelText: '取消',
+      onOk: async () => {
+        const normalized = reason.trim();
+        if (normalized.length < 3) {
+          message.warning('请输入至少 3 个字符的停止原因');
+          throw new Error('cancellation reason is required');
+        }
+        await cancelPatrolBatchDevice.mutateAsync({
+          batchId,
+          deviceId,
+          reason: normalized
+        });
+      }
+    });
+  };
   const archivePatrolBatch = useMutation((batchId: string) => workflowApi.archivePatrolBatch(batchId, {
     reason: 'manual archive from Device Management'
   }), {
@@ -1009,7 +1069,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       <Tabs activeKey={"patrol"} renderTabBar={() => <></>} items={[{
       key: 'patrol',
       label: '巡检运行',
-      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchEvidencePackage={batchId => exportPatrolBatchEvidencePackage.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => refetchActiveBatchRuns()} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
+      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onCancelBatchDevice={confirmCancelPatrolBatchDevice} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchEvidencePackage={batchId => exportPatrolBatchEvidencePackage.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => refetchActiveBatchRuns()} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
         updateBatchHistoryQuery({
           patrol_batch_id: undefined,
           batch_page: pageSize === batchHistoryPageSize ? page : 1,

@@ -523,6 +523,104 @@ async def cancel_patrol_batch(
     }
 
 
+@router.post("/runs/patrol-batches/{patrol_batch_id}/devices/{device_id}/cancel")
+async def cancel_patrol_batch_device(
+    patrol_batch_id: str,
+    device_id: str,
+    request: PatrolBatchCancelRequest,
+    user: CurrentUser | None = Depends(app_user),
+):
+    """停止批次内的单台设备：未启动的任务撤销、执行中的在检查点中断。
+
+    批次状态不直接置为 cancelled，由 finalize/reconcile 依据剩余设备收敛。
+    """
+    reason = request.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(
+            status_code=422,
+            detail="cancellation reason must contain at least 3 non-space characters",
+        )
+    actor = user.user_id if user else "system"
+    repository = PatrolBatchManifestRepository()
+    dispatch_result = repository.cancel_dispatch(
+        patrol_batch_id,
+        actor=actor,
+        reason=reason,
+        device_ids=[device_id],
+    )
+    if dispatch_result is None:
+        raise HTTPException(status_code=404, detail="patrol batch not found")
+    if dispatch_result.get("blocked_reason") == "archived":
+        raise HTTPException(
+            status_code=409,
+            detail="patrol batch is archived; restore it before cancellation",
+        )
+    if dispatch_result.get("blocked_reason") == "device_not_found":
+        raise HTTPException(status_code=404, detail="device not found in patrol batch")
+    if not dispatch_result.get("changed") and not dispatch_result.get("cancellable"):
+        raise HTTPException(
+            status_code=409,
+            detail="device has no active or pending work to cancel",
+        )
+
+    revoked_task_ids: list[str] = []
+    try:
+        from src.core.celery_tasks.celery_app import celery
+
+        for task_id in dispatch_result.get("celery_task_ids", []):
+            celery.control.revoke(str(task_id), terminate=False)
+            revoked_task_ids.append(str(task_id))
+    except Exception:
+        pass
+
+    finalization_errors: list[dict[str, str]] = []
+    if dispatch_result.get("runtime_manifest_id") and dispatch_result.get("device_ids"):
+        from src.core.check_items import CheckItemRunFinalizer
+
+        finalizer = CheckItemRunFinalizer()
+        for cancelled_device in dispatch_result.get("device_ids", []):
+            try:
+                finalizer.fail_device(
+                    patrol_batch_id=patrol_batch_id,
+                    device_id=str(cancelled_device),
+                    reason_code="patrol_batch_cancelled",
+                    status="cancelled",
+                    evidence_refs=tuple(sorted(revoked_task_ids)),
+                )
+            except Exception as exc:
+                finalization_errors.append({"device_id": str(cancelled_device), "error": str(exc)})
+
+    request_terminal_report(
+        patrol_batch_id,
+    )
+    try:
+        from src.core.patrol.batch_events import publish_patrol_batch_event
+
+        publish_patrol_batch_event(
+            {
+                "type": "batch_device_cancelled",
+                "patrol_batch_id": patrol_batch_id,
+                "device_id": device_id,
+                "cancelled_by": actor,
+                "reason": reason,
+            }
+        )
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "patrol_batch_id": patrol_batch_id,
+        "device_id": device_id,
+        "status": "cancelled",
+        "cancelled_at": dispatch_result.get("cancelled_at") or _now_iso(),
+        "cancelled_by": actor,
+        "reason": reason,
+        "revoked_task_count": len(revoked_task_ids),
+        "finalization_errors": finalization_errors,
+    }
+
+
 @router.post("/runs/patrol-batches/{patrol_batch_id}/archive")
 async def archive_patrol_batch(
     patrol_batch_id: str,

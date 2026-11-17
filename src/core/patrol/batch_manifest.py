@@ -524,10 +524,16 @@ class PatrolBatchManifestRepository:
         *,
         actor: str,
         reason: str,
+        device_ids: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Freeze dispatch and mark every unfinished target as cancelled."""
+        """Freeze dispatch and mark unfinished targets as cancelled.
+
+        ``device_ids`` 为空时取消整个批次（批次置 cancelled）；给定设备列表时
+        只取消这些设备的未完成目标，批次状态留给 finalize/reconcile 收敛。
+        """
 
         now = datetime.now(timezone.utc)
+        scoped = [str(value) for value in (device_ids or []) if value]
         with get_db_session() as db:
             batch = (
                 db.query(PatrolBatchRecord)
@@ -547,16 +553,28 @@ class PatrolBatchManifestRepository:
                     "dispatch_status": str(batch.dispatch_status),
                 }
 
-            targets = (
-                db.query(PatrolBatchDeviceRecord)
-                .filter(
-                    PatrolBatchDeviceRecord.patrol_batch_id == patrol_batch_id,
-                    PatrolBatchDeviceRecord.selection_status != "skipped",
+            target_query = db.query(PatrolBatchDeviceRecord).filter(
+                PatrolBatchDeviceRecord.patrol_batch_id == patrol_batch_id,
+                PatrolBatchDeviceRecord.selection_status != "skipped",
+            )
+            if scoped:
+                target_query = target_query.filter(
+                    PatrolBatchDeviceRecord.device_id.in_(scoped)
                 )
-                .order_by(PatrolBatchDeviceRecord.created_at, PatrolBatchDeviceRecord.id)
+            targets = (
+                target_query.order_by(PatrolBatchDeviceRecord.created_at, PatrolBatchDeviceRecord.id)
                 .with_for_update()
                 .all()
             )
+            if scoped and not targets:
+                return {
+                    "found": True,
+                    "changed": False,
+                    "cancellable": False,
+                    "blocked_reason": "device_not_found",
+                    "patrol_batch_id": patrol_batch_id,
+                    "dispatch_status": str(batch.dispatch_status),
+                }
             run_ids = [str(row.workflow_run_id) for row in targets if row.workflow_run_id]
             runs = (
                 db.query(WorkflowRun).filter(WorkflowRun.id.in_(run_ids)).all()
@@ -580,8 +598,9 @@ class PatrolBatchManifestRepository:
                 if str(target.dispatch_status or "pending") != "cancelled":
                     unfinished.append(target)
 
+            whole_batch = not scoped
             already_cancelled = str(batch.dispatch_status or "") == "cancelled"
-            if not unfinished and not already_cancelled:
+            if not unfinished and not (already_cancelled and whole_batch):
                 return {
                     "found": True,
                     "changed": False,
@@ -595,14 +614,15 @@ class PatrolBatchManifestRepository:
 
             message = f"Cancelled by {actor}: {reason}"[:4000]
             previous_status = str(batch.dispatch_status or "pending")
-            batch.dispatch_status = "cancelled"
-            batch.dispatch_error = message
-            batch.dispatch_completed_at = batch.dispatch_completed_at or now
+            if whole_batch:
+                batch.dispatch_status = "cancelled"
+                batch.dispatch_error = message
+                batch.dispatch_completed_at = batch.dispatch_completed_at or now
             batch.updated_at = now
 
             workflow_run_ids: set[str] = set()
             celery_task_ids: set[str] = set()
-            device_ids: set[str] = set()
+            cancelled_devices: set[str] = set()
             for target in unfinished:
                 target.dispatch_status = "cancelled"
                 target.failure_code = "patrol_batch_cancelled"
@@ -610,7 +630,7 @@ class PatrolBatchManifestRepository:
                 target.dispatch_claim_token = None
                 target.dispatch_lease_until = None
                 target.updated_at = now
-                device_ids.add(str(target.device_id))
+                cancelled_devices.add(str(target.device_id))
                 if target.workflow_run_id:
                     workflow_run_ids.add(str(target.workflow_run_id))
                 if target.celery_task_id:
@@ -618,19 +638,19 @@ class PatrolBatchManifestRepository:
 
             return {
                 "found": True,
-                "changed": not already_cancelled,
+                "changed": bool(unfinished) or not already_cancelled,
                 "cancellable": True,
-                "idempotent": already_cancelled,
+                "idempotent": already_cancelled and whole_batch and not unfinished,
                 "patrol_batch_id": patrol_batch_id,
                 "previous_status": previous_status,
-                "dispatch_status": "cancelled",
+                "dispatch_status": str(batch.dispatch_status),
                 "cancelled_at": now.isoformat(),
                 "cancelled_by": actor,
                 "reason": reason,
                 "runtime_manifest_id": batch.runtime_manifest_id,
                 "workflow_run_ids": sorted(workflow_run_ids),
                 "celery_task_ids": sorted(celery_task_ids),
-                "device_ids": sorted(device_ids),
+                "device_ids": sorted(cancelled_devices),
             }
 
     def finalize_dispatch(self, patrol_batch_id: str, *, max_attempts: int = 3) -> str:

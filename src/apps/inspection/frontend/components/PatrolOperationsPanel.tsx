@@ -58,6 +58,7 @@ interface PatrolOperationsPanelProps {
   showArchivedBatches: boolean
   onClearActiveBatch: () => void
   onCancelBatch: (batchId: string) => void
+  onCancelBatchDevice: (batchId: string, deviceId: string, deviceName: string) => void
   onExportBatchReport: (batchId: string) => void
   onExportBatchTechnicalWorkbook: (batchId: string) => void
   onExportBatchEvidencePackage: (batchId: string) => void
@@ -290,6 +291,7 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
   showArchivedBatches,
   onClearActiveBatch,
   onCancelBatch,
+  onCancelBatchDevice,
   onExportBatchReport,
   onExportBatchTechnicalWorkbook,
   onExportBatchEvidencePackage,
@@ -754,7 +756,9 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
                     { title: '失败原因', width: 320, render: (_, row) => row.error_message
                       ? <Typography.Text type="danger">{row.failure_code ? `${row.failure_code}: ` : ''}{row.error_message}</Typography.Text>
                       : <Typography.Text type="secondary">-</Typography.Text> },
-                    { title: '操作', width: 180, fixed: 'right', render: (_, row) => (
+                    { title: '操作', width: 230, fixed: 'right', render: (_, row) => {
+                      const executionStatus = row.execution_status || row.workflow_status || ''
+                      return (
                       <Space>
                         <Button size="small" icon={<SearchOutlined />}
                           onClick={() => onOpenDeviceEvidence(
@@ -767,8 +771,17 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
                           <Button size="small" icon={<ReloadOutlined />} loading={retryRunLoading}
                             onClick={() => onRetryRun(row.workflow_run_id!)}>重试</Button>
                         )}
+                        {activePatrolBatchId && ACTIVE_STATUSES.has(executionStatus) && (
+                          <Button size="small" danger icon={<StopOutlined />}
+                            onClick={() => onCancelBatchDevice(
+                              activePatrolBatchId,
+                              row.device_id,
+                              row.device_name || row.device_id,
+                            )}>停止</Button>
+                        )}
                       </Space>
-                    ) },
+                      )
+                    } },
                   ]}
                   scroll={{ x: 1200 }}
                 />

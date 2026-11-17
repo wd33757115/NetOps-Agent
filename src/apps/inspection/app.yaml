@@ -15,6 +15,7 @@ backend:
   - src.apps.inspection.backend.offline_tasks
   - src.apps.inspection.backend.preview_tasks
   - src.apps.inspection.backend.event_tasks
+  - src.apps.inspection.backend.scheduled_actions
   task_names:
   - dispatch_patrol_batch
   - reconcile_patrol_batch_dispatches
@@ -29,6 +30,15 @@ backend:
   - netops.inspection.recover_online
   - netops.inspection.execute_offline
   - netops.inspection.recover_offline
+  - netops.scheduled.patrol_launch
+  scheduled_actions:
+  - id: launch_production
+    name: 发起在线巡检
+    description: 按巡检应用原始发起流程，定时提交一次生产巡检批次
+    task: netops.scheduled.patrol_launch
+    params_model: src.apps.inspection.backend.scheduled_actions:PatrolLaunchParams
+    describe: src.apps.inspection.backend.scheduled_actions:describe_params
+    status_query: src.apps.inspection.backend.scheduled_actions:query_status
   queue: netops.patrol
   legacy_queues:
   - netops.ai

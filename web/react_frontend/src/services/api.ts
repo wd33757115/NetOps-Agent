@@ -1,4 +1,4 @@
-import { inspectionBatchApi, inspectionDeviceApi } from '../../../../src/apps/inspection/frontend/api'
+import { inspectionBatchApi } from '../../../../src/apps/inspection/frontend/api'
 // SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 // SPDX-License-Identifier: Apache-2.0
 
@@ -5226,6 +5226,7 @@ export const workflowApi = {
   archivePatrolBatch: inspectionBatchApi.archivePatrolBatch,
   restorePatrolBatch: inspectionBatchApi.restorePatrolBatch,
   cancelPatrolBatch: inspectionBatchApi.cancelPatrolBatch,
+  cancelPatrolBatchDevice: inspectionBatchApi.cancelPatrolBatchDevice,
   getPatrolBatchSummary: inspectionBatchApi.getPatrolBatchSummary,
   listPatrolBatchCheckResults: inspectionBatchApi.listPatrolBatchCheckResults,
   getPatrolBatchCheckResultDetail: inspectionBatchApi.getPatrolBatchCheckResultDetail,

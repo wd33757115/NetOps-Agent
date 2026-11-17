@@ -528,6 +528,12 @@ export const inspectionBatchApi = {
     const response = await api.post<PatrolBatchCancellationResult>(`/apps/inspection/batches/${batchId}/cancel/`, data);
     return response.data;
   },
+  cancelPatrolBatchDevice: async (batchId: string, deviceId: string, data: {
+    reason: string;
+  }): Promise<{ success: boolean; device_id: string; status: string; finalization_errors?: { device_id: string; error: string }[] }> => {
+    const response = await api.post(`/apps/inspection/batches/${batchId}/devices/${deviceId}/cancel/`, data);
+    return response.data;
+  },
   getPatrolBatchSummary: async (batchId: string): Promise<PatrolBatchResultSummary> => {
     const response = await api.get<PatrolBatchResultSummary>(`/apps/inspection/batches/${batchId}/summary/`);
     return response.data;
