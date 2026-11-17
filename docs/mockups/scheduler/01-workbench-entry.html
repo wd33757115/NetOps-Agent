@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>01 · 工作台入口 — 定时任务</title>
+<link rel="stylesheet" href="./assets/mock.css">
+<style>
+  .wall-svg { width: 100%; height: 100%; display: block; }
+  .new-pill {
+    position: absolute; top: -7px; right: -10px; z-index: 2;
+    background: #e59b3a; color: #fff; font-size: 10px; font-weight: 700;
+    border-radius: 8px; padding: 1px 7px; letter-spacing: .5px;
+    box-shadow: 0 2px 6px rgba(120,60,0,.35);
+  }
+</style>
+</head>
+<body>
+<div class="viewport">
+  <div class="desktop">
+
+    <!-- 壁纸：远山（还原 wallpaperPresets.mountains） -->
+    <div class="desktop-wall">
+      <svg class="wall-svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#122c4e"/><stop offset=".55" stop-color="#173a64"/><stop offset="1" stop-color="#1e4a77"/>
+          </linearGradient>
+          <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#2a5b8f"/><stop offset="1" stop-color="#1c4470"/>
+          </linearGradient>
+          <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#1d4570"/><stop offset="1" stop-color="#143354"/>
+          </linearGradient>
+          <radialGradient id="glow" cx=".7" cy=".25" r=".5">
+            <stop offset="0" stop-color="#9fc6ea" stop-opacity=".28"/><stop offset="1" stop-color="#9fc6ea" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1600" height="1000" fill="url(#sky)"/>
+        <rect width="1600" height="1000" fill="url(#glow)"/>
+        <g fill="#cfe2f5"><circle cx="240" cy="150" r="1.6"/><circle cx="420" cy="90" r="1.2"/><circle cx="680" cy="190" r="1.4"/><circle cx="1120" cy="120" r="1.6"/><circle cx="1380" cy="210" r="1.2"/><circle cx="900" cy="70" r="1.2"/><circle cx="1500" cy="90" r="1.5"/></g>
+        <path d="M0 640 L260 430 L420 560 L640 380 L900 640 Z" fill="url(#m1)" opacity=".8"/>
+        <path d="M700 660 L1000 420 L1180 560 L1360 460 L1600 620 L1600 660 Z" fill="url(#m1)" opacity=".7"/>
+        <path d="M0 780 L320 560 L560 720 L860 540 L1160 760 L1420 620 L1600 720 L1600 1000 L0 1000 Z" fill="url(#m2)"/>
+        <path d="M860 540 L1000 420 L1180 560 L1080 610 Z" fill="#e8f1fa" opacity=".16"/>
+        <path d="M320 560 L260 430 L420 560 Z" fill="#e8f1fa" opacity=".14"/>
+      </svg>
+    </div>
+
+    <!-- 顶部：菜单 / 通知 -->
+    <button class="nav-toggle" aria-label="打开菜单">
+      <svg class="i lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <button class="bell-toggle" aria-label="通知">
+      <svg class="i lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+      <span class="bell-dot"></span>
+    </button>
+
+    <!-- 桌面图标 -->
+    <div class="desktop-grid">
+      <div class="launch">
+        <div class="glyph is-patrol">
+          <svg viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="23" stroke="#fff" stroke-opacity=".55" stroke-width="2"/>
+            <circle cx="32" cy="32" r="14" stroke="#fff" stroke-opacity=".4" stroke-width="1.6"/>
+            <path d="M32 32 L48 18" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M32 32 L32 12" stroke="#fff" stroke-opacity=".35" stroke-width="1.4"/>
+            <circle cx="32" cy="32" r="3.2" fill="#fff"/>
+            <circle cx="45" cy="42" r="2.4" fill="#fff" fill-opacity=".9"/>
+          </svg>
+        </div>
+        <div class="desktop-label">网络巡检</div>
+      </div>
+      <div class="launch">
+        <div class="glyph is-rules">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="12" y="10" width="40" height="19" rx="4" fill="#fff"/><rect x="12" y="35" width="40" height="19" rx="4" fill="#fff"/>
+            <path d="M20 20h16M20 45h16" stroke="#4076b8" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="44" cy="20" r="2" fill="#4076b8"/><circle cx="44" cy="45" r="2" fill="#4076b8"/>
+          </svg>
+        </div>
+        <div class="desktop-label">设备接入</div>
+      </div>
+      <div class="launch">
+        <div class="glyph is-document">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="15" y="8" width="34" height="48" rx="4" fill="#fff"/>
+            <path d="M23 21h18M23 29h18M23 37h13M23 45h15" stroke="#4d84cd" stroke-width="2.5" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="desktop-label">正式公文</div>
+      </div>
+      <div class="launch">
+        <div class="glyph is-firewall">
+          <svg viewBox="0 0 64 64" fill="none">
+            <path d="M32 7 51 15v16c0 13-10 21-19 26-9-5-19-13-19-26V15L32 7Z" fill="#fff" fill-opacity=".94"/>
+            <path d="m23 31 6 6 13-14" stroke="#4076b8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="desktop-label">防火策略</div>
+      </div>
+      <div class="launch">
+        <div class="glyph is-rules">
+          <svg viewBox="0 0 64 64" fill="none">
+            <ellipse cx="32" cy="16" rx="20" ry="7" fill="#fff"/>
+            <path d="M12 16v14c0 4 9 7 20 7s20-3 20-7V16" fill="#fff" fill-opacity=".85"/>
+            <path d="M12 30v14c0 4 9 7 20 7s20-3 20-7V30" fill="#fff" fill-opacity=".7"/>
+            <path d="M12 16v28" stroke="#4076b8" stroke-width="0"/>
+          </svg>
+        </div>
+        <div class="desktop-label">资源台账</div>
+      </div>
+      <div class="launch">
+        <div class="glyph is-clock">
+          <svg viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="22" fill="#fff" fill-opacity=".95"/>
+            <path d="M32 20v12l8 5" stroke="#9a5b00" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M32 8a24 24 0 0 1 17 7" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+            <path d="m49 15-0.4-4.4M49 15l-4.4 0.4" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="desktop-label">定时任务</div>
+        <span class="new-pill">新增</span>
+      </div>
+      <div class="launch">
+        <div class="glyph" style="background:none;filter:drop-shadow(0 5px 4px #09284440)">
+          <svg viewBox="0 0 64 64" fill="none">
+            <path d="M5 18a5 5 0 0 1 5-5h15l6 6h23a5 5 0 0 1 5 5v25a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#269bd7"/>
+            <path d="M5 26a5 5 0 0 1 5-5h44a5 5 0 0 1 5 5v23a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#7cd3f5"/>
+            <path d="M11 22h42" stroke="#b9eeff" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="desktop-label">常用工具</div>
+      </div>
+    </div>
+
+    <!-- 底部 Dock -->
+    <div class="dock">
+      <div class="glyph is-patrol"><svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="23" stroke="#fff" stroke-opacity=".55" stroke-width="2"/><path d="M32 32 L48 18" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="32" cy="32" r="3.2" fill="#fff"/></svg></div>
+      <div class="glyph is-firewall"><svg viewBox="0 0 64 64" fill="none"><path d="M32 7 51 15v16c0 13-10 21-19 26-9-5-19-13-19-26V15L32 7Z" fill="#fff" fill-opacity=".94"/><path d="m23 31 6 6 13-14" stroke="#4076b8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="glyph is-document"><svg viewBox="0 0 64 64" fill="none"><rect x="15" y="8" width="34" height="48" rx="4" fill="#fff"/><path d="M23 21h18M23 29h18M23 37h13M23 45h15" stroke="#4d84cd" stroke-width="2.5" stroke-linecap="round"/></svg></div>
+      <div class="glyph" style="background:none;filter:drop-shadow(0 5px 4px #09284440)"><svg viewBox="0 0 64 64" fill="none"><path d="M5 18a5 5 0 0 1 5-5h15l6 6h23a5 5 0 0 1 5 5v25a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#269bd7"/><path d="M5 26a5 5 0 0 1 5-5h44a5 5 0 0 1 5 5v23a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#7cd3f5"/></svg></div>
+      <span class="dock-sep"></span>
+      <div class="glyph is-clock"><svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="22" fill="#fff" fill-opacity=".95"/><path d="M32 20v12l8 5" stroke="#9a5b00" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 8a24 24 0 0 1 17 7" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>
+    </div>
+
+    <!-- 标注 -->
+    <div class="ring" style="left: 156px; top: 136px; width: 112px; height: 118px;"></div>
+    <div class="callout" style="left: 282px; top: 170px;">
+      <span class="pin"></span>
+      新增应用：定时任务 — 巡检自动化（个人任务管理入口）
+    </div>
+    <div class="callout" style="left: 408px; top: 930px;">
+      <span class="pin"></span>
+      Dock 常驻入口
+    </div>
+  </div>
+</div>
+</body>
+</html>
