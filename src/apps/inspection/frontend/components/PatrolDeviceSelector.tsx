@@ -20,6 +20,7 @@ export default function PatrolDeviceSelector({
       allowClear
       showSearch
       optionFilterProp="label"
+      style={{ width: '100%' }}
       aria-label="巡检设备"
       placeholder="选择巡检设备"
       value={selected}

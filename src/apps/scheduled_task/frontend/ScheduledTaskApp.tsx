@@ -16,8 +16,9 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import type { DevicePatrolPreview, ManagedDevice } from '@netops/services/api'
+import type { DeviceDynamicGroup, DevicePatrolPreview, ManagedDevice } from '@netops/services/api'
 import type { ApiError } from '@netops/config/api'
+import { inspectionDeviceApi } from '../../inspection/frontend/api'
 import {
   AppstoreOutlined,
   CalendarOutlined,
@@ -180,6 +181,9 @@ const emptyForm = {
   month_day: 1,
   cron_expr: '',
   device_ids: [] as string[],
+  group: '',
+  dynamic_group_id: '',
+  ticket_id: '',
   save_baseline: false,
   misfire_policy: 'fire_once' as MisfirePolicy,
   concurrency_policy: 'forbid' as ConcurrencyPolicy,
@@ -208,6 +212,8 @@ export default function ScheduledTaskApp() {
   const [auditLoading, setAuditLoading] = useState(false)
   const [actions, setActions] = useState<ScheduledActionInfo[]>([])
   const [devices, setDevices] = useState<ManagedDevice[]>([])
+  const [deviceGroups, setDeviceGroups] = useState<string[]>([])
+  const [dynamicGroups, setDynamicGroups] = useState<DeviceDynamicGroup[]>([])
   const [form, setForm] = useState({ ...emptyForm })
   const [actionId, setActionId] = useState('')
   const [saving, setSaving] = useState(false)
@@ -253,10 +259,16 @@ export default function ScheduledTaskApp() {
       .finally(() => setDefinitionsLoading(false))
   }, [])
   useEffect(() => {
-    if (drawer.open && devices.length === 0) {
-      patrolScopeApi.devices().then(setDevices).catch(() => setDevices([]))
+    if (!drawer.open) return
+    // 与巡检应用同源的三份数据：设备清单、设备分组名、动态分组定义。失败静默降级为空选项。
+    if (devices.length === 0) patrolScopeApi.devices().then(setDevices).catch(() => setDevices([]))
+    if (deviceGroups.length === 0) {
+      inspectionDeviceApi.groups().then(setDeviceGroups).catch(() => setDeviceGroups([]))
     }
-  }, [drawer.open, devices.length])
+    if (dynamicGroups.length === 0) {
+      inspectionDeviceApi.dynamicGroups({ status: 'active' }).then(setDynamicGroups).catch(() => setDynamicGroups([]))
+    }
+  }, [drawer.open])
 
   /** 调度器心跳：挂载即拉取，之后每 60 秒轮询；接口不可用时静默降级。 */
   useEffect(() => {
@@ -321,7 +333,17 @@ export default function ScheduledTaskApp() {
     setDrawer({ open: true, editing: null })
   }
 
+  /** 任务定义行入口：预选该动作后直接进入创建表单。 */
+  const openCreateForDefinition = (definition: TaskDefinition) => {
+    setForm({ ...emptyForm })
+    setActionId(definition.full_id)
+    setPreview(null)
+    setPreviewPayload('')
+    setDrawer({ open: true, editing: null })
+  }
+
   const openEdit = (task: ScheduledTask) => {
+    const paramsFilters = (task.params?.filters ?? null) as { group?: string } | null
     setForm({
       name: task.name,
       description: task.description || '',
@@ -331,6 +353,10 @@ export default function ScheduledTaskApp() {
       month_day: task.schedules?.[0]?.month_day ?? 1,
       cron_expr: task.schedules?.[0]?.cron_expr || '',
       device_ids: Array.isArray(task.params?.device_ids) ? (task.params.device_ids as string[]) : [],
+      group: paramsFilters?.group || '',
+      dynamic_group_id:
+        typeof task.params?.dynamic_group_id === 'string' ? (task.params.dynamic_group_id as string) : '',
+      ticket_id: typeof task.params?.ticket_id === 'string' ? (task.params.ticket_id as string) : '',
       save_baseline: Boolean(task.params?.save_baseline),
       misfire_policy: task.misfire_policy ?? 'fire_once',
       concurrency_policy: task.concurrency_policy ?? 'forbid',
@@ -353,31 +379,48 @@ export default function ScheduledTaskApp() {
     [form.schedule_kind, form.time_of_day, form.weekday, form.month_day, form.cron_expr],
   )
 
-  /** 与巡检应用 buildPatrolPayload 同构的发起载荷（原始设计）。 */
+  /** 与巡检应用 buildPatrolPayload 同构的发起载荷（原始设计）：设备 / 动态分组 / 设备分组三种范围互斥。 */
   const buildPayload = useCallback(
     () => ({
       device_ids: form.device_ids.length ? form.device_ids : undefined,
+      dynamic_group_id: form.device_ids.length ? undefined : form.dynamic_group_id || undefined,
+      filters:
+        form.device_ids.length || form.dynamic_group_id
+          ? undefined
+          : form.group
+            ? { group: form.group }
+            : undefined,
       mode: 'production',
       save_baseline: form.save_baseline,
+      ticket_id: form.ticket_id.trim() || undefined,
       launch_mode: 'direct',
       workflow_name: 'patrol-change-event',
     }),
-    [form.device_ids, form.save_baseline],
+    [form.device_ids, form.dynamic_group_id, form.group, form.save_baseline, form.ticket_id],
   )
+
+  const scopeReady = form.device_ids.length > 0 || Boolean(form.dynamic_group_id) || Boolean(form.group)
 
   const formError = useMemo(() => {
     if (!actionId) return '请选择任务类型'
     if (!form.name.trim()) return '请填写任务名称'
-    if (form.device_ids.length === 0) return '请选择巡检范围'
+    if (!scopeReady) return '请选择巡检范围：指定设备或按分组发起'
     if (form.schedule_kind === 'cron' && !form.cron_expr.trim()) return '请填写 cron 表达式'
     return null
-  }, [form, actionId])
+  }, [form, actionId, scopeReady])
 
   const payloadKey = useMemo(() => JSON.stringify(buildPayload()), [buildPayload])
 
+  /** 范围/选项字段变更后作废预检结果（payload 指纹变化也会兜底拦截）。 */
+  const updateScope = (patch: Partial<typeof emptyForm>) => {
+    setForm((current) => ({ ...current, ...patch }))
+    setPreview(null)
+    setPreviewPayload('')
+  }
+
   const runPreview = async () => {
-    if (form.device_ids.length === 0) {
-      message.warning('请先选择巡检设备')
+    if (!scopeReady) {
+      message.warning('请先选择巡检范围：指定设备或按分组发起')
       return
     }
     setPreviewing(true)
@@ -701,6 +744,20 @@ export default function ScheduledTaskApp() {
         </span>
       ),
     },
+    {
+      title: '操作',
+      width: '12%',
+      render: (_, definition) => (
+        <Button
+          size="small"
+          type="link"
+          icon={<PlusOutlined />}
+          onClick={() => openCreateForDefinition(definition)}
+        >
+          创建任务
+        </Button>
+      ),
+    },
   ]
 
   const scheduleColumns: ColumnsType<SchedulePlan> = [
@@ -939,7 +996,7 @@ export default function ScheduledTaskApp() {
                   <div className="schd-eyebrow">TASK DEFINITIONS</div>
                   <h1>任务定义</h1>
                   <p>
-                    任务定义由各应用在部署中声明，此处为平台注册表视图 · 点击行展开参数说明与 input_schema
+                    各应用在部署中声明的可调度动作 · 点「创建任务」以此动作新建定时任务，点行展开参数说明与 input_schema
                   </p>
                 </div>
               </div>
@@ -1171,11 +1228,43 @@ export default function ScheduledTaskApp() {
 
         <div className="schd-field">
           <label className="schd-label"><i className="schd-req">*</i>巡检范围</label>
+          <div className="schd-scope-help">指定设备，或使用分组发起；三者互斥，与「网络巡检」发起巡检同一条链路。</div>
           <PatrolDeviceSelector
             devices={devices}
             selected={form.device_ids}
-            onChange={(ids) => { setForm({ ...form, device_ids: ids }); setPreview(null); setPreviewPayload('') }}
+            onChange={(ids) => updateScope({ device_ids: ids })}
           />
+          <div className="schd-grid-2">
+            <div>
+              <label className="schd-label schd-label-sub">设备分组</label>
+              <Select
+                style={{ width: '100%' }}
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="按分组发起"
+                value={form.group || undefined}
+                disabled={form.device_ids.length > 0}
+                onChange={(value) => updateScope({ group: value || '', dynamic_group_id: value ? '' : form.dynamic_group_id })}
+                options={deviceGroups.map((group) => ({ value: group, label: group }))}
+              />
+            </div>
+            <div>
+              <label className="schd-label schd-label-sub">动态分组</label>
+              <Select
+                style={{ width: '100%' }}
+                allowClear
+                placeholder="按动态分组发起"
+                value={form.dynamic_group_id || undefined}
+                disabled={form.device_ids.length > 0}
+                onChange={(value) => updateScope({ dynamic_group_id: value || '', group: value ? '' : form.group })}
+                options={dynamicGroups.map((group) => ({ value: group.id, label: group.name }))}
+              />
+            </div>
+          </div>
+          <div className="schd-hint-inline">
+            指定设备后分组自动失效；按分组发起时，每次执行按当期分组内设备解析范围。
+          </div>
           <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
             <Button size="small" loading={previewing} onClick={() => void runPreview()}>
               预检
@@ -1201,8 +1290,29 @@ export default function ScheduledTaskApp() {
               ))}
             />
           )}
+        </div>
+
+        <div className="schd-field">
+          <label className="schd-label">执行选项</label>
+          <div className="schd-grid-2">
+            <div>
+              <label className="schd-label schd-label-sub">工单号</label>
+              <Input
+                placeholder="可选，随批次记录"
+                value={form.ticket_id}
+                onChange={(event) => updateScope({ ticket_id: event.target.value })}
+              />
+            </div>
+            <div>
+              <label className="schd-label schd-label-sub">保存为对比基线</label>
+              <div className="schd-switch-row">
+                <Switch checked={form.save_baseline} onChange={(checked) => updateScope({ save_baseline: checked })} />
+                <span>本次结果存为后续对比基线</span>
+              </div>
+            </div>
+          </div>
           <div className="schd-hint-inline">
-            与「网络巡检」发起巡检完全同一条链路（先预检、后发起）；巡检命令沿用当前巡检模板。
+            巡检命令沿用当前巡检模板；结果报告可在执行历史中按批次打开。
           </div>
         </div>
 
@@ -1294,10 +1404,6 @@ export default function ScheduledTaskApp() {
               />
               <div className="schd-hint-inline">上一次执行尚未完成时，是否继续发起本次执行</div>
             </div>
-          </div>
-          <div className="schd-switch-row">
-            <Switch checked={form.save_baseline} onChange={(checked) => setForm({ ...form, save_baseline: checked })} />
-            <span>巡检结果保存为配置基线</span>
           </div>
           <div className="schd-notice">
             <InfoCircleOutlined />

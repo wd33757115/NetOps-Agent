@@ -757,6 +757,17 @@ def list_actions() -> list[dict]:
     ]
 
 
+def _action_input_schema(action: dict) -> dict | None:
+    """params_model 的 JSON Schema（任务定义展开详情展示用）；加载失败不阻塞列表。"""
+    params_model = action.get("params_model")
+    if not params_model:
+        return None
+    try:
+        return load_symbol(params_model).model_json_schema()
+    except Exception:
+        return None
+
+
 def list_definitions() -> list[dict]:
     """任务定义 API：kernel 注册表动作 + 存量任务引用计数与版本失配状态。
 
@@ -788,6 +799,9 @@ def list_definitions() -> list[dict]:
                 "name": action["name"],
                 "description": action["description"],
                 "version": current,
+                "task": action["task"],
+                "queue": action["queue"],
+                "input_schema": _action_input_schema(action),
                 "reference_count": reference_counts.get(full_id, 0),
                 "versions_in_use": used,
                 # 存量任务存在与当前契约版本不一致的 action_version → 需要重新保存迁移
