@@ -435,3 +435,108 @@ def test_a_static_route_maps_to_the_standard_static_protocol(mapping):
             "outgoing-interface": "Vlanif100",
         }
     ]
+
+
+def test_announced_ietf_hardware_is_read_before_openconfig_platform():
+    class Session:
+        capabilities = (
+            "urn:ietf:params:netconf:base:1.1",
+            "urn:ietf:params:xml:ns:yang:ietf-hardware?module=ietf-hardware&revision=2018-03-13",
+            "http://openconfig.net/yang/platform?module=openconfig-platform&revision=2019-04-16",
+        )
+
+        def __init__(self):
+            self.filters = []
+
+        def get(self, subtree):
+            self.filters.append(subtree)
+            if "ietf-hardware" in subtree:
+                return """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+                  <hardware xmlns="urn:ietf:params:xml:ns:yang:ietf-hardware">
+                    <component><name>CHASSIS:1</name><class>chassis</class>
+                      <mfg-name>Huawei</mfg-name><model-name>CE12800</model-name>
+                      <software-rev>V200R021C00</software-rev>
+                      <serial-number>2102351xyz</serial-number>
+                    </component>
+                  </hardware>
+                </data>"""
+            return '<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"/>'
+
+    session = Session()
+    result = nc.read_standard(session, None, nc.standard_selection(Identity(vendor="Huawei", os_family="vrp")))
+    assert any("ietf-hardware" in item for item in session.filters)
+    assert not any("openconfig.net/yang/platform" in item for item in session.filters)
+    assert result["records"]["platform-component"] == [
+        {
+            "name": "CHASSIS:1",
+            "class": "chassis",
+            "mfg-name": "Huawei",
+            "model-name": "CE12800",
+            "software-rev": "V200R021C00",
+            "serial-number": "2102351xyz",
+            "hardware-rev": None,
+        }
+    ]
+    assert result["source_attempts"]["platform"][0]["status"] == "used"
+
+
+def test_announced_openconfig_platform_rows_are_renamed_to_the_rfc_leaves():
+    class Session:
+        capabilities = (
+            "http://openconfig.net/yang/platform?module=openconfig-platform&revision=2019-04-16",
+        )
+
+        def __init__(self):
+            self.filters = []
+
+        def get(self, subtree):
+            self.filters.append(subtree)
+            if "openconfig.net/yang/platform" in subtree:
+                return """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+                  <components xmlns="http://openconfig.net/yang/platform">
+                    <component><name>CHASSIS:1</name><state>
+                      <type>openconfig-platform-types:CHASSIS</type>
+                      <mfg-name>Huawei</mfg-name><model-name>USG6306F</model-name>
+                      <software-version>V600R025C10SPC100</software-version>
+                      <serial-no>2102351abc</serial-no>
+                    </state></component>
+                    <component><name>FAN:1</name></component>
+                  </components>
+                </data>"""
+            return '<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"/>'
+
+    session = Session()
+    result = nc.read_standard(session, None, nc.standard_selection(Identity(vendor="Huawei", os_family="vrp")))
+    rows = result["records"]["platform-component"]
+    assert rows[0] == {
+        "name": "CHASSIS:1",
+        "class": "openconfig-platform-types:CHASSIS",
+        "mfg-name": "Huawei",
+        "model-name": "USG6306F",
+        "software-rev": "V600R025C10SPC100",
+        "serial-number": "2102351abc",
+        "hardware-rev": None,
+    }
+    # A component the device named but did not describe is still an observation.
+    assert rows[1]["name"] == "FAN:1" and rows[1]["model-name"] is None
+    assert result["source_attempts"]["platform"][-1]["status"] == "used"
+
+
+def test_no_platform_module_is_an_empty_observation_with_the_reason():
+    class Session:
+        capabilities = ("urn:ietf:params:netconf:base:1.1",)
+
+        def __init__(self):
+            self.filters = []
+
+        def get(self, subtree):
+            self.filters.append(subtree)
+            return '<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"/>'
+
+    session = Session()
+    result = nc.read_standard(session, None, nc.standard_selection(Identity(vendor="Huawei", os_family="vrp")))
+    assert result["records"]["platform-component"] == []
+    assert result["source_attempts"]["platform"] == [
+        {"source": "ietf_yang", "status": "module_not_announced"},
+        {"source": "openconfig_yang", "status": "module_not_announced"},
+    ]

@@ -1,0 +1,188 @@
+# Trusted policy data; unknown syntax requires approval. No device support claim.
+# One dialect-agnostic table (owner decision 2026-11-17): the command text alone
+# decides what may run — no per-family rule selection. The probe commands keep one
+# variant per known CLI grammar, because the option flags and their budgets differ
+# per dialect and the normalized output must stay unambiguous; a command bounded
+# under any variant passes, normalized in that variant's flag names. A probe with
+# no option at all goes as typed: every CLI runs it with its own bounded defaults,
+# and injecting one dialect's flags would execute another CLI's syntax.
+# Traceroute variants cannot uniformly express all budgets and remain approval (L3).
+schema_version: 1
+aliases:
+  dis: display
+  disp: display
+  displ: display
+  displa: display
+  sh: show
+  sho: show
+readonly:
+- display
+- dir
+- show
+- terminal
+- screen-length
+blocked:
+- install
+- boot
+- boot-loader
+- reinitialize
+approval:
+- display diagnostic-information
+- show tech-support
+- debugging
+- debug
+- terminal monitor
+- traceroute
+deny_regex:
+- ^(?:show|display)\s+\S+.*\s(?:redirect|append|tee)\b
+- ^dir\s+.*(?:ftp|http|scp|tftp)://
+probes:
+  ping:
+    # Comware/VRP: options before the target.
+    - layout: before
+      vrf_prefix: false
+      ip_marker: true
+      options:
+        -c:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        -s:
+          kind: size
+          min: 20
+          max: 1500
+          default: 56
+        -t:
+          kind: timeout_ms
+          min: 1
+          max: 2000
+          default: 2000
+        -a:
+          kind: source
+        -vpn-instance:
+          kind: vrf
+    # VRP names the same flags without the IP marker.
+    - layout: before
+      vrf_prefix: false
+      ip_marker: false
+      options:
+        -c:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        -s:
+          kind: size
+          min: 20
+          max: 1500
+          default: 56
+        -t:
+          kind: timeout_ms
+          min: 1
+          max: 2000
+          default: 2000
+        -a:
+          kind: source
+        -vpn-instance:
+          kind: vrf
+    # IOS: options after the target, seconds of timeout, optional vrf/ip prefix.
+    - layout: after
+      vrf_prefix: true
+      ip_marker: true
+      options:
+        repeat:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        size:
+          kind: size
+          min: 20
+          max: 1500
+          default: 56
+        timeout:
+          kind: timeout_s
+          min: 1
+          max: 2
+          default: 2
+        source:
+          kind: source
+    # NX-OS: same order, its own flag names, a vrf option.
+    - layout: after
+      vrf_prefix: false
+      ip_marker: false
+      options:
+        count:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        packet-size:
+          kind: size
+          min: 20
+          max: 1500
+          default: 56
+        timeout:
+          kind: timeout_s
+          min: 1
+          max: 2
+          default: 2
+        source:
+          kind: source
+        vrf:
+          kind: vrf
+  tracert:
+    # Comware: per-hop probes, milliseconds, no packet size.
+    - layout: before
+      vrf_prefix: false
+      ip_marker: false
+      options:
+        -q:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        -w:
+          kind: timeout_ms
+          min: 1
+          max: 2000
+          default: 2000
+        -m:
+          kind: hops
+          min: 1
+          max: 30
+          default: 30
+        -a:
+          kind: source
+        -vpn-instance:
+          kind: vrf
+    # VRP adds a packet size.
+    - layout: before
+      vrf_prefix: false
+      ip_marker: false
+      options:
+        -q:
+          kind: count
+          min: 1
+          max: 5
+          default: 3
+        -w:
+          kind: timeout_ms
+          min: 1
+          max: 2000
+          default: 2000
+        -m:
+          kind: hops
+          min: 1
+          max: 30
+          default: 30
+        -s:
+          kind: size
+          min: 20
+          max: 1500
+          default: 40
+        -a:
+          kind: source
+        -vpn-instance:
+          kind: vrf

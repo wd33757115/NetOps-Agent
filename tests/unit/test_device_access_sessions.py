@@ -94,6 +94,21 @@ def test_reuses_one_connection_normalizes_and_audits_redacted_output(harness):
     assert len(harness.events[3]["output_sha256"]) == 64
 
 
+def test_unidentified_device_opens_with_platform_none(harness):
+    # A device nothing identified runs with platform=None: the command text alone
+    # decides what may run (owner decision 2026-11-17). The audit still names it.
+    with harness.open(platform=None) as session:
+        session.run(" dis   version ")
+    assert harness.sent[0][0] == "display version"
+    opening = next(event for event in harness.events if event["kind"] == "opening")
+    assert opening["platform"] is None
+
+
+def test_blank_platform_still_fails_closed(harness):
+    with pytest.raises(DeviceAccessError, match="invalid session platform"):
+        harness.open(platform="")
+
+
 @pytest.mark.parametrize("action", ["device.collect", "device.terminal", "unknown"])
 def test_old_grants_never_authorize_dynamic_sessions(harness, action):
     harness.context = replace(

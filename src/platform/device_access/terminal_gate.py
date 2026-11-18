@@ -133,6 +133,10 @@ class TerminalGate:
 
     def typed(self, data):
         """One browser input frame. Returns a notice for the user, or None."""
+        # xterm reports Backspace as DEL (0x7f); device CLIs erase with BS (0x08,
+        # Ctrl+H). Devices that do not implement DEL answer it with a BEL and the
+        # typed line never shrinks, so the erase key is translated at the gate.
+        data = data.replace("\x7f", "\x08")
         body = data.rstrip("\r\n")
         if body == data:
             self._mark()

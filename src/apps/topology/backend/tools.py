@@ -7,7 +7,7 @@ from . import service
 # Internal identifiers a model does not reason with; a path answer for an assistant must
 # fit its evidence budget, so they are left out of what the tool returns (the API keeps them).
 INTERNAL = frozenset({"node_id", "collected", "platform", "evidence_id", "observed_at", "link_id"})
-DEVICE = ("name", "address", "platform", "collected")
+DEVICE = ("name", "address", "platform", "collected", "vendor", "model", "software_version")
 
 
 def _devices(value, found):

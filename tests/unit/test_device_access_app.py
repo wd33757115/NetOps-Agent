@@ -89,7 +89,7 @@ def world(monkeypatch):
             self.platform, self.closed = platform, False
 
         def run(self, text, read_timeout=30):
-            decision = classify(self.platform, text)
+            decision = classify(text)
             sent.append(decision.normalized)
             ran = decision.level in {"L1", "L2"}
             return SimpleNamespace(
@@ -406,31 +406,36 @@ def workspace(monkeypatch):
     return SimpleNamespace(space=space, calls=calls, module=diagnostic_workspace)
 
 
-def test_diagnosis_can_only_reach_devices_this_turns_topology_answer_named(workspace):
+def test_diagnosis_reaches_any_credentialed_device_and_scope_carries_platform(workspace):
     space = workspace.space
-    run = {"host": "10.0.0.1", "commands": ["display version"], "purpose": "核对"}
-    with pytest.raises(PermissionError):
-        space.invoke("device_access__run", run)
-    space.invoke("topology__trace_path", {"src": "1.1.1.2", "dst": "192.168.1.2"})
-    # Collected devices with an identified platform only.
-    assert space.scope == {"10.0.0.1": "comware", "10.0.0.4": "comware"}
+    run = {"host": "10.9.9.9", "commands": ["display version"], "purpose": "核对"}
+    # No topology answer is needed: the account's credentials and the command
+    # policy bound a login; an unnamed device is judged by command text alone.
     answer = space.invoke("device_access__run", run)
     assert "citation" in answer
     name, arguments = workspace.calls[-1]
     assert (name, arguments["platform"], arguments["turn_id"]) == (
         "device_access__run",
-        "comware",
+        None,
         "turn-1",
     )
-    for host in ("10.0.0.2", "10.0.0.3", "10.9.9.9"):
-        with pytest.raises(PermissionError):
-            space.invoke("device_access__run", {**run, "host": host})
+    space.invoke("topology__trace_path", {"src": "1.1.1.2", "dst": "192.168.1.2"})
+    # The turn's topology answers still supply each named collected device's platform.
+    assert space.scope == {"10.0.0.1": "comware", "10.0.0.4": "comware"}
+    space.invoke("device_access__run", {**run, "host": "10.0.0.1"})
+    name, arguments = workspace.calls[-1]
+    assert (name, arguments["host"], arguments["platform"]) == (
+        "device_access__run",
+        "10.0.0.1",
+        "comware",
+    )
     with pytest.raises(PermissionError):
         space.invoke("device_access__run", {**run, "platform": "ios"})
 
 
 def test_a_turn_counts_no_commands_or_devices(workspace):
-    # The run's token budget is the only limit (owner, 2026-10-05); the scope still holds.
+    # The run's token budget is the only limit (owner, 2026-10-05); the platform
+    # context of this turn's topology answers still fills.
     space = workspace.space
     space.invoke("topology__trace_path", {"src": "1.1.1.2", "dst": "192.168.1.2"})
     five = {"host": "10.0.0.1", "commands": ["display version"] * 5, "purpose": "核对"}
@@ -442,12 +447,9 @@ def test_a_turn_counts_no_commands_or_devices(workspace):
     assert len(space.scope) == 20
 
 
-def test_baseline_comparison_uses_the_same_scope(workspace):
+def test_baseline_comparison_carries_the_turns_platforms(workspace):
     space = workspace.space
     query = {"hosts": ["10.0.0.1", "10.0.0.4"], "purpose": "看路径上的设备变了什么"}
-    with pytest.raises(PermissionError):
-        space.invoke("device_access__compare_baseline", query)
-    space.invoke("topology__trace_path", {})
     for extra in (
         {"platforms": {"10.0.0.1": "ios"}},
         {"platform": "ios"},
@@ -458,16 +460,19 @@ def test_baseline_comparison_uses_the_same_scope(workspace):
     ):
         with pytest.raises(PermissionError):
             space.invoke("device_access__compare_baseline", {**query, **extra})
-    # Every device must be in this turn's topology answer; the error names the outsider.
-    outside = {**query, "hosts": ["10.0.0.1", "10.0.0.2"]}
-    with pytest.raises(PermissionError, match="10.0.0.2"):
-        space.invoke("device_access__compare_baseline", outside)
     result = space.invoke("device_access__compare_baseline", query)
     assert result["citation"]
     name, arguments = workspace.calls[-1]
     assert arguments["turn_id"] == "turn-1"
-    assert arguments["platforms"] == {"10.0.0.1": "comware", "10.0.0.4": "comware"}
+    # Nothing identified these hosts yet: their platforms are empty, the command
+    # text alone decides what may run.
+    assert arguments["platforms"] == {"10.0.0.1": None, "10.0.0.4": None}
     assert arguments["hosts"] == ["10.0.0.1", "10.0.0.4"]
+    # A topology answer names the platforms of the devices it collected.
+    space.invoke("topology__trace_path", {})
+    space.invoke("device_access__compare_baseline", query)
+    name, arguments = workspace.calls[-1]
+    assert arguments["platforms"] == {"10.0.0.1": "comware", "10.0.0.4": "comware"}
 
 
 def test_the_model_never_sees_server_owned_run_fields(workspace, monkeypatch):

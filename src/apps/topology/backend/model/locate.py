@@ -63,8 +63,10 @@ class _Locator:
         key = self.collected.get(node_id)
         item = {"node_id": node_id, "name": name, "address": key, "collected": key is not None}
         if key is not None:
-            # The identified platform lets a diagnosis log in with the right command policy.
+            # The identified platform lets a diagnosis log in with the right command policy;
+            # the vendor, model and software version let it write commands for this device.
             item["platform"] = self.devices[key].get("platform") or None
+            item.update(chassis_identity(self.devices[key].get("platform_inventory")))
         if key in self.observed:
             item.update(self.observed[key])
         return item
@@ -202,6 +204,30 @@ class _Locator:
             "inferred": not any(p["basis"] == "mac" for p in ports if p["collected"]),
             "evidence": self.evidence.get(link["link-id"], []),
         }
+
+
+def chassis_identity(inventory):
+    """The component that names the device itself (chassis/linecard-like, else the
+    fullest row); fans, PSUs and transceivers name parts, not the device. Values
+    stay None when the device named its components but did not populate state."""
+    if not inventory:
+        return {"vendor": None, "model": None, "software_version": None}
+
+    def rank(row):
+        return (
+            any(
+                word in (row.get("class") or "").upper()
+                for word in ("CHASSIS", "LINECARD", "MODULE", "BACKPLANE")
+            ),
+            len(row),
+        )
+
+    best = max(inventory, key=rank)
+    return {
+        "vendor": best.get("mfg-name"),
+        "model": best.get("model-name"),
+        "software_version": best.get("software-rev"),
+    }
 
 
 def locate(devices, base, query, observed=None):

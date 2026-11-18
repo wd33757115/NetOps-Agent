@@ -354,11 +354,14 @@ def test_schema_accepts_no_model_authored_command_or_config(config_lab, extra):
         baseline_compare.CompareBaseline.model_validate(config_lab.body.model_dump() | extra)
 
 
-def test_every_host_needs_a_platform_from_the_server(config_lab):
-    with pytest.raises(ValueError):
-        baseline_compare.CompareBaseline.model_validate(
-            config_lab.body.model_dump() | {"hosts": [HOST, "192.0.2.77"]}
-        )
+def test_a_host_without_an_identified_platform_is_accepted(config_lab):
+    # The server names a platform per host from this turn's topology answers; a
+    # host nothing identified compares too, its commands judged by text alone.
+    body = baseline_compare.CompareBaseline.model_validate(
+        config_lab.body.model_dump() | {"hosts": [HOST, "192.0.2.77"]}
+    )
+    assert body.platforms["192.0.2.77"] is None
+    assert body.platforms[HOST]
 
 
 REAL_ROUTES = (

@@ -25,10 +25,6 @@ MAX_VRF_SCOPES = 64
 LOCAL_SCOPED = {"nxos": {"arp": "show ip arp vrf {vrf}"}}
 
 
-def _cli(family):
-    return families.cli(family)
-
-
 def scoped_form(capability, family):
     """The per-VRF form of a capability's command ("{vrf}"), or None.
 
@@ -88,7 +84,7 @@ def scoped_command(capability, scope, family):
     if not form or "{vrf}" not in form:
         raise ValueError("no per-VRF command for this capability")
     command = form.replace("{vrf}", scope)
-    decision = classify(_cli(family), command)
+    decision = classify(command)
     if decision.level != "L1" or decision.normalized != command:
         raise ValueError("VRF command is not canonical read-only CLI")
     return command
@@ -109,7 +105,7 @@ def published_command(identity, capability, model=None):
         return "no_implementation", None
     if "{vrf}" in chosen.command:
         return None, None
-    decision = classify(_cli(identity.os_family), chosen.command)
+    decision = classify(chosen.command)
     if decision.level != "L1" or decision.normalized != chosen.command:
         return "command_not_read_only", None
     return None, chosen.command

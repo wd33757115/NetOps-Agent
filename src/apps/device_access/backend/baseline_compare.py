@@ -56,8 +56,9 @@ class CompareBaseline(BaseModel):
         description=f"要对比的设备管理地址，一次最多 {MAX_HOSTS} 台",
     )
     purpose: str = Field(min_length=1, max_length=512, description="本次对比的目的，写入审计")
-    # Supplied by DiagnosticWorkspace from the turn's topology answers.
-    platforms: dict[str, str]
+    # Supplied by DiagnosticWorkspace from the turn's topology answers; empty for
+    # a device nothing identified, whose commands are then judged by text alone.
+    platforms: dict[str, str | None]
     turn_id: str = Field(min_length=1, max_length=64)
 
     @field_validator("hosts")
@@ -66,9 +67,12 @@ class CompareBaseline(BaseModel):
         return list(dict.fromkeys(str(ip_address(host)) for host in value))
 
     @model_validator(mode="after")
-    def every_platform(self):
-        if any(not self.platforms.get(host) for host in self.hosts):
-            raise ValueError("Every host needs its identified platform")
+    def every_host_named(self):
+        # The server names a platform per host when this turn's topology answers
+        # have one; a host nothing identified compares too, its commands judged
+        # by text alone.
+        for host in self.hosts:
+            self.platforms.setdefault(host, None)
         return self
 
 
@@ -181,7 +185,7 @@ def _device(owner, host, platform, purpose, turn_id):
         size = baseline["text"].count("\n")
         if not baseline["complete"]:
             row["quality_gaps"].append("baseline_unavailable_no_live_read")
-        elif classify(platform, row["command"]).level not in {"L1", "L2"}:
+        elif classify(row["command"]).level not in {"L1", "L2"}:
             row["quality_gaps"].append("baseline_command_not_readonly")
         elif size > LARGE_LINES and tabular(row["command"]):
             row["quality_gaps"].append("large_table_not_read_live")

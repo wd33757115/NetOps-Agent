@@ -1,4 +1,11 @@
-"""Pure CLI classification; load and validate trusted YAML once at module import.
+"""Pure command-text classification; load and validate trusted YAML once at import.
+
+One dialect-agnostic table (owner decision 2026-11-17): what may run is decided by
+the command text alone, never by the device's family — the same read-only head,
+blocked prefix, approval phrase or probe grammar applies everywhere. The probe
+commands keep one variant per known CLI grammar (their option flags and budgets
+differ per dialect, and the normalized output must stay unambiguous); a command
+bounded under any variant passes.
 
 This is not an authorization or execution API. Execute only ``normalized`` after
 applying target grants, approval, session budgets and audit at the service layer.
@@ -64,16 +71,6 @@ def _unique_mapping(loader, node):
 
 _UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping)
 
-_FAMILIES = {"comware", "nxos", "ios", "vrp"}
-_PLATFORMS = {
-    "hp_comware": "comware",
-    "h3c": "comware",
-    "h3c_comware": "comware",
-    "cisco_nxos": "nxos",
-    "nx-os": "nxos",
-    "cisco_ios": "ios",
-    "huawei": "vrp",
-}
 _BLOCKED = (
     "system-view",
     "configure",
@@ -118,28 +115,20 @@ def _strings(value):
     return tuple(value)
 
 
-def _compile(data, family):
+def _compile(data):
     """Reject malformed or permissively widened policy configuration at startup."""
-    keys = {
-        "schema_version",
-        "platform",
-        "aliases",
-        "readonly",
-        "blocked",
-        "approval",
-        "deny_regex",
-        "probes",
-    }
+    keys = {"schema_version", "aliases", "readonly", "blocked", "approval", "deny_regex", "probes"}
     if (
         not isinstance(data, dict)
         or set(data) != keys
         or type(data["schema_version"]) is not int
         or data["schema_version"] != 1
-        or data["platform"] != family
     ):
         raise ValueError("Invalid command policy schema")
     readonly = _strings(data["readonly"])
-    if set(readonly) != ({"display", "dir"} if family in {"comware", "vrp"} else {"show", "dir"}):
+    # The session-local paging suppression joins the read-only heads: a model told
+    # to close paging before querying sends `terminal length`/`screen-length` itself.
+    if set(readonly) != {"display", "dir", "show", "terminal", "screen-length"}:
         raise ValueError("Invalid read-only command heads")
     aliases = data["aliases"]
     if not isinstance(aliases, dict) or any(
@@ -161,50 +150,61 @@ def _compile(data, family):
     probes = {}
     if not isinstance(data["probes"], dict) or "ping" not in data["probes"]:
         raise ValueError("Missing ping policy")
-    for command, spec in data["probes"].items():
-        if command not in {"ping", "tracert", "traceroute"} or set(spec) != {
-            "layout",
-            "vrf_prefix",
-            "ip_marker",
-            "options",
-        }:
-            raise ValueError("Invalid probe schema")
-        if (
-            spec["layout"] not in {"before", "after"}
-            or type(spec["vrf_prefix"]) is not bool
-            or type(spec["ip_marker"]) is not bool
-        ):
-            raise ValueError("Invalid probe layout")
-        options = {}
-        for flag, item in spec["options"].items():
-            if not isinstance(flag, str) or not re.fullmatch(r"-?[a-z][a-z-]*", flag):
-                raise ValueError("Invalid probe flag")
-            kind = item.get("kind")
-            if kind in {"source", "vrf"}:
-                if set(item) != {"kind"}:
-                    raise ValueError("Invalid string option")
-                options[flag] = Option(kind)
-            elif kind in _CAPS:
-                if set(item) != {"kind", "min", "max", "default"} or any(
-                    type(item[k]) is not int for k in ("min", "max", "default")
-                ):
-                    raise ValueError("Invalid numeric probe limit")
-                if not 1 <= item["min"] <= item["default"] <= item["max"] <= _CAPS[kind]:
-                    raise ValueError("Probe limits exceed policy ceilings")
-                options[flag] = Option(kind, item["min"], item["max"], item["default"])
-            else:
-                raise ValueError("Unknown probe option kind")
-        kinds = [v.kind for v in options.values()]
-        required = {"count", "size"} if command == "ping" else {"count", "hops"}
-        if (
-            len(set(kinds)) != len(kinds)
-            or not required.issubset(kinds)
-            or len(set(kinds) & {"timeout_s", "timeout_ms"}) != 1
-        ):
-            raise ValueError("Missing or duplicate probe budget")
-        probes[command] = Probe(
-            spec["layout"], MappingProxyType(options), spec["vrf_prefix"], spec["ip_marker"]
-        )
+    for command, variants in data["probes"].items():
+        # Each variant is one CLI grammar, kept whole: merging flags across dialects
+        # would make the normalized output ambiguous (two flags of one budget kind).
+        if command not in {"ping", "tracert", "traceroute"}:
+            raise ValueError("Invalid probe command")
+        if not isinstance(variants, list) or not variants:
+            raise ValueError("Probe needs at least one grammar variant")
+        specs = []
+        for spec in variants:
+            if set(spec) != {
+                "layout",
+                "vrf_prefix",
+                "ip_marker",
+                "options",
+            }:
+                raise ValueError("Invalid probe schema")
+            if (
+                spec["layout"] not in {"before", "after"}
+                or type(spec["vrf_prefix"]) is not bool
+                or type(spec["ip_marker"]) is not bool
+            ):
+                raise ValueError("Invalid probe layout")
+            options = {}
+            for flag, item in spec["options"].items():
+                if not isinstance(flag, str) or not re.fullmatch(r"-?[a-z][a-z-]*", flag):
+                    raise ValueError("Invalid probe flag")
+                kind = item.get("kind")
+                if kind in {"source", "vrf"}:
+                    if set(item) != {"kind"}:
+                        raise ValueError("Invalid string option")
+                    options[flag] = Option(kind)
+                elif kind in _CAPS:
+                    if set(item) != {"kind", "min", "max", "default"} or any(
+                        type(item[k]) is not int for k in ("min", "max", "default")
+                    ):
+                        raise ValueError("Invalid numeric probe limit")
+                    if not 1 <= item["min"] <= item["default"] <= item["max"] <= _CAPS[kind]:
+                        raise ValueError("Probe limits exceed policy ceilings")
+                    options[flag] = Option(kind, item["min"], item["max"], item["default"])
+                else:
+                    raise ValueError("Unknown probe option kind")
+            kinds = [v.kind for v in options.values()]
+            required = {"count", "size"} if command == "ping" else {"count", "hops"}
+            if (
+                len(set(kinds)) != len(kinds)
+                or not required.issubset(kinds)
+                or len(set(kinds) & {"timeout_s", "timeout_ms"}) != 1
+            ):
+                raise ValueError("Missing or duplicate probe budget")
+            specs.append(
+                Probe(
+                    spec["layout"], MappingProxyType(options), spec["vrf_prefix"], spec["ip_marker"]
+                )
+            )
+        probes[command] = tuple(specs)
     return Rules(
         MappingProxyType(dict(aliases)),
         readonly,
@@ -216,18 +216,8 @@ def _compile(data, family):
 
 
 def _load_rules():
-    directory = Path(__file__).with_name("policy_rules")
-    return MappingProxyType(
-        {
-            family: _compile(
-                yaml.load(
-                    (directory / f"{family}.yaml").read_text(encoding="utf-8"), Loader=_UniqueLoader
-                ),
-                family,
-            )
-            for family in sorted(_FAMILIES)
-        }
-    )
+    path = Path(__file__).with_name("policy_rules") / "commands.yaml"
+    return _compile(yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueLoader))
 
 
 _RULES = _load_rules()
@@ -301,6 +291,11 @@ def _probe(tokens, spec, required_vrf):
         or vrf != required_vrf
     ):
         return Decision("L4", "required_vrf_missing_or_mismatched", " ".join(tokens))
+    if not values:
+        # A bare probe carries no option of any grammar, so no dialect owns its
+        # normalization: injecting the first variant's flags would execute
+        # another CLI's syntax. Every CLI runs it with its own bounded defaults.
+        return Decision("L2", "bounded_probe", " ".join(prefix + [target]))
     output = []
     for flag, option in spec.options.items():
         value = values.get(flag, str(option.default) if option.default is not None else None)
@@ -310,8 +305,24 @@ def _probe(tokens, spec, required_vrf):
     return Decision("L2", "bounded_probe", " ".join(normalized))
 
 
-def classify(platform: str, command_text: str, *, required_vrf: str | None = None) -> Decision:
-    """Classify one command without I/O; approval and quotas are NOT enforced here."""
+def _probe_any(tokens, variants, required_vrf):
+    """One parse per CLI grammar the unified table ships; the first bounded parse
+    wins and fixes the normalized form. When every grammar fails, a hard validation
+    (budgets, duplicates, vrf) is reported over a shape mismatch, so the model gets
+    the actionable reason."""
+    failures = []
+    for spec in variants:
+        decision = _probe(tokens, spec, required_vrf)
+        if decision.level == "L2":
+            return decision
+        failures.append(decision)
+    hard = [item for item in failures if item.level == "L4"]
+    return hard[0] if hard else failures[0]
+
+
+def classify(command_text: str, *, required_vrf: str | None = None) -> Decision:
+    """Classify one command by its text alone, without I/O; approval and quotas are
+    NOT enforced here. The device's dialect plays no part in the decision."""
     if not isinstance(command_text, str) or not command_text or len(command_text) > 4096:
         return Decision("L4", "invalid_command", "")
     # Reject controls before whitespace normalization: never erase a second line.
@@ -324,10 +335,7 @@ def classify(platform: str, command_text: str, *, required_vrf: str | None = Non
     normalized = " ".join(command_text.split())
     if not normalized:
         return Decision("L4", "empty_command", "")
-    family = platform.casefold().strip() if isinstance(platform, str) else ""
-    rules = _RULES.get(_PLATFORMS.get(family, family))
-    if rules is None:
-        return Decision("L4", "unsupported_platform", normalized)
+    rules = _RULES
     segments = [part.strip() for part in normalized.split("|")]
     if not segments[0]:
         return Decision("L4", "missing_command", normalized)
@@ -374,7 +382,7 @@ def classify(platform: str, command_text: str, *, required_vrf: str | None = Non
     if head in rules.probes:
         if len(segments) != 1:
             return Decision("L3", "probe_filters_require_review", normalized)
-        return _probe(tokens, rules.probes[head], required_vrf)
+        return _probe_any(tokens, rules.probes[head], required_vrf)
     if head in rules.readonly and len(tokens) > (0 if head == "dir" else 1):
         return Decision("L1", "read_only_query", normalized)
     return Decision("L3", "unknown_command_requires_review", normalized)

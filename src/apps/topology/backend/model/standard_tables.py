@@ -23,12 +23,23 @@ from .standard_trees import IF, OC_LLDP, device_tree, openconfig_lldp_section
 
 KINDS = {identity: kind for kind, identity in INTERFACE_TYPES.items()}
 SUBTYPES = {"mac-address": "MAC address", "interface-name": "Interface name"}
+COMPONENT_KEYS = (
+    "class",
+    "mfg-name",
+    "model-name",
+    "software-rev",
+    "serial-number",
+    "hardware-rev",
+)
+
+
 def _mac(ieee):
     return ieee.replace("-", ":").lower()
 
 
 def builder_rows(records, platform):
-    """{"interfaces", "ip", "arp", "lldp"}: those the device's standard records cover."""
+    """{"interfaces", "ip", "arp", "lldp", "platform_inventory", ...}: those the device's
+    standard records cover."""
     rows = {}
     device = device_tree(records, platform)["tree"][IF]["interface"]
     if "interface" in records:
@@ -157,6 +168,19 @@ def builder_rows(records, platform):
                     }
                 )
         rows["lldp"] = found
+    if "platform-component" in records:
+        # The device's own hardware as collected (RFC 8348 leaf names); identity
+        # leaves may be absent when the device named a component but did not
+        # populate its state. The model layer picks the chassis-like component.
+        rows["platform_inventory"] = [
+            {
+                key: record[key]
+                for key in COMPONENT_KEYS
+                if record.get(key)
+            }
+            for record in records["platform-component"]
+            if record.get("name") and any(record.get(key) for key in COMPONENT_KEYS)
+        ]
     rows.update(policy_rows(records))
     rows.update(layer2_rows(records, platform, rows.get("interfaces")))
     rows.update(zone_rows(records))

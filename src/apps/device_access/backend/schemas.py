@@ -1,6 +1,4 @@
 import ipaddress
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
@@ -93,7 +91,7 @@ class HostKeyAccept(Schema):
 
 
 class DiagnosisRun(Schema):
-    host: str = Field(description="路径计算或终端定位结果中的设备管理地址")
+    host: str = Field(description="设备管理地址")
     commands: list[str] = Field(
         min_length=1,
         max_length=5,
@@ -101,7 +99,8 @@ class DiagnosisRun(Schema):
     )
     purpose: str = Field(min_length=1, max_length=512, description="为什么执行，写入审计")
     # Filled by the server from the turn's own topology results, never by the model.
-    platform: Literal["comware", "nxos", "ios", "vrp"]
+    # Empty when nothing identified the device: the command text alone is judged then.
+    platform: str | None = Field(default=None, max_length=32)
     turn_id: str = Field(min_length=1, max_length=64)
 
     @field_validator("host")

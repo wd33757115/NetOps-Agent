@@ -196,7 +196,7 @@ class Profile(StrictModel):
             if cap != "version" and (spec.command is None) != (spec.parser == "rules"):
                 raise ValueError("a command comes from the profile or from rule governance")
             if spec.command is not None:
-                decision = classify(self.os_family, spec.command)
+                decision = classify(spec.command)
                 if (
                     decision.level != "L1"
                     or decision.normalized != spec.command

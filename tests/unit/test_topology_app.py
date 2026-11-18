@@ -880,6 +880,15 @@ def test_locate_searches_the_current_snapshot_of_the_active_network(world):
     lab_run(world)
     found = service.locate_current("user", "0050.7966.6805")
     assert [f["status"] for f in found] == ["confirmed"]
+    # An unseen address in a known subnet keeps its answer: the subnet's gateway
+    # devices are the evidence for the next step, not a throwaway empty list.
+    unseen = service.locate_current("user", "10.10.1.99")
+    assert unseen and unseen[0]["status"] == "not_found"
+    assert {g["interface_ip"] for g in unseen[0]["router_interfaces"]} == {
+        "10.10.1.1",
+        "10.10.1.2",
+    }
+    # An address no collected subnet covers stays an empty answer.
     assert service.locate_current("user", "10.200.0.1") == []
     with pytest.raises(HTTPException) as none:
         service.locate_current("stranger", "0050.7966.6805")

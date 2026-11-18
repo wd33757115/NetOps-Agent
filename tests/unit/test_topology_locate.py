@@ -164,3 +164,28 @@ def test_an_unseen_address_still_names_its_gateway():
 def test_anything_but_an_ip_or_mac_is_rejected(query):
     with pytest.raises(ValueError):
         locate(switched(), BASE, query)
+
+
+def test_a_collected_device_carries_its_chassis_identity():
+    devices = lab("vsr-1", "vsr-2")
+    devices["10.10.1.1"]["platform_inventory"] = [
+        {
+            "class": "CHASSIS",
+            "mfg-name": "Huawei",
+            "model-name": "USG6306F",
+            "software-rev": "V600R025C10SPC100",
+        },
+        {"class": "TRANSCEIVER", "model-name": "SFP-1000BaseT"},
+    ]
+    result = locate(devices, BASE, "10.10.1.1")
+    device = result["locations"][0]["device"]
+    assert (device["vendor"], device["model"], device["software_version"]) == (
+        "Huawei",
+        "USG6306F",
+        "V600R025C10SPC100",
+    )
+    # A device nothing inventoried keeps the keys, all empty: the model knows the
+    # platform endpoint was tried and gave nothing, not that it was skipped.
+    other = locate(lab("vsr-2"), BASE, "10.10.1.2")
+    empty = other["locations"][0]["device"]
+    assert (empty["vendor"], empty["model"], empty["software_version"]) == (None, None, None)

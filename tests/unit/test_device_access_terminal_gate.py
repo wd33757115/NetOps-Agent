@@ -24,6 +24,10 @@ class Device:
             elif key == "?":
                 help_text = "?\r\n  display  Display current system information\r\n\r\n"
                 self.pending.append(help_text + self.prompt + self.line)
+            elif key == "\x08":
+                if self.line:
+                    self.line = self.line[:-1]
+                    self.pending.append("\x1b[1D \x1b[1D")
             elif key in "\x05\x18\x15":
                 if key != "\x05" and self.clears:
                     # Back to the end of the prompt, across wrapped rows too.
@@ -101,6 +105,21 @@ def test_device_does_completion_and_help_and_the_command_is_recorded(gate):
     assert [row["detail"]["command"] for row in finished] == ["display version"]
     assert finished[0]["status"] == "succeeded"
     assert finished[0]["detail"]["output"] == "H3C Comware Software, Version 7.1.064"
+
+
+def test_browser_backspace_erases_on_the_device_as_bs(gate):
+    # xterm reports Backspace as DEL (0x7f); devices that do not implement it
+    # answer with a BEL and the line never shrinks. The gate translates DEL to
+    # BS (0x08) so the erase reaches the device's line editor.
+    device = Device(outputs={"display ver": "H3C Comware Software, Version 7.1.064"})
+    terminal = gate(device)
+    type_keys(terminal, device, "display vers", "\x7f", "\r")
+    wire = b"".join(device.sent)
+    assert b"\x7f" not in wire
+    assert b"\x08" in wire
+    assert device.executed == ["display ver"]
+    finished = audit("command_finished")
+    assert [row["detail"]["command"] for row in finished] == ["display ver"]
 
 
 def test_typing_right_after_the_prompt_ends_the_last_record(gate, monkeypatch):

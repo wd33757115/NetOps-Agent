@@ -1,10 +1,11 @@
-"""Live, read-only diagnosis logins scoped by the turn's own topology answers.
+"""Live, read-only diagnosis logins with the turn's own topology answers as context.
 
-A turn may log into a device only after topology__trace_path or topology__locate
-returned it in this same turn (a collected device with an identified platform). The
+Which devices a turn may log into is bounded by the account's credentials and the
+command policy, not by this turn's analysis: the topology answers instead supply
+the platform of each named device, so commands and paging match the dialect. The
 device-access App runs every call through a platform-controlled, audited session;
-this workspace adds that scope and the evidence citation. A turn has no device or command
-count: it is limited by the tokens it spends (the run's budget).
+this workspace adds the evidence citation. A turn has no device or command count:
+it is limited by the tokens it spends (the run's budget).
 """
 
 import ipaddress
@@ -23,7 +24,6 @@ COMPARE = "device_access__compare_baseline"
 ROWS = "device_access__compare_rows"
 BASELINE = "inspection__read_baseline"
 SCOPE_TOOLS = frozenset({"topology__trace_path", "topology__locate"})
-PLATFORMS = frozenset({"comware", "nxos", "ios", "vrp"})
 SERVER_FIELDS = ("platform", "platforms", "turn_id")
 
 
@@ -70,8 +70,12 @@ class DiagnosticWorkspace(DocumentWorkspace):
             tool["description"] += (
                 f"。只查{scope}设备，不登录设备，不占命令预算"
                 if tool["name"] == ROWS
-                else f"。只能登录{scope}已采集设备；按设备平台写命令（comware/vrp 用 display，"
-                "ios/nxos 用 show）"
+                else "。登录任意已配置凭据的设备；先关分页——每次调用的 commands 第一条必须是"
+                "关分页命令："
+                "comware 发 screen-length disable，vrp 发 screen-length 0 temporary，"
+                "ios/iosxe/nxos 发 terminal length 0（忘记时该命令以 output_incomplete 失败，"
+                "补发后重查即可）；设备方言见本轮拓扑结果中的 platform 字段，"
+                "按平台写命令（comware/vrp 用 display，ios/nxos 用 show）"
             )
         return definitions + extra + offered
 
@@ -117,10 +121,12 @@ class DiagnosticWorkspace(DocumentWorkspace):
         return offered
 
     def widen(self, result):
+        """Remember each device's identified platform from a topology answer; an
+        unidentified device stays out, its commands are then judged by text alone."""
         with self.lock:
             added = []
             for device in devices_in(result):
-                if device.get("platform") in PLATFORMS and device["address"] not in self.scope:
+                if device.get("platform") and device["address"] not in self.scope:
                     self.scope[device["address"]] = device["platform"]
                     added.append(device["address"])
             return added
@@ -180,12 +186,9 @@ class DiagnosticWorkspace(DocumentWorkspace):
         if not hosts:
             raise PermissionError("需要设备管理地址")
         with self.lock:
-            outside = [host for host in hosts if host not in self.scope]
-            if outside:
-                raise PermissionError(
-                    f"{'、'.join(outside)} 不在本轮路径计算或终端定位的结果中，不能登录"
-                )
-            platforms = {host: self.scope[host] for host in hosts}
+            # The platform is context, not authorization: a device this turn's
+            # topology never named logs in with its commands judged by text alone.
+            platforms = {host: self.scope.get(host) for host in hosts}
         server = (
             {"host": hosts[0], "platform": platforms[hosts[0]]}
             if name == RUN

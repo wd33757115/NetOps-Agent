@@ -27,6 +27,7 @@ RT = "ietf-routing:routing"
 OSPF = "ietf-ospf:"
 LLDP = "ieee802-dot1ab-lldp:lldp"
 OC_LLDP = "openconfig-lldp:lldp"
+HW = "ietf-hardware:hardware"
 AF = {4: "ietf-ipv4-unicast-routing", 6: "ietf-ipv6-unicast-routing"}
 AF_NAMES = {4: "ipv4", 6: "ipv6"}
 LLDP_LEAVES = (
@@ -663,6 +664,37 @@ def nat_section(records, platform):
     return result
 
 
+def hardware_section(records, platform):
+    """RFC 8348 hardware components, whichever inventory model served them; identity
+    leaves stay absent when the device did not populate them. Nothing is filled in."""
+    result = _section("RFC 8348", {HW: {"component": []}})
+    gaps = result["gaps"]
+    rows, names = [], set()
+    for index, record in enumerate(records.get("platform-component", [])):
+        name = record.get("name")
+        if not name:
+            _gap(gaps, "component_name_not_observed", record_index=index)
+            continue
+        if name in names:
+            _gap(gaps, "duplicate_component", component=name)
+            continue
+        names.add(name)
+        entry = {"name": name}
+        for leaf in (
+            "class",
+            "mfg-name",
+            "model-name",
+            "software-rev",
+            "serial-number",
+            "hardware-rev",
+        ):
+            if record.get(leaf):
+                entry[leaf] = record[leaf]
+        rows.append(entry)
+    result["tree"][HW]["component"] = rows
+    return result
+
+
 def project(records, platform):
     """The device tree and the control sections from one device's standard records."""
     return {
@@ -672,5 +704,6 @@ def project(records, platform):
             "lldp": lldp_section(records, platform),
             "lldp_openconfig": openconfig_lldp_section(records, platform),
             "nat": nat_section(records, platform),
+            "hardware": hardware_section(records, platform),
         },
     }

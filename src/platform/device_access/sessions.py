@@ -124,7 +124,9 @@ class SessionHandle:
             self._operation.event("connecting", mode="diagnosis")
             self._emit(
                 "opening",
-                approved_setup_commands=list(TERMINAL_PREPARATION[self._platform]),
+                # A platform nothing identified has no paging command to send; the
+                # model closes paging itself (the run tool's description says how).
+                approved_setup_commands=list(TERMINAL_PREPARATION.get(self._platform, ())),
             )  # Audit failure must prevent network activity.
             self._lease = self._service.admission.hold(self._target, self._profile)
             try:
@@ -267,7 +269,7 @@ class SessionHandle:
                 if self._commands >= self._budget.max_commands:
                     raise DeviceAccessError("budget_exceeded", "command budget exhausted")
                 self._commands += 1
-            decision = classify(self._platform, command_text, required_vrf=self._vrf)
+            decision = classify(command_text, required_vrf=self._vrf)
             identifier = uuid4().hex
             fields = dict(
                 command_id=identifier,
@@ -379,8 +381,11 @@ def open_session(
     if not isinstance(budget, SessionBudget):
         raise DeviceAccessError("invalid_request", "invalid session budget")
     budget.validate()
+    # The platform is context, not authorization: it picks the paging commands and
+    # rides in the audit trail. A device nothing identified runs with None — the
+    # command text alone decides what may run (owner decision 2026-11-17).
     if (
-        platform not in {"comware", "nxos", "ios", "vrp"}
+        not (platform is None or (isinstance(platform, str) and 0 < len(platform.strip()) <= 32))
         or not callable(audit)
         or not isinstance(purpose, str)
         or not 0 < len(purpose.strip()) <= 512

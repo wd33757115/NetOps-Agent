@@ -62,12 +62,12 @@ REASONS = {
 
 def why_not_run(platform, text, level):
     """Why a command was not sent, in words the model can act on."""
-    reason = classify(platform, text).reason
+    reason = classify(text).reason
     message = REASONS.get(reason)
     if message:
         return message.format(
             example=PROBE_EXAMPLE.get(platform, "见设备手册"),
-            name=PLATFORM_NAMES.get(platform, platform),
+            name=PLATFORM_NAMES.get(platform) or "未识别平台",
             verb=SHOW_VERBS.get(platform, "display/show"),
         )
     return NOT_RUN.get(level, NOT_RUN["L4"]) + f"（{reason}）"

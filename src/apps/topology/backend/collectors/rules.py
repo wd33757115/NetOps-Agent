@@ -156,10 +156,11 @@ def published_commands():
     for row in reader().commands(CHECK_ITEMS.values()):
         if "{vrf}" in row["command"]:
             continue
-        for dialect in {cli(family) for family in row["platforms"]} - {None}:
-            decision = classify(dialect, row["command"])
-            if decision.level == "L1" and decision.normalized == row["command"]:
-                found.add((dialect, row["command"]))
+        dialects = {cli(family) for family in row["platforms"]} - {None}
+        # One text-only judgment: a command is read-only for every dialect alike.
+        decision = classify(row["command"])
+        if decision.level == "L1" and decision.normalized == row["command"]:
+            found.update((dialect, row["command"]) for dialect in dialects)
     return found
 
 

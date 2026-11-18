@@ -359,3 +359,33 @@ def test_builder_rows_from_the_trees_equal_the_cli_facts(br1):
     # descriptions of its loopbacks are kept.
     names = {row["ifname"] for row in cli["interfaces"]} - {"NULL0", "REG0"}
     assert {row["ifname"] for row in rows["interfaces"]} == names
+
+
+def test_platform_components_project_as_an_rfc_8348_hardware_section():
+    from src.apps.topology.backend.model.standard_trees import project
+
+    trees = project(
+        {
+            "platform-component": [
+                {"name": "FAN:1"},
+                {
+                    "name": "CHASSIS:1",
+                    "class": "chassis",
+                    "mfg-name": "Huawei",
+                    "model-name": "CE12800",
+                    "software-rev": "V200R021C00",
+                    "serial-number": "2102351xyz",
+                    "hardware-rev": "1.0",
+                },
+                {"name": "CHASSIS:1", "class": "chassis"},
+            ]
+        },
+        "vrp",
+    )
+    section = trees["control"]["hardware"]
+    assert section["metadata"]["standards"] == ["RFC 8348"]
+    components = section["tree"]["ietf-hardware:hardware"]["component"]
+    assert [item["name"] for item in components] == ["FAN:1", "CHASSIS:1"]
+    identity = components[1]
+    assert identity["model-name"] == "CE12800" and identity["serial-number"] == "2102351xyz"
+    assert "duplicate_component" in {gap["code"] for gap in section["gaps"]}

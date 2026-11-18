@@ -669,7 +669,12 @@ def locate_current(owner, query):
             # A failed analysis is reported as unanswered, never as "not found".
             logger.exception("locate failed", extra={"network_id": network.id})
             return [_unanswered(network, snap)]
-        return [] if result["status"] == "not_found" else [result]
+        # An endpoint the snapshot never saw is still worth an answer when its
+        # subnet's gateway devices are known: they are the evidence for the next
+        # step (and the model's login context), so they are not thrown away.
+        if result["status"] == "not_found" and not result.get("router_interfaces"):
+            return []
+        return [result]
 
 
 def _unanswered(network, snap):

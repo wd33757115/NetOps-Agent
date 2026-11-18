@@ -27,15 +27,31 @@ from collections import Counter
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from defusedxml import ElementTree
+
 from src.platform.device_access.contracts import CommandResult, DeviceAccessError
 
 from . import rules
+from .netconf_identity import _text as _component_text
 from .rules_tables import ASSEMBLE
 
 MODES = ("prefer", "off", "compare")
 REFRESH_SECONDS = 60  # a newly published definition is used by the next jobs
 MAX_PROBLEMS = 20  # problems kept per capability; the count is whole
 MAX_EXAMPLES = 5  # differing facts kept per comparison
+IETF_HARDWARE = "urn:ietf:params:xml:ns:yang:ietf-hardware"
+OC_PLATFORM = "http://openconfig.net/yang/platform"
+# The platform component rows carry RFC 8348 leaf names whichever model served
+# them; the identity-bearing values may all be absent (the components were
+# named, their state was not populated), which is still an observation.
+COMPONENT_LEAVES = (
+    "class",
+    "mfg-name",
+    "model-name",
+    "software-rev",
+    "serial-number",
+    "hardware-rev",
+)
 logger = logging.getLogger(__name__)
 _cache = {}
 _openconfig_lldp_mapping = None
@@ -57,6 +73,83 @@ def standard_reader():
     if cached is None or time.monotonic() - cached[1] > REFRESH_SECONDS:
         cached = _cache["standard"] = (StandardReader(), time.monotonic())
     return cached[0]
+
+
+def read_platform(session, guard, on_result=None):
+    """The node's own hardware as RFC 8348 component rows (owner decision 2026-11-17):
+    IETF ietf-hardware first, then OpenConfig platform, with the leaves renamed to
+    the RFC's either way. The reply is kept as evidence; components whose state the
+    device did not populate are still recorded, by name alone."""
+    modules = _announced_modules(session.capabilities)
+    attempts, rows, used = [], [], None
+    queries = (
+        (
+            "ietf-hardware",
+            "ietf_yang",
+            f'<hardware xmlns="{IETF_HARDWARE}"><component><name/><class/><mfg-name/>'
+            "<model-name/><software-rev/><serial-number/><hardware-rev/></component></hardware>",
+        ),
+        (
+            "openconfig-platform",
+            "openconfig_yang",
+            f'<components xmlns="{OC_PLATFORM}"><component><name/><state><type/><mfg-name/>'
+            "<model-name/><software-version/><serial-no/><hardware-version/></state>"
+            "</component></components>",
+        ),
+    )
+    for module_name, source, subtree in queries:
+        if module_name not in modules:
+            attempts.append({"source": source, "status": "module_not_announced"})
+            continue
+        if guard is not None:
+            guard()
+        try:
+            reply = session.get(subtree)
+        except DeviceAccessError as exc:
+            if exc.failure_code != "netconf_rpc_error":
+                raise  # the session is gone (or the budget): the caller sees it
+            attempts.append(
+                {
+                    "source": source,
+                    "status": "unusable",
+                    "reason": "rpc_error",
+                    "detail": str(exc)[:200],
+                }
+            )
+            continue
+        try:
+            root = ElementTree.fromstring(reply)
+        except Exception:
+            attempts.append({"source": source, "status": "unusable", "reason": "reply_not_xml"})
+            continue
+        used = module_name
+        for element in (item for item in root.iter() if item.tag.rpartition("}")[2] == "component"):
+            row = {
+                "name": _component_text(element, "name"),
+                "class": _component_text(element, "class", "type"),
+                "mfg-name": _component_text(element, "mfg-name"),
+                "model-name": _component_text(element, "model-name"),
+                "software-rev": _component_text(element, "software-rev", "software-version"),
+                "serial-number": _component_text(element, "serial-number", "serial-no"),
+                "hardware-rev": _component_text(element, "hardware-rev", "hardware-version"),
+            }
+            if row["name"]:
+                rows.append(row)
+        attempts.append(
+            {
+                "source": source,
+                "status": "used",
+                "module": module_name,
+                "component_count": len(rows),
+            }
+        )
+        _evidence(
+            "platform",
+            [{"definition": f"{module_name}@{modules[module_name]}:components", "reply": reply}],
+            on_result,
+        )
+        break  # IETF served the table: OpenConfig is not asked
+    return {"records": rows, "source_attempts": attempts, "module": used}
 
 
 def standard_selection(identity, model=None):
@@ -187,6 +280,9 @@ def read_standard(session, guard, selection, on_result=None):
         ],
         on_result,
     )
+    platform = read_platform(session, guard, on_result)
+    records["platform-component"] = platform["records"]
+    source_attempts["platform"] = platform["source_attempts"]
     return {
         "mapping": selection.ref,
         "records": records,
