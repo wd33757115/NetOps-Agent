@@ -1,0 +1,9 @@
+{
+ "format": "netops.parser_bundle/v1",
+ "record_sets": [
+  {
+   "name": "system_clock",
+   "template_text": "Value Required YEAR (\\d{4})\nValue Required MONTH (\\d{1,2})\nValue Required DAY (\\d{1,2})\nValue Required TIME (\\d{1,2}:\\d{2}:\\d{2}(?:\\.\\d+)?)\nValue Required DAYWEEK (\\w+)\nValue Required TIMEZONE (\\S+)\n\nStart\n  ^\\s*${YEAR}-${MONTH}-${DAY}\\s+${TIME}\\s*$$\n  ^\\s*${DAYWEEK}\\s*$$\n  ^\\s*Time Zone[^:]*:\\s*${TIMEZONE}\\s*$$ -> Record\n  ^\\s*$$\n  ^.+\\s*$$\n\nEOF\n"
+  }
+ ]
+}
