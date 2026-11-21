@@ -15,7 +15,7 @@ from src.apps.netconf_api.backend import standard
 from src.apps.topology.backend.collectors import netconf as nc
 from src.apps.topology.backend.collectors.identify import Identity
 from src.apps.topology.backend.model.builder import device_node_ids
-from src.apps.topology.backend.model.standard_tables import builder_rows
+from src.apps.topology.backend.model.standard_tables import builder_rows, zone_rows
 from src.apps.topology.backend.model.standard_trees import OC_LLDP, openconfig_lldp_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,6 +75,7 @@ def test_the_lab_converts_without_a_problem(converted):
         "security-zone": 4,
         "nat-policy-rule": 1,
         "nat-policy-source": 1,
+        "nat-pool": 1,
     }
 
 
@@ -540,3 +541,235 @@ def test_no_platform_module_is_an_empty_observation_with_the_reason():
         {"source": "ietf_yang", "status": "module_not_announced"},
         {"source": "openconfig_yang", "status": "module_not_announced"},
     ]
+
+
+# --- ACL (RFC 8519) and SNAT address groups, added 2026-11-21. The lab data was
+# injected for the capture (ACL 2000/3002 on AR-1, an address group on USG-1) and the
+# devices restored afterwards; every row is checked against the CLI printed next to it.
+# Two platform facts the mapping records: the traffic-filter binding is not in the
+# NETCONF datastore at all (no acl-attachment table), and policy-based-route is not a
+# CLI on the AR6700 (no pbr tables).
+
+def test_acl_entries_read_rules_basic_and_advance(converted):
+    records = converted["ar-1"][0]["acl-entry"]
+    assert records == [
+        {
+            "acl": "2000",
+            "sequence": 5,
+            "action": "permit",
+            "source-address": "10.0.12.0",
+            "source-wildcard": "0.0.0.255",
+            "network-instance": "default",
+        },
+        {
+            "acl": "3002",
+            "sequence": 5,
+            "action": "permit",
+            "protocol": 6,
+            "source-address": "10.0.12.0",
+            "source-wildcard": "0.0.0.255",
+            "destination-address": "10.1.20.0",
+            "destination-wildcard": "0.0.0.255",
+            "destination-port-operator": "range",
+            "destination-port": 80,
+            "destination-upper-port": 80,
+            "network-instance": "default",
+        },
+        {
+            "acl": "3002",
+            "sequence": 10,
+            "action": "deny",
+            "protocol": 6,
+            "source-address": "10.0.12.0",
+            "source-wildcard": "0.0.0.255",
+            "destination-address": "10.1.20.0",
+            "destination-wildcard": "0.0.0.255",
+            "destination-port-operator": "range",
+            "destination-port": 1000,
+            "destination-upper-port": 2000,
+            "network-instance": "default",
+        },
+        {
+            "acl": "3002",
+            "sequence": 15,
+            "action": "permit",
+            "protocol": 6,
+            "source-address": "10.0.12.2",
+            "source-wildcard": "0.0.0.0",
+            "destination-address": "10.1.20.10",
+            "destination-wildcard": "0.0.0.0",
+            "established": True,
+            "network-instance": "default",
+        },
+    ]
+    # a basic rule has no protocol and no destination: none of it is invented
+    assert "protocol" not in records[0] and "destination-address" not in records[0]
+
+
+def test_acl_entries_equal_the_cli_display(converted):
+    """Every NETCONF rule row is the CLI's rule, with "eq www" read as the port 80 the
+    device stores (a degenerate range) and "tcp-flag established" as the empty leaf."""
+    acl = None
+    found = set()
+    for line in (FIXTURES / "ar-1/cli-display_acl_all.txt").read_text(encoding="utf-8").splitlines():
+        if match := re.match(r"(?:Basic|Advanced) ACL (\d+), \d+ rule", line):
+            acl = match[1]
+        elif match := re.match(r" rule (\d+) (permit|deny) (.*) \(\d+ times matched\)$", line):
+            seq, action, rest = match[1], match[2], match[3]
+            # a basic rule spells no protocol; an advanced one leads with its name
+            known = {"tcp": 6, "udp": 17, "icmp": 1}
+            first = rest.split(" ")[0]
+            rule_protocol, rest = (known[first], rest[len(first) + 1:]) if first in known else (None, rest)
+            source = re.search(r"source (\S+) (\S+)", rest)
+            destination = re.search(r"destination (\S+) (\S+)", rest)
+            # the CLI shortens the wildcard 0.0.0.0 to "0"; the device writes it whole
+            wildcard = {"0": "0.0.0.0"}.get
+            ports = re.search(r"destination-port (eq|range) ([^ ]+)(?: (\d+))?", rest)
+            names = {"www": 80}
+            if ports:
+                low = int(names.get(ports[2], ports[2]))
+                pair = (low, low if ports[1] == "eq" else int(ports[3]))
+            else:
+                pair = None
+            found.add(
+                (
+                    acl,
+                    int(seq),
+                    action,
+                    rule_protocol,
+                    source[1],
+                    wildcard(source[2], source[2]),
+                    destination[1] if destination else None,
+                    wildcard(destination[2], destination[2]) if destination else None,
+                    pair,
+                    "tcp-flag established" in rest,
+                )
+            )
+    netconf = set()
+    for r in converted["ar-1"][0]["acl-entry"]:
+        netconf.add(
+            (
+                r["acl"],
+                r["sequence"],
+                r["action"],
+                r.get("protocol"),
+                r["source-address"],
+                r["source-wildcard"],
+                r.get("destination-address"),
+                r.get("destination-wildcard"),
+                (r["destination-port"], r["destination-upper-port"])
+                if "destination-port-operator" in r
+                else None,
+                bool(r.get("established")),
+            )
+        )
+    assert netconf == found
+
+
+def test_acl_group_rows_carry_their_match_order(converted):
+    groups = converted["ar-1"][0]["acl-group"]
+    assert [{k: g[k] for k in ("acl", "match-order")} for g in groups] == [
+        {"acl": "2000", "match-order": "config"},
+        {"acl": "3002", "match-order": "config"},
+    ]
+    # the group row carries its rules as descendants; their leaves stay unread (noise
+    # nothing reads), while the row's own fields are complete
+    assert all("unread" in g for g in groups)
+
+
+def test_a_device_without_acl_configuration_has_no_acl_records(converted):
+    # CE-1 announces huawei-acl but holds none; USG-1's ACL get is empty alike.
+    assert "acl-group" not in converted["ce-1"][0] and "acl-entry" not in converted["ce-1"][0]
+
+
+def test_the_acl_filter_reads_both_rule_lists_and_the_owning_group(mapping):
+    tables = {t.name: t for t in mapping.tables}
+    acl_filter = standard.subtree_filter(mapping, tables["acl-entry"])
+    assert 'xmlns="urn:huawei:yang:huawei-acl"' in acl_filter
+    assert "rule-basics" in acl_filter and "rule-advances" in acl_filter
+    assert "<identity />" in acl_filter  # the ancestor leaf the acl field reads up to
+
+
+def test_builder_rows_carry_the_huawei_acl_rules(converted):
+    rows = builder_rows(converted["ar-1"][0], "vrp")["acl_rules"]
+    assert rows[0] == {
+        "acl": "2000",
+        "seq": 5,
+        "family": "ipv4",
+        "action": "permit",
+        "src": {"address": "10.0.12.0", "wildcard": "0.0.0.255"},
+        "vrf": "default",
+    }
+    assert rows[2]["dst_ports"] == {"op": "range", "ports": [1000, 2000]}
+    assert rows[3]["established"] is True
+
+
+def test_nat_pool_reads_the_address_group(converted):
+    assert converted["usg-1"][0]["nat-pool"] == [
+        {
+            "name": "pool-out",
+            "pool-id": 0,
+            "start-address": "10.0.12.2",
+            "end-address": "10.0.12.2",
+        }
+    ]
+
+
+def test_nat_pool_equals_the_cli_display(converted):
+    cli = set()
+    name = number = None
+    for line in (FIXTURES / "usg-1/cli-display_nat_address_group.txt").read_text(encoding="utf-8").splitlines():
+        if match := re.match(r"nat address-group (\S+) (\d+)$", line):
+            name, number = match[1], int(match[2])
+        elif match := re.match(r" section \d+ (\d+\.\d+\.\d+\.\d+) (\d+\.\d+\.\d+\.\d+)$", line):
+            cli.add((name, number, match[1], match[2]))
+    netconf = {
+        (r["name"], r["pool-id"], r["start-address"], r["end-address"])
+        for r in converted["usg-1"][0]["nat-pool"]
+    }
+    assert netconf == cli
+
+
+def test_a_nat_policy_rule_with_a_pool_is_read_not_guessed(mapping):
+    """The address-group action is read into its field (never as an easy-ip); zone_rows
+    keeps the rule with its sources and marks the action undecidable, per the plan's
+    "路径计算按判断不了处理"."""
+    rule_reply = """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+        xmlns:ns1="urn:huawei:yang:huawei-nat-policy">
+      <ns1:nat-policy><ns1:rules><ns1:rule>
+        <ns1:name>pool-out-test</ns1:name><ns1:enable>true</ns1:enable>
+        <ns1:nat-type>nat</ns1:nat-type>
+        <ns1:action><ns1:source-nat><ns1:address-group-name>pool-out</ns1:address-group-name></ns1:source-nat></ns1:action>
+        <ns1:source-zone>trust</ns1:source-zone><ns1:destination-zone>untrust</ns1:destination-zone>
+        <ns1:source-address><ns1:address-ipv4s><ns1:address-ipv4>
+          <ns1:ipv4>10.1.99.0</ns1:ipv4><ns1:mask>255.255.255.0</ns1:mask>
+        </ns1:address-ipv4></ns1:address-ipv4s></ns1:source-address>
+      </ns1:rule></ns1:rules></ns1:nat-policy>
+    </data>"""
+    source_reply = """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+        xmlns:ns1="urn:huawei:yang:huawei-nat-policy">
+      <ns1:nat-policy><ns1:rules><ns1:rule><ns1:name>pool-out-test</ns1:name>
+        <ns1:source-address><ns1:address-ipv4s><ns1:address-ipv4>
+          <ns1:ipv4>10.1.99.0</ns1:ipv4><ns1:mask>255.255.255.0</ns1:mask>
+        </ns1:address-ipv4></ns1:address-ipv4s></ns1:source-address>
+      </ns1:rule></ns1:rules></ns1:nat-policy>
+    </data>"""
+    records, problems = standard.convert(
+        mapping, {"nat-policy-rule": [rule_reply], "nat-policy-source": [source_reply]}
+    )
+    assert problems == []
+    assert records["nat-policy-rule"] == [
+        {
+            "name": "pool-out-test",
+            "enabled": True,
+            "nat-type": "nat",
+            "source-zone": ["trust"],
+            "destination-zone": ["untrust"],
+            "source-nat-pool": "pool-out",
+        }
+    ]
+    rows = zone_rows(records)["nat_rules"]
+    assert rows[0]["sources"] == ["10.1.99.0/24"]
+    assert "action:not read" in rows[0]["unsupported"]
+    assert "action" not in rows[0]
+

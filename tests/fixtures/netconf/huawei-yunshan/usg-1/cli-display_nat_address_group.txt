@@ -1,0 +1,7 @@
+NAT address-group information:
+  Total 1 address-group(s)
+nat address-group pool-out 0
+ reference count: 0
+ mode pat
+ status active
+ section 1 10.0.12.2 10.0.12.2

@@ -1,0 +1,20 @@
+<ns0:data xmlns:ns0="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ns1="urn:huawei:yang:huawei-nat-address-group">
+    <ns1:nat-address-group>
+      <ns1:snat-address-groups>
+        <ns1:snat-address-group>
+          <ns1:name>pool-out</ns1:name>
+          <ns1:id>0</ns1:id>
+          <ns1:mode>pat</ns1:mode>
+          <ns1:route-enable>false</ns1:route-enable>
+          <ns1:usage>0</ns1:usage>
+          <ns1:sections>
+            <ns1:section>
+              <ns1:id>1</ns1:id>
+              <ns1:start-ip>10.0.12.2</ns1:start-ip>
+              <ns1:end-ip>10.0.12.2</ns1:end-ip>
+            </ns1:section>
+          </ns1:sections>
+        </ns1:snat-address-group>
+      </ns1:snat-address-groups>
+    </ns1:nat-address-group>
+  </ns0:data>

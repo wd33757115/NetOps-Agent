@@ -25,6 +25,8 @@ namespaces:
   vlan: urn:huawei:yang:huawei-vlan
   mac: urn:huawei:yang:huawei-mac
   nat: urn:huawei:yang:huawei-nat-policy
+  acl: urn:huawei:yang:huawei-acl
+  nata: urn:huawei:yang:huawei-nat-address-group
 tables:
   interface:  # ietf-interfaces (RFC 8343)
     path: ifm/interfaces/interface
@@ -239,3 +241,74 @@ tables:
     fields:
       rule: ../../../name
       prefix: {format: "{ipv4}/{mask}", convert: prefix}
+
+  # --- ACL (RFC 8519) and SNAT address groups, measured on the lab 2026-11-21 next to
+  # "display acl all" and "display nat address-group all". Two things this platform does
+  # not expose, both verified on AR-1 (YunShan OS 1.25.1.1):
+  # - the interface's traffic-filter binding is nowhere in the NETCONF datastore (a whole
+  #   <get> with the filter applied carries no binding element under any model), so ACLs
+  #   read here have no attachment points and there is no acl-attachment table;
+  # - policy-based-route is not a CLI command on the AR6700 and huawei-pbr models QoS
+  #   redirect behaviors, so there are no pbr tables for Huawei.
+  # AR's interface NAT ("nat outbound") would pair with an acl-basic-rule table for
+  # nat_section; neither is mapped yet.
+  acl-group:
+    path: acl:acl/groups/group
+    # The group row carries its rules as descendants; their leaves are unread noise here
+    # and nothing reads a group's unread.
+    ignore: [type, step, description, number]
+    fields:
+      acl: identity  # a number ("3001") or a name, read as the CLI writes it
+      match-order: match-order  # the device writes "config"/"auto"
+
+  acl-entry:  # basic and advanced IPv4 rules; the row's own leaves name every condition
+    path: [acl:acl/groups/group/rule-basics/rule-basic, acl:acl/groups/group/rule-advances/rule-advance]
+    ignore: [name, description, log-enable, ias-priority, active-status, priority]
+    fields:
+      acl: ../../identity
+      sequence: {leaf: id, convert: integer}
+      action: action  # the device writes "permit"/"deny"
+      protocol:
+        - {leaf: protocol, convert: integer}
+        - {leaf: protocol-zero, none: ["0"]}  # 0: any IP packet (the field stays out then)
+      source-address: {leaf: source-ipaddr, convert: address}
+      source-wildcard: {leaf: source-wild, convert: address}
+      source-object-group: source-pool-name
+      destination-address: {leaf: dest-ipaddr, convert: address}
+      destination-wildcard: {leaf: dest-wild, convert: address}
+      destination-object-group: dest-pool-name
+      # "destination-port eq 80" is stored dest-port-begin=80, dest-port-end=80: one
+      # degenerate range reads eq and range alike (the rows carry no operator leaf; a
+      # device writing dest-port-value instead is read as eq).
+      source-port-operator:
+        - {leaf: source-port-begin, exists: range}
+        - {leaf: source-port-value, exists: eq}
+      source-port:
+        - {leaf: source-port-begin, convert: integer}
+        - {leaf: source-port-value, convert: integer}
+      source-upper-port: {leaf: source-port-end, convert: integer}
+      destination-port-operator:
+        - {leaf: dest-port-begin, exists: range}
+        - {leaf: dest-port-value, exists: eq}
+      destination-port:
+        - {leaf: dest-port-begin, convert: integer}
+        - {leaf: dest-port-value, convert: integer}
+      destination-upper-port: {leaf: dest-port-end, convert: integer}
+      established: {leaf: established, exists: true}
+      icmp-type: {leaf: icmp-type, convert: integer}
+      icmp-code: {leaf: icmp-code, convert: integer}
+      time-range: time-range-name
+      network-instance: {leaf: vpn-name, none: [_public_], default: default}
+      matched-packets: {leaf: match-statistics/match-count, convert: integer, none: ["0"]}
+
+  nat-pool:  # an SNAT address group ("nat address-group pool-out 0")
+    path: nata:nat-address-group/snat-address-groups/snat-address-group
+    # Only the first section is read: RFC 8512's external-ip-pool is one prefix, and a
+    # group with several sections cannot be told from a one-section group here. The
+    # DNAT groups of the same module are a destination NAT and are not read.
+    ignore: [mode, route-enable, usage, sections/section/id]
+    fields:
+      name: name  # the nat-policy rules' address-group-name
+      pool-id: {leaf: id, convert: integer}  # the CLI prints it ("pool-out 0")
+      start-address: {leaf: sections/section/start-ip, convert: address}
+      end-address: {leaf: sections/section/end-ip, convert: address}
