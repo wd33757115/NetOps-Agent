@@ -16,7 +16,7 @@ from src.apps.topology.backend.collectors import netconf as nc
 from src.apps.topology.backend.collectors.identify import Identity
 from src.apps.topology.backend.model.builder import device_node_ids
 from src.apps.topology.backend.model.standard_tables import builder_rows, zone_rows
-from src.apps.topology.backend.model.standard_trees import OC_LLDP, openconfig_lldp_section
+from src.apps.topology.backend.model.standard_trees import OC_LLDP, nat_section, openconfig_lldp_section
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/netconf/huawei-yunshan"
@@ -709,6 +709,7 @@ def test_nat_pool_reads_the_address_group(converted):
         {
             "name": "pool-out",
             "pool-id": 0,
+            "mode": "pat",
             "start-address": "10.0.12.2",
             "end-address": "10.0.12.2",
         }
@@ -732,8 +733,8 @@ def test_nat_pool_equals_the_cli_display(converted):
 
 def test_a_nat_policy_rule_with_a_pool_is_read_not_guessed(mapping):
     """The address-group action is read into its field (never as an easy-ip); zone_rows
-    keeps the rule with its sources and marks the action undecidable, per the plan's
-    "路径计算按判断不了处理"."""
+    turns the rule into a source rule that names the group, and the group's own rows
+    carry the range and the mode that decides the translated port."""
     rule_reply = """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
         xmlns:ns1="urn:huawei:yang:huawei-nat-policy">
       <ns1:nat-policy><ns1:rules><ns1:rule>
@@ -754,8 +755,22 @@ def test_a_nat_policy_rule_with_a_pool_is_read_not_guessed(mapping):
         </ns1:address-ipv4></ns1:address-ipv4s></ns1:source-address>
       </ns1:rule></ns1:rules></ns1:nat-policy>
     </data>"""
+    pool_reply = """<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"
+        xmlns:ns1="urn:huawei:yang:huawei-nat-address-group">
+      <ns1:nat-address-group><ns1:snat-address-groups><ns1:snat-address-group>
+        <ns1:name>pool-out</ns1:name><ns1:id>0</ns1:id><ns1:mode>pat</ns1:mode>
+        <ns1:sections><ns1:section><ns1:id>1</ns1:id>
+          <ns1:start-ip>10.0.12.2</ns1:start-ip><ns1:end-ip>10.0.12.2</ns1:end-ip>
+        </ns1:section></ns1:sections>
+      </ns1:snat-address-group></ns1:snat-address-groups></ns1:nat-address-group>
+    </data>"""
     records, problems = standard.convert(
-        mapping, {"nat-policy-rule": [rule_reply], "nat-policy-source": [source_reply]}
+        mapping,
+        {
+            "nat-policy-rule": [rule_reply],
+            "nat-policy-source": [source_reply],
+            "nat-pool": [pool_reply],
+        },
     )
     assert problems == []
     assert records["nat-policy-rule"] == [
@@ -769,7 +784,85 @@ def test_a_nat_policy_rule_with_a_pool_is_read_not_guessed(mapping):
         }
     ]
     rows = zone_rows(records)["nat_rules"]
-    assert rows[0]["sources"] == ["10.1.99.0/24"]
-    assert "action:not read" in rows[0]["unsupported"]
-    assert "action" not in rows[0]
+    assert rows == [
+        {
+            "kind": "address group",
+            "type": "pool",
+            "pool": "pool-out",
+            "start": "10.0.12.2",
+            "end": "10.0.12.2",
+        },
+        {
+            "kind": "nat-policy",
+            "type": "policy",
+            "name": "pool-out-test",
+            "order": 0,
+            "enabled": True,
+            "source_zones": ["trust"],
+            "destination_zones": ["untrust"],
+            "sources": ["10.1.99.0/24"],
+            "destinations": [],
+            "non_standard": "zone-based NAT policy: RFC 8512 has no security zone",
+            "pool": "pool-out",
+            "port_translation": True,
+            "action": "source",
+        },
+    ]
 
+
+
+def test_the_nat_section_renders_a_zone_policy(converted):
+    """The USG's zone-based source NAT comes out as the same RFC 8512 outbound policy the
+    H3C path builds: source subnets, the leaving interface from the destination zone's
+    members, easy-ip left to the interface address in the metadata."""
+    built = nat_section(converted["usg-1"][0], "vrp")
+    tree = built["tree"]["ietf-nat:nat"]["instances"]["instance"][0]
+    assert tree["policy"] == [
+        {
+            "id": 1,
+            "subscriber-match": [{"match-id": 1, "subnet": "10.1.10.0/24"}],
+            "external-realm": {"external-interface": "GE0/0/0"},
+        }
+    ]
+    assert built["metadata"]["zone_policies"] == {
+        "conditions": {
+            "1": {"source_zones": ["trust"], "destination_zones": ["untrust"], "destination_addresses": []}
+        },
+        "note": "zone-based NAT policy: RFC 8512 has no security zone",
+    }
+    assert built["metadata"]["policy_types"] == {"1": "napt44"}
+    assert built["metadata"]["translated_to_interface_address"] == [1]
+    assert built["metadata"]["derived_keys"]["policy"].startswith("numbered")
+    names = [i["name"] for i in built["tree"]["ietf-interfaces:interfaces"]["interface"]]
+    assert names == ["GE0/0/0"]
+
+
+def test_the_nat_section_renders_a_zone_policy_with_its_pool(converted):
+    records = {**converted["usg-1"][0]}
+    records["nat-policy-rule"] = [
+        *records["nat-policy-rule"],
+        {
+            "name": "pool-out-test",
+            "enabled": True,
+            "nat-type": "nat",
+            "source-zone": ["trust"],
+            "destination-zone": ["untrust"],
+            "source-nat-pool": "pool-out",
+        },
+    ]
+    built = nat_section(records, "vrp")
+    tree = built["tree"]["ietf-nat:nat"]["instances"]["instance"][0]
+    assert tree["policy"] == [
+        {
+            "id": 1,
+            "subscriber-match": [{"match-id": 1, "subnet": "10.1.10.0/24"}],
+            "external-realm": {"external-interface": "GE0/0/0"},
+        },
+        {
+            "id": 2,
+            "external-ip-address-pool": [{"pool-id": 0, "external-ip-pool": "10.0.12.2/32"}],
+            "external-realm": {"external-interface": "GE0/0/0"},
+        },
+    ]
+    assert built["metadata"]["policy_types"] == {"1": "napt44", "2": "napt44"}
+    assert built["metadata"]["zone_policies"]["conditions"]["2"]["source_zones"] == ["trust"]

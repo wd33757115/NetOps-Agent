@@ -17,7 +17,10 @@ A firewall's NAT policy (rules of type "policy", standard_tables.zone_rows) is m
 the device's order on the zones of the interface the packet came in by (``local`` for
 what the device sends itself) and the one it leaves by, and on its addresses; the first
 rule that matches decides, and none means no translation (the policy's default no-nat).
-Only source NAT to the leaving interface's address (easy-ip) and no-nat are applied.
+Source NAT is applied to the leaving interface's address (easy-ip), to an address group
+the rule names (the group's rows give the ranges; which address of the pool the device
+picks is open, and so is the translated port unless the group's mode is no-pat), and
+no-nat is applied as the absence of one.
 """
 
 from __future__ import annotations
@@ -135,6 +138,19 @@ def _policy(facts, in_if, out_if, packet):
                 return _undetermined(rule, needs + rule.get("unsupported", []))
             if rule["action"] == "none":
                 return None
+            if "pool" in rule:
+                # Source NAT to an address group: which address of the pool the device
+                # picks is open; the port too, unless the group's mode is no-pat.
+                after = {**packet, "src": None}
+                if rule.get("port_translation") is not False:
+                    after["src_port"] = None
+                translation = _record("source", out_if, rule, packet, after)
+                translation["pool"] = [
+                    [row["start"], row["end"]]
+                    for row in facts.get("nat_rules") or []
+                    if row.get("type") == "pool" and row.get("pool") == rule["pool"]
+                ]
+                return {"packet": after, "translation": translation}
             after = {**packet, "src": interface_address(facts, out_if), "src_port": None}
             return {"packet": after, "translation": _record("source", out_if, rule, packet, after)}
     return None

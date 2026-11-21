@@ -294,10 +294,14 @@ NAT_ACTIONS = {"source-nat-easy-ip": "source", "no-nat": "none"}
 
 
 def zone_rows(records):
-    """{"security_zones", "nat_rules"}: interface zones and zone-based NAT policy rules.
+    """{"security_zones", "nat_rules"}: interface zones, zone-based NAT policy rules and
+    the SNAT address groups those rules' pools name.
 
     RFC 8512 has no security zone: a policy rule is kept with its zones as read, marked
-    non-standard, and model/nat.py matches its zones from the interfaces' zones.
+    non-standard, and model/nat.py matches its zones from the interfaces' zones. A rule
+    whose action is an address group carries the group's name as its "pool" and, when the
+    group's mode decides it, whether ports are translated; the group itself becomes a
+    pool row (the same shape the CLI collectors give) for nat.py to read its range from.
     """
     rows = {}
     if "interface" in records:
@@ -308,7 +312,7 @@ def zone_rows(records):
         ]
         if zones or "security-zone" in records:
             rows["security_zones"] = zones
-    if "nat-policy-rule" in records:
+    if "nat-policy-rule" in records or "nat-pool" in records:
         sources, destinations = defaultdict(list), defaultdict(list)
         for record in records.get("nat-policy-source", []):
             if "rule" in record and "prefix" in record:
@@ -316,8 +320,24 @@ def zone_rows(records):
         for record in records.get("nat-policy-destination", []):
             if "rule" in record and "prefix" in record:
                 destinations[record["rule"]].append(record["prefix"])
+        pool_modes = {}
+        pool_rows = []
+        for record in records.get("nat-pool", []):
+            if not ("name" in record and "start-address" in record and "end-address" in record):
+                continue
+            pool_rows.append(
+                {
+                    "kind": "address group",
+                    "type": "pool",
+                    "pool": record["name"],
+                    "start": record["start-address"],
+                    "end": record["end-address"],
+                }
+            )
+            if "mode" in record:
+                pool_modes[record["name"]] = record["mode"]
         found = []
-        for index, record in enumerate(records["nat-policy-rule"]):
+        for index, record in enumerate(records.get("nat-policy-rule", [])):
             if "name" not in record:
                 continue
             rule = {
@@ -332,10 +352,20 @@ def zone_rows(records):
                 "destinations": destinations.get(record["name"], []),
                 "non_standard": "zone-based NAT policy: RFC 8512 has no security zone",
             }
-            action = NAT_ACTIONS.get(record.get("action"))
             unsupported = _flagged(record)
             if record.get("egress-interface"):
                 unsupported.append("egress-interface")
+            if pool := record.get("source-nat-pool"):
+                # Source NAT to an address group. The group's mode decides the ports:
+                # pat rewrites them, no-pat keeps them, an unread mode leaves them open.
+                rule["pool"] = pool
+                if pool_modes.get(pool) == "pat":
+                    rule["port_translation"] = True
+                elif pool_modes.get(pool) == "no-pat":
+                    rule["port_translation"] = False
+                action = "source"
+            else:
+                action = NAT_ACTIONS.get(record.get("action"))
             if action is None:
                 unsupported.append(f"action:{record.get('action', 'not read')}")
             else:
@@ -343,7 +373,7 @@ def zone_rows(records):
             if unsupported:
                 rule["unsupported"] = unsupported
             found.append(rule)
-        rows["nat_rules"] = found
+        rows["nat_rules"] = [*pool_rows, *found]
         # Policy rules apply by zone: there is no interface binding to observe.
         rows["nat_bindings"] = []
     return rows

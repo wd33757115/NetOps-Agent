@@ -530,20 +530,24 @@ def _subnets(rules):
 
 def nat_section(records, platform):
     """RFC 8512 NAT: outbound policies (pool or interface address, the subnets their ACL
-    selects), and static mappings and internal servers as static mapping entries.
+    or their addresses select), and static mappings and internal servers as static
+    mapping entries. A firewall's zone-based policies (a nat-policy naming source and
+    destination zones) come out as the same outbound policies, with the zone conditions
+    and any destination addresses kept in the metadata: RFC 8512 has no security zone.
 
     Keys the device prints are the keys: a pool is its address group, a policy its ACL,
-    a subscriber match the ACL rule. The device prints no NAT instance or mapping
-    number: the instance is 1 and the mappings are numbered in the device's order, as
-    metadata says. What RFC 8512 cannot hold (the interface's own address as the
-    translation, an ACL with exceptions, ranges that are not one prefix) is a gap and
-    that policy or mapping is left out whole.
+    a subscriber match the ACL rule. The device prints no NAT instance, mapping number
+    or (for a nat-policy) rule id: the instance is 1, the mappings and the policies are
+    numbered in the device's order, as metadata says. What RFC 8512 cannot hold (the
+    interface's own address as the translation, an ACL with exceptions, ranges that are
+    not one prefix, an unmatched action) is a gap and that policy or mapping is left out
+    whole.
     """
     device = device_tree(records, platform)
     interfaces = {row["name"]: row for row in device["tree"][IF]["interface"]}
     result = _section("RFC 8512", {})
     gaps, metadata = result["gaps"], result["metadata"]
-    tables = ("nat-pool", "nat-outbound", "nat-server", "nat-static")
+    tables = ("nat-pool", "nat-outbound", "nat-server", "nat-static", "nat-policy-rule")
     if not any(table in records for table in tables):
         return result
     pools = {r["pool-id"]: r for r in records.get("nat-pool", []) if "pool-id" in r}
@@ -588,6 +592,90 @@ def nat_section(records, platform):
         kinds[int(acl)] = "basic-nat44" if row.get("no-pat") else "napt44"
         used.add(name)
         policies.append(policy)
+    if "nat-policy-rule" in records:
+        # A firewall's zone-based policies: the leaving interface comes from the rule's
+        # egress interface, or from the destination zone's members; the zones themselves
+        # and any destination addresses stay in the metadata as read.
+        zone_of = {}
+        for row in records.get("interface", []):
+            if row.get("name") and row.get("security-zone"):
+                zone_of.setdefault(row["security-zone"], []).append(row["name"])
+        groups = {r["name"]: r for r in records.get("nat-pool", []) if "name" in r}
+        policy_sources, policy_destinations = defaultdict(list), defaultdict(list)
+        for record in records.get("nat-policy-source", []):
+            if "rule" in record and "prefix" in record:
+                policy_sources[record["rule"]].append(record["prefix"])
+        for record in records.get("nat-policy-destination", []):
+            if "rule" in record and "prefix" in record:
+                policy_destinations[record["rule"]].append(record["prefix"])
+        zone_conditions, no_nat_rules = {}, []
+        for index, rule in enumerate(records.get("nat-policy-rule", [])):
+            if "name" not in rule:
+                _gap(gaps, "nat_policy_keys_not_observed", record_index=index)
+                continue
+            if rule.get("unread") or rule.get("problem_fields") or rule.get("nat-type") != "nat":
+                _gap(gaps, "nat_policy_option_not_expressible", record_index=index, acl=rule["name"])
+                continue
+            conditions = {
+                "source_zones": rule.get("source-zone", []),
+                "destination_zones": rule.get("destination-zone", []),
+                "destination_addresses": policy_destinations.get(rule["name"], []),
+            }
+            if rule.get("action") == "no-nat":
+                no_nat_rules.append({"name": rule["name"], **conditions})
+                continue
+            if realm := rule.get("egress-interface"):
+                if len(realm) != 1:
+                    _gap(gaps, "nat_policy_external_realm_not_observed", acl=rule["name"])
+                    continue
+                [name] = realm
+            else:
+                members = [n for zone in rule.get("destination-zone", []) for n in zone_of.get(zone, [])]
+                if len(members) != 1:
+                    _gap(gaps, "nat_policy_external_realm_not_observed", acl=rule["name"])
+                    continue
+                [name] = members
+            if name not in interfaces:
+                _gap(gaps, "nat_policy_keys_not_observed", record_index=index, acl=rule["name"])
+                continue
+            policy = {"id": len(policies) + 1}
+            if pool_name := rule.get("source-nat-pool"):
+                group = groups.get(pool_name)
+                if group is None or "pool-id" not in group:
+                    _gap(gaps, "nat_pool_not_observed", record_index=index, pool=pool_name)
+                    continue
+                prefix = _one_prefix(group.get("start-address"), group.get("end-address"))
+                if not prefix:
+                    _gap(gaps, "nat_pool_not_one_prefix", record_index=index, pool_id=group["pool-id"])
+                    continue
+                policy["external-ip-address-pool"] = [
+                    {"pool-id": group["pool-id"], "external-ip-pool": prefix}
+                ]
+                kinds[policy["id"]] = "basic-nat44" if group.get("mode") == "no-pat" else "napt44"
+            else:
+                # Easy IP: the interface's own address; RFC 8512 has no leaf for it.
+                by_interface.append(policy["id"])
+                kinds[policy["id"]] = "napt44"
+            if policy_sources.get(rule["name"]):
+                policy["subscriber-match"] = [
+                    {"match-id": n, "subnet": subnet}
+                    for n, subnet in enumerate(policy_sources[rule["name"]], start=1)
+                ]
+            policy["external-realm"] = {"external-interface": name}
+            zone_conditions[str(policy["id"])] = conditions
+            used.add(name)
+            policies.append(policy)
+        if zone_conditions:
+            metadata["zone_policies"] = {
+                "conditions": zone_conditions,
+                "note": "zone-based NAT policy: RFC 8512 has no security zone",
+            }
+        if no_nat_rules:
+            metadata["no_nat_rules"] = no_nat_rules
+        if by_interface or "nat-policy-rule" in records:
+            metadata.setdefault("derived_keys", {})["policy"] = (
+                "numbered in the device's order (the CLI's rule id)"
+            )
     entries = []
     for kind, table in (("static", "nat-static"), ("server", "nat-server")):
         for index, row in enumerate(records.get(table, [])):
@@ -652,10 +740,12 @@ def nat_section(records, platform):
         instance["mapping-table"] = {"mapping-entry": entries}
     result["tree"]["ietf-nat:nat"] = {"instances": {"instance": [instance]}}
     _gap(gaps, "mandatory_statistics_not_observed", field="statistics/discontinuity-time")
-    metadata["derived_keys"] = {
-        "instance": {"id": 1, "reason": "the device has one NAT and prints no instance number"},
-        "mapping-entry": "numbered in the device's order (static mappings, then servers)",
-    }
+    metadata.setdefault("derived_keys", {}).update(
+        {
+            "instance": {"id": 1, "reason": "the device has one NAT and prints no instance number"},
+            "mapping-entry": "numbered in the device's order (static mappings, then servers)",
+        }
+    )
     metadata["policy_types"] = {str(k): v for k, v in sorted(kinds.items())}
     if by_interface:
         metadata["translated_to_interface_address"] = sorted(by_interface)

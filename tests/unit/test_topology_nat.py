@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from src.apps.topology.backend.collectors.parse import parse
+from src.apps.topology.backend.model import nat
 from src.apps.topology.backend.model.path import trace
 from tests.unit.test_topology_path import without_policies
 from tests.unit.test_topology_policy_bindings import BASE, IDENTITY, INTERNET, PC1, observe
@@ -348,3 +349,81 @@ def test_an_internet_address_is_placed_where_the_network_sends_to_it(lab):
     assert exit_["route"] == {"prefix": "198.51.100.0/24", "protocol": "ietf-bgp:bgp"}
     # An address of the network itself is still located as before.
     assert locate_with_exits(lab, BASE, PC1)["status"] != "external"
+
+
+# --- A firewall's zone-based NAT policy applying an SNAT address group (Huawei
+# YunShan, standard_tables.zone_rows): the rule names the group, the group's rows give
+# the ranges, and the group's mode decides whether the translated port stays known.
+
+ZONE_FACTS = {
+    "nat_rules": [
+        {
+            "kind": "address group",
+            "type": "pool",
+            "pool": "pool-out",
+            "start": "10.0.12.2",
+            "end": "10.0.12.2",
+        },
+        {
+            "kind": "nat-policy",
+            "type": "policy",
+            "name": "pool-out-test",
+            "order": 1,
+            "enabled": True,
+            "source_zones": ["trust"],
+            "destination_zones": ["untrust"],
+            "sources": ["10.1.10.0/24"],
+            "destinations": [],
+            "action": "source",
+            "pool": "pool-out",
+            "port_translation": True,
+            "non_standard": "zone-based NAT policy: RFC 8512 has no security zone",
+        },
+    ],
+    "security_zones": [
+        {"zone": "trust", "ifname": "GE0/0/1"},
+        {"zone": "untrust", "ifname": "GE0/0/0"},
+    ],
+    "ip": [{"ifname": "GE0/0/0", "address": "10.0.12.2", "prefix_len": 30}],
+}
+
+
+def test_a_zone_policy_rule_applying_a_pool_leaves_the_address_open():
+    packet = {"src": "10.1.10.10", "dst": "203.0.113.1", "protocol": 1, "src_port": None, "dst_port": None}
+    outcome = nat.source(ZONE_FACTS, "GE0/0/1", "GE0/0/0", packet)
+    assert outcome["packet"] == {**packet, "src": None, "src_port": None}
+    translation = outcome["translation"]
+    assert translation["nat"] == "source" and translation["interface"] == "GE0/0/0"
+    assert translation["rule"]["pool"] == "pool-out"
+    assert translation["pool"] == [["10.0.12.2", "10.0.12.2"]]
+
+
+def test_a_no_pat_group_keeps_the_source_port():
+    facts = {
+        **ZONE_FACTS,
+        "nat_rules": [
+            {**ZONE_FACTS["nat_rules"][0], "start": "10.0.12.10", "end": "10.0.12.20"},
+            {**ZONE_FACTS["nat_rules"][1], "port_translation": False},
+        ],
+    }
+    packet = {"src": "10.1.10.10", "dst": "203.0.113.1", "protocol": 6, "src_port": 1024, "dst_port": 80}
+    outcome = nat.source(facts, "GE0/0/1", "GE0/0/0", packet)
+    assert outcome["packet"] == {**packet, "src": None}
+    assert outcome["translation"]["pool"] == [["10.0.12.10", "10.0.12.20"]]
+
+
+def test_a_zone_policy_pool_without_its_group_rows_keeps_the_range_open():
+    facts = {**ZONE_FACTS, "nat_rules": [ZONE_FACTS["nat_rules"][1]]}
+    packet = {"src": "10.1.10.10", "dst": "203.0.113.1", "protocol": 1, "src_port": None, "dst_port": None}
+    outcome = nat.source(facts, "GE0/0/1", "GE0/0/0", packet)
+    assert outcome["packet"]["src"] is None
+    assert outcome["translation"]["pool"] == []
+
+
+def test_a_zone_policy_rule_without_a_pool_still_translates_to_the_interface():
+    easy = {k: v for k, v in ZONE_FACTS["nat_rules"][1].items() if k not in ("pool", "port_translation")}
+    facts = {**ZONE_FACTS, "nat_rules": [{**easy, "sources": [], "name": "client-easy-ip", "order": 0}]}
+    packet = {"src": "10.1.10.10", "dst": "203.0.113.1", "protocol": 1, "src_port": None, "dst_port": None}
+    outcome = nat.source(facts, "GE0/0/1", "GE0/0/0", packet)
+    assert outcome["packet"]["src"] == "10.0.12.2" and outcome["packet"]["src_port"] is None
+    assert "pool" not in outcome["translation"]
