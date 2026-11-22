@@ -671,6 +671,9 @@ class PatrolBatchManifestRepository:
                 .filter(
                     PatrolBatchDeviceRecord.patrol_batch_id == patrol_batch_id,
                     PatrolBatchDeviceRecord.selection_status != "skipped",
+                    # 设备级取消不是待派发也不是重试耗尽：计入 pending 会让批次
+                    # 永远回到 "pending" 空转重派（claim 条件里没有 cancelled）。
+                    PatrolBatchDeviceRecord.dispatch_status != "cancelled",
                     PatrolBatchDeviceRecord.workflow_run_id.is_(None),
                     PatrolBatchDeviceRecord.celery_task_id.is_(None),
                     PatrolBatchDeviceRecord.dispatch_attempts < max_attempts,
@@ -683,6 +686,7 @@ class PatrolBatchManifestRepository:
                 .filter(
                     PatrolBatchDeviceRecord.patrol_batch_id == patrol_batch_id,
                     PatrolBatchDeviceRecord.selection_status != "skipped",
+                    PatrolBatchDeviceRecord.dispatch_status != "cancelled",
                     PatrolBatchDeviceRecord.workflow_run_id.is_(None),
                     PatrolBatchDeviceRecord.celery_task_id.is_(None),
                     PatrolBatchDeviceRecord.dispatch_attempts >= max_attempts,
@@ -777,6 +781,13 @@ class PatrolBatchManifestRepository:
                 ):
                     return False
                 payload = dict(runtime_manifest.manifest_json or {})
+                # 取消的设备没有执行记录也不会再有：结算门禁按"实际会执行的
+                # 设备×检查项"配对，把派发前/派发中被取消的设备从期望集剔除。
+                cancelled_devices = {
+                    str(row.device_id)
+                    for row in targets
+                    if str(row.dispatch_status or "") == "cancelled"
+                }
                 expected_pairs = {
                     (
                         str(device_id),
@@ -785,6 +796,7 @@ class PatrolBatchManifestRepository:
                     for device_id, version_ids in dict(
                         payload.get("device_check_item_versions") or {}
                     ).items()
+                    if str(device_id) not in cancelled_devices
                     for check_item_version_id in version_ids or []
                 }
                 executions = (

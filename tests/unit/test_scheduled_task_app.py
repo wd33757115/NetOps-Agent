@@ -951,6 +951,97 @@ def test_forbid_concurrency_skips_when_previous_dispatched(business_db, fake_reg
         assert next_fire > datetime.now(timezone.utc)
 
 
+def test_forbid_skips_even_when_skipped_projection_is_newest(business_db, fake_registry, owner_ok):
+    """回归：skipped 投影排在 dispatched 老 run 之前时，并发判断不能被击穿。
+
+    修复前按"最新一条 run 的状态"判断，skipped 投影（planned_at=当前槽位）
+    会掩盖仍在执行的老 run，导致重复派发真并发。
+    """
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    now_utc = datetime.now(timezone.utc)
+    with sessions() as session:
+        session.add(
+            Run(
+                id="running-old",
+                task_id=created["id"],
+                owner_id="u-1",
+                owner_name="王东",
+                task_name=created["name"],
+                action_id=FAKE_ACTION["full_id"],
+                planned_at=now_utc - timedelta(minutes=10),
+                status="dispatched",
+                trigger_type="schedule",
+                created_at=now_utc - timedelta(minutes=10),
+                updated_at=now_utc - timedelta(minutes=10),
+            )
+        )
+        session.add(
+            Run(
+                id="skipped-newer",
+                task_id=created["id"],
+                owner_id="u-1",
+                owner_name="王东",
+                task_name=created["name"],
+                action_id=FAKE_ACTION["full_id"],
+                planned_at=now_utc - timedelta(minutes=2),
+                status="skipped",
+                trigger_type="schedule",
+                error="并发策略 forbid：上次执行未完成，本次跳过",
+                created_at=now_utc - timedelta(minutes=2),
+                updated_at=now_utc - timedelta(minutes=2),
+            )
+        )
+    _due(created["id"])
+
+    with patch("src.core.celery_tasks.celery_app.celery.send_task") as send_task:
+        result = service.dispatch_due()
+
+    assert result["fired"] == 0
+    send_task.assert_not_called()
+    with sessions() as session:
+        statuses = [r.status for r in session.query(Run).all()]
+        assert statuses.count("dispatched") == 1  # 老执行仍在跑，没有新增
+
+
+def test_forbid_dispatches_again_after_previous_finished(business_db, fake_registry, owner_ok):
+    """上次执行已成功结束 → 新槽位正常派发（存在性判断不误伤）。"""
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    now_utc = datetime.now(timezone.utc)
+    with sessions() as session:
+        session.add(
+            Run(
+                id="finished-old",
+                task_id=created["id"],
+                owner_id="u-1",
+                owner_name="王东",
+                task_name=created["name"],
+                action_id=FAKE_ACTION["full_id"],
+                planned_at=now_utc - timedelta(minutes=10),
+                status="success",
+                trigger_type="schedule",
+                created_at=now_utc - timedelta(minutes=10),
+                updated_at=now_utc - timedelta(minutes=10),
+            )
+        )
+    _due(created["id"])
+
+    with patch("src.core.celery_tasks.celery_app.celery.send_task") as send_task:
+        result = service.dispatch_due()
+
+    assert result["fired"] == 1
+    send_task.assert_called_once()
+
+
 def test_misfire_skip_advances_without_firing(business_db, fake_registry, owner_ok):
     """misfire=skip（计划级）：错过的槽位只推进不补发，不留执行投影。"""
     from src.apps.scheduled_task.backend import service
@@ -1070,7 +1161,7 @@ def test_dispatch_skips_slots_overdue_beyond_grace(business_db, fake_registry, o
 # ---------- 执行投影结算 ----------
 
 
-def _seed_dispatched_run(run_id, task, *, planned, trigger_type="schedule"):
+def _seed_dispatched_run(run_id, task, *, planned, trigger_type="schedule", created=None):
     from src.apps.scheduled_task.backend.models import Run
     from src.apps.scheduled_task.backend.repository import sessions
 
@@ -1086,8 +1177,8 @@ def _seed_dispatched_run(run_id, task, *, planned, trigger_type="schedule"):
                 planned_at=planned,
                 status="dispatched",
                 trigger_type=trigger_type,
-                created_at=planned,
-                updated_at=planned,
+                created_at=created or planned,
+                updated_at=created or planned,
             )
         )
 
@@ -1178,6 +1269,59 @@ def test_sync_missing_batch_timeout_settles_failed(business_db, fake_registry):
         assert run.duration_ms >= 10 * 60 * 1000
         task = session.get(service.Task, created["id"])
         assert task.consecutive_failures == 1
+
+
+def test_sync_missing_batch_grace_counts_from_dispatch_time(business_db, fake_registry):
+    """补发 run 的 planned_at 在超时窗口外，但派发时刻在窗口内 → 等待不误判。
+
+    回归：缺失宽限曾按 planned_at 起算，misfire 补发（fire_once/catch_up）
+    的 run 在队列正常积压下会被首轮 sync 全部误判 failed。
+    """
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    planned = datetime.now(timezone.utc) - timedelta(minutes=30)
+    _seed_dispatched_run(
+        "run-backfill",
+        created,
+        planned=planned,
+        created=datetime.now(timezone.utc) - timedelta(minutes=1),
+    )
+    fake_registry["status_results"].append({"found": False})
+
+    assert service.sync_runs()["updated"] == 0
+    with sessions() as session:
+        run = session.get(Run, "run-backfill")
+        assert run.status == "dispatched"
+        task = session.get(service.Task, created["id"])
+        assert task.consecutive_failures == 0
+
+
+def test_sync_missing_batch_times_out_after_dispatch_grace(business_db, fake_registry):
+    """派发时刻也超过缺失窗口 → 仍判 failed（宽限语义不放松）。"""
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    planned = datetime.now(timezone.utc) - timedelta(minutes=30)
+    _seed_dispatched_run(
+        "run-stale",
+        created,
+        planned=planned,
+        created=datetime.now(timezone.utc) - timedelta(minutes=11),
+    )
+    fake_registry["status_results"].append({"found": False})
+
+    assert service.sync_runs()["updated"] == 1
+    with sessions() as session:
+        run = session.get(Run, "run-stale")
+        assert run.status == "failed"
+        assert "批次未创建" in run.error
 
 
 def test_sync_missing_recent_batch_keeps_waiting(business_db, fake_registry):
@@ -1513,8 +1657,11 @@ def test_multi_schedule_structure_one_to_many(business_db, fake_registry, owner_
         assert {run.schedule_id for run in runs} == {main_schedule_id, "sched-second"}
         schedules = session.query(service.JobSchedule).all()
         assert len(schedules) == 2
+        # 每分钟 cron 的下一槽位可能仍落在当前分钟（派发耗时跨过整分），
+        # 断言与"当前整分钟"比较而不是 now()，避免秒级时间抖动。
+        current_minute = datetime.now(timezone.utc).replace(second=0, microsecond=0)
         for schedule in schedules:
-            assert _aware_value(schedule.next_fire_at) > datetime.now(timezone.utc)
+            assert _aware_value(schedule.next_fire_at) >= current_minute
 
     payload = service.get_task(user, job_id)
     assert len(payload["schedules"]) == 2

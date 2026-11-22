@@ -26,6 +26,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from pydantic import model_validator
 from sqlalchemy import func
 
 from src.core.celery_tasks.celery_app import celery
@@ -48,7 +49,33 @@ STATUS_QUERY = "src.apps.inspection.backend.scheduled_actions:query_status"
 
 
 class PatrolLaunchParams(DevicePatrolLaunchRequest):
-    """调度动作参数 = 巡检原始发起载荷（同构），未来扩展在此叠加。"""
+    """调度动作参数 = 巡检原始发起载荷（同构），未来扩展在此叠加。
+
+    巡检原始表单的三种范围（指定设备 / 动态分组 / 设备分组筛选）互斥；
+    底层 bulk 解析是并集语义，这里在参数模型上强制约束，避免 API 直建
+    任务时三类范围并存（实际按并集巡检）或三类全空（每次执行 400）。
+    """
+
+    @model_validator(mode="after")
+    def _exactly_one_scope(self) -> "PatrolLaunchParams":
+        has_devices = bool(self.device_ids)
+        has_dynamic_group = bool((self.dynamic_group_id or "").strip())
+        has_filters = False
+        if self.filters is not None:
+            has_filters = any(
+                value is not None and str(value).strip() != ""
+                for value in self.filters.model_dump().values()
+            )
+        chosen = [has_devices, has_dynamic_group, has_filters]
+        if sum(chosen) == 0:
+            raise ValueError(
+                "巡检范围不能为空：请指定设备、动态分组或设备分组之一"
+            )
+        if sum(chosen) > 1:
+            raise ValueError(
+                "三种巡检范围互斥：指定设备 / 动态分组 / 设备分组只能选择一种"
+            )
+        return self
 
 
 def describe_params(params: dict) -> str:

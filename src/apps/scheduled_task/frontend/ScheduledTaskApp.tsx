@@ -434,7 +434,12 @@ export default function ScheduledTaskApp() {
   }
 
   const previewReady = Boolean(
-    preview && previewPayload === payloadKey && preview.platform_readiness?.can_launch && preview.ready_count > 0,
+    preview
+      && previewPayload === payloadKey
+      && preview.platform_readiness?.can_launch
+      && preview.ready_count > 0
+      // 生产发起的第三道门禁：未发布检查项的设备每次触发都会 409，预检时直接拦截。
+      && preview.check_item_mode !== false,
   )
 
   const submit = async () => {
@@ -1285,9 +1290,16 @@ export default function ScheduledTaskApp() {
               showIcon
               style={{ marginTop: 10 }}
               message="预检未通过"
-              description={(preview.errors || []).slice(0, 3).map((item, index) => (
-                <div key={index}>{typeof item === 'string' ? item : item.error || item.failure_code || '预检错误'}</div>
-              ))}
+              description={
+                <>
+                  {preview.check_item_mode === false && (
+                    <div>目标设备未发布检查项（无冻结运行包），生产巡检发起会被拒绝；请先在巡检应用完成检查项发布。</div>
+                  )}
+                  {(preview.errors || []).slice(0, 3).map((item, index) => (
+                    <div key={index}>{typeof item === 'string' ? item : item.error || item.failure_code || '预检错误'}</div>
+                  ))}
+                </>
+              }
             />
           )}
         </div>

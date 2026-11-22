@@ -979,13 +979,14 @@ def trigger_task(user, task_id: str) -> dict:
     with sessions() as session:
         task = owned_task(session, task_id, user.user_id)
         if str(task.concurrency_policy or "forbid") == "forbid":
-            latest = session.execute(
-                select(Run.id, Run.status)
-                .where(Run.task_id == task_id)
-                .order_by(Run.planned_at.desc())
+            # 存在性查询而非"最新一条 run 的状态"：skipped 投影（含并发跳过
+            # 本身）会排在仍在执行的老 run 前面，按最新状态判断会放行真并发。
+            unfinished = session.execute(
+                select(Run.id)
+                .where(Run.task_id == task_id, Run.status == "dispatched")
                 .limit(1)
             ).first()
-            if latest is not None and latest.status == "dispatched":
+            if unfinished is not None:
                 raise HTTPException(409, "上次执行尚未完成")
         action = _action(task.action_id)
         owner_id = str(task.owner_id)
@@ -1261,17 +1262,17 @@ def dispatch_due() -> dict:
                 except httpx.HTTPError:
                     dispatch_errors += 1
                     continue
-                # 4. 并发策略 forbid（作业级）：该作业最新 run（任意计划）仍
-                #    dispatched → 本次记 skipped 并推进计划槽位
+                # 4. 并发策略 forbid（作业级）：该作业仍有未完成 run（任意计划）→
+                #    本次记 skipped 并推进计划槽位。用存在性查询：skipped 投影
+                #    （planned_at=当前槽位）按"最新一条"判断会掩盖仍在执行的老 run。
                 tz = _task_zone(row.timezone)
                 if str(row.concurrency_policy or "forbid") == "forbid":
-                    latest = session.execute(
-                        select(Run.id, Run.status)
-                        .where(Run.task_id == row.job_id)
-                        .order_by(Run.planned_at.desc())
+                    unfinished = session.execute(
+                        select(Run.id)
+                        .where(Run.task_id == row.job_id, Run.status == "dispatched")
                         .limit(1)
                     ).first()
-                    if latest is not None and latest.status == "dispatched":
+                    if unfinished is not None:
                         if _advance(
                             session,
                             row.id,
@@ -1419,9 +1420,12 @@ def _settlement(target: dict, outcome) -> tuple[dict | None, str | None]:
     if not isinstance(outcome, dict):
         return None, None
     if outcome.get("found") is False:
-        # 批次不存在（投递丢失或执行前失败）：超过缺失超时判 failed
+        # 批次不存在（投递丢失或执行前失败）：超过缺失超时判 failed。
+        # 宽限从派发（run 行创建）时刻起算，而不是计划槽位：补发 run 的
+        # planned_at 天然在窗口外，按槽位起算会在队列正常积压下误判。
         planned = _aware(target["planned_at"])
-        if planned >= now() - MISSING_BATCH_TIMEOUT:
+        fired_at = target.get("dispatched_at") or planned
+        if fired_at >= now() - MISSING_BATCH_TIMEOUT:
             return None, None  # 刚投递，继续等待
         finished = now()
         return (
@@ -1429,7 +1433,7 @@ def _settlement(target: dict, outcome) -> tuple[dict | None, str | None]:
                 "status": "failed",
                 "error": "批次未创建（投递丢失或执行前失败）",
                 "finished_at": finished,
-                "duration_ms": max(0, int((finished - planned).total_seconds() * 1000)),
+                "duration_ms": max(0, int((finished - fired_at).total_seconds() * 1000)),
                 "updated_at": now(),
             },
             "failed",
@@ -1477,6 +1481,7 @@ def sync_runs() -> dict:
                 Run.owner_id,
                 Run.planned_at,
                 Run.trigger_type,
+                Run.created_at,
             ).where(Run.status == "dispatched")
         ).all()
         task_ids = list({row.task_id for row in pending})
@@ -1518,6 +1523,9 @@ def sync_runs() -> dict:
                     "params": dict(task_info.get(row.task_id) or {}),
                     "owner_id": row.owner_id,
                     "planned_at": planned,
+                    # 缺失宽限从实际派发时刻起算：misfire 补发 run 的 planned_at
+                    # 天然在超时窗口之外，按计划槽位起算会把还没入队的执行误判 failed。
+                    "dispatched_at": _aware(row.created_at),
                     "origin": {"scheduled_task_id": row.task_id, "planned_stamp": stamp},
                 }
             )

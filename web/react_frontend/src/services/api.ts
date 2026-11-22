@@ -3142,6 +3142,8 @@ export interface DevicePatrolPreview {
   workflow_name: string
   platform_readiness: PatrolProductionReadiness
   quality_readiness: PatrolTargetQualityReadiness
+  /** 生产巡检第三道门禁：目标设备是否已发布检查项（false 时发起必 409）。 */
+  check_item_mode?: boolean
   rows: DevicePatrolPreviewRow[]
   errors: Array<{
     device_id?: string
