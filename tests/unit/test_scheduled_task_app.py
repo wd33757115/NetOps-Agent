@@ -1959,3 +1959,124 @@ def test_patrol_action_roundtrip():
     )
     assert batch_status_projection("cancelled", {}, None) == "stopped"
     assert batch_status_projection("dispatching", {"dispatching": 2}, None) is None
+
+
+def test_cron_dow_seven_syntaxes():
+    """dow 的 7（周日）在值位置全部规范化；步长位置与混合端点保持报错。"""
+    from src.apps.scheduled_task.backend.cronutil import CronError, parse
+
+    assert sorted(parse("0 2 * * 7")["dow"]) == [0]
+    assert sorted(parse("0 2 * * 7/2")["dow"]) == [0, 2, 4, 6]
+    assert sorted(parse("0 2 * * 1-7")["dow"]) == [0, 1, 2, 3, 4, 5, 6]
+    assert sorted(parse("0 2 * * 0-7")["dow"]) == [0, 1, 2, 3, 4, 5, 6]
+    assert sorted(parse("0 2 * * 1,3,7")["dow"]) == [0, 1, 3]
+    assert sorted(parse("0 2 * * 7-7")["dow"]) == [0]
+    assert sorted(parse("30 4 * * */7")["dow"]) == [0]
+    with pytest.raises(CronError):
+        parse("30 4 * * 5-7/2")  # 范围+步长混合端点：celery 语义无法表达，保持报错
+
+
+def test_last_before_finds_nearest_slot():
+    """反向查找最近槽位：高频表达式回看命中，低频超窗返回 None。"""
+    from datetime import datetime
+
+    from src.apps.scheduled_task.backend.cronutil import last_before
+
+    assert last_before("*/2 * * * *", datetime(2026, 11, 23, 2, 30)) == datetime(2026, 11, 23, 2, 28)
+    assert last_before("0 * * * *", datetime(2026, 11, 23, 2, 30)) == datetime(2026, 11, 23, 2, 0)
+    # 周一 04:30 距周二 06:00 为 25.5 小时，超过 1500 分钟回看窗口 → 放弃补发
+    assert last_before("30 4 * * 1", datetime(2026, 11, 24, 6, 0)) is None
+
+
+def test_fire_schedule_slot_not_absorbed_by_manual_run(business_db, fake_registry):
+    """回归：manual run 不再参与槽位幂等——同分钟的定时槽位照常派发。"""
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    planned = _aware_value(_main_schedule_of(created["id"]).next_fire_at)
+    with sessions() as session:
+        session.add(
+            Run(
+                id="manual-1",
+                task_id=created["id"],
+                owner_id="u-1",
+                owner_name="王东",
+                task_name=created["name"],
+                action_id=FAKE_ACTION["full_id"],
+                # 手动触发 planned_at 带秒（与定时槽位整分不同值，绕开
+                # (task_id, planned_at) 唯一约束——真实场景正是如此）
+                planned_at=planned + timedelta(seconds=37),
+                status="dispatched",
+                trigger_type="manual",
+                created_at=planned + timedelta(seconds=37),
+                updated_at=planned + timedelta(seconds=37),
+            )
+        )
+    item = {
+        "task_id": created["id"],
+        "schedule_id": created["schedules"][0]["id"],
+        "owner_id": "u-1",
+        "owner_name": "王东",
+        "task_name": created["name"],
+        "action": FAKE_ACTION,
+        "params": {"device_ids": ["dev-1"]},
+        "planned_at": planned,
+        "origin": {"scheduled_task_id": created["id"], "planned_stamp": "202611230200"},
+        "trigger_type": "schedule",
+    }
+    with patch("src.core.celery_tasks.celery_app.celery.send_task") as send_task:
+        service._fire(item)
+        send_task.assert_called_once()  # 修复前：被 manual run 幂等吞掉，不投递
+    with sessions() as session:
+        statuses = [r.trigger_type for r in session.query(Run).all()]
+        assert statuses.count("schedule") == 1
+
+
+def test_sync_offline_action_run_settles_failed_after_grace(business_db, fake_registry, monkeypatch):
+    """动作下线（注册表摘除）的 dispatched run：缺失超时后兜底判 failed。"""
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    created = service.create_task(user, _task_data())
+    planned = datetime.now(timezone.utc) - timedelta(minutes=11)
+    _seed_dispatched_run("run-offline", created, planned=planned)
+    # 任务建好之后再摘除动作（create_task 自身校验动作存在）
+    monkeypatch.setattr(service, "_registry", lambda: {})
+
+    assert service.sync_runs()["updated"] == 1
+    with sessions() as session:
+        run = session.get(Run, "run-offline")
+        assert run.status == "failed"
+        assert "兜底" in run.error
+
+
+def test_sync_settlement_error_does_not_poison_tick(business_db, fake_registry):
+    """畸形结算结构只作废该条 run：同 tick 内其余 run 照常结算。"""
+    from src.apps.scheduled_task.backend import service
+    from src.apps.scheduled_task.backend.models import Run
+    from src.apps.scheduled_task.backend.repository import sessions
+
+    user = FakeUser()
+    bad = service.create_task(user, _task_data(name="畸形结算任务"))
+    good = service.create_task(user, _task_data(name="正常任务"))
+    planned = datetime.now(timezone.utc)
+    _seed_dispatched_run("run-bad", bad, planned=planned)
+    _seed_dispatched_run("run-good", good, planned=planned)
+    # 畸形：started_at 为字符串（_aware 遇到不可解析形状应被 per-target try 捕获）
+    fake_registry["status_results"].extend(
+        [
+            {"status": "success", "started_at": "not-a-datetime", "finished_at": None},
+            {"status": "success", "error": None},
+        ]
+    )
+
+    result = service.sync_runs()  # 修复前：AttributeError 冒出毒化整个 tick
+    assert result["updated"] >= 1
+    with sessions() as session:
+        good_run = session.get(Run, "run-good")
+        assert good_run.status == "success"

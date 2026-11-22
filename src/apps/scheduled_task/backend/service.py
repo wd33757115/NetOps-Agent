@@ -40,9 +40,11 @@ from src.platform.clock import BEIJING
 from src.platform.kernel.registry import load_symbol, scheduled_actions
 
 from .cronutil import (
+    OCCURRENCE_GUARD,
     CronError,
     build_cron,
     describe,
+    last_before,
     next_after,
     occurrences_between,
     validate_time_of_day,
@@ -1070,10 +1072,13 @@ def _fire(item: dict) -> None:
     trigger_type = str(item.get("trigger_type") or "schedule")
     with sessions() as session:
         if trigger_type == "schedule":
-            # 手动触发绕开分钟级幂等（每次都应真实执行）；schedule 按槽位去重
+            # 手动触发绕开分钟级幂等（每次都应真实执行）；schedule 按槽位去重。
+            # 幂等只看 schedule 投影：manual run（任意时刻）不参与去重，
+            # 否则用户手动触发会吞掉同分钟的定时槽位且 fired 计数虚报。
             recent = session.execute(
                 select(Run.id, Run.planned_at).where(
                     Run.task_id == item["task_id"],
+                    Run.trigger_type == "schedule",
                     Run.planned_at >= planned_utc - timedelta(minutes=5),
                     Run.planned_at <= planned_utc + timedelta(minutes=5),
                 )
@@ -1160,6 +1165,19 @@ def _misfire_slots(row, planned: datetime, tz) -> tuple[list[datetime], datetime
         slots = [_from_zone(wall, tz) for wall in missed_wall[:CATCH_UP_LIMIT]]
         return slots, now()  # 超过上限的剩余槽位丢弃，推进到未来最近槽位
     if missed_wall:  # fire_once / latest_only：补发最近一个错过的槽位
+        if len(missed_wall) >= OCCURRENCE_GUARD:
+            # 防线截断（高频 cron 长停摆）：正向展开的末位是第 1500 个陈旧
+            # 槽位而非最近一个——改从 now 反向找最近槽位；回看窗口内没有
+            # （低频 cron 停摆超过 25 小时）则放弃补发、推进到未来。
+            try:
+                recent_wall = last_before(
+                    row.cron_effective, _zone_naive(now(), tz), tz=tz
+                )
+            except CronError:
+                recent_wall = None
+            if recent_wall is None:
+                return [], now()
+            return [_from_zone(recent_wall, tz)], _from_zone(recent_wall, tz)
         slot = _from_zone(missed_wall[-1], tz)
         return [slot], slot
     return [], now()
@@ -1532,6 +1550,23 @@ def sync_runs() -> dict:
     for target in targets:
         action = registry.get(target["action_id"])
         if action is None or not action.get("status_query"):
+            # 动作下线/版本失配卸载：dispatched run 没有任何结算方，按缺失
+            # 超时兜底判 failed，否则该 run 永远 dispatched（forbid 作业被
+            # 它永久卡死）。部署窗口的短暂失配（created_at 新鲜）仍等待。
+            fired_at = target.get("dispatched_at")
+            if fired_at is not None and fired_at < now() - MISSING_BATCH_TIMEOUT:
+                with sessions() as session:
+                    session.execute(
+                        update(Run)
+                        .where(Run.id == target["run_id"], Run.status == "dispatched")
+                        .values(
+                            status="failed",
+                            error="动作已下线或无状态查询能力，执行投影超时兜底结算",
+                            finished_at=now(),
+                            updated_at=now(),
+                        )
+                    )
+                updated += 1
             continue
         try:
             query = load_symbol(action["status_query"])
@@ -1545,7 +1580,19 @@ def sync_runs() -> dict:
                 exc,
             )
             continue
-        values, status = _settlement(target, outcome)
+        try:
+            values, status = _settlement(target, outcome)
+        except Exception as exc:
+            # 畸形结算结构（如属主返回字符串时间戳）只作废本轮这一条，
+            # 不能毒化整个 sync tick 使后续 run 永不结算。
+            sync_errors += 1
+            log.warning(
+                "scheduled settlement failed action=%s run=%s: %s",
+                target["action_id"],
+                target["run_id"],
+                exc,
+            )
+            continue
         if values is None:
             continue
         with sessions() as session:

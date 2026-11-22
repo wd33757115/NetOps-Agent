@@ -24,7 +24,6 @@ import {
   CalendarOutlined,
   ClockCircleOutlined,
   DeleteOutlined,
-  HeartOutlined,
   HistoryOutlined,
   InfoCircleOutlined,
   LeftOutlined,
@@ -36,12 +35,14 @@ import {
 import { useAuth } from '@netops/context/AuthContext'
 import PatrolDeviceSelector from '@netops/components/devices/PatrolDeviceSelector'
 import {
+  bjParts,
   buildCronPreview,
   fmtBj,
   patrolScopeApi,
   scheduledTaskApi,
   type ConcurrencyPolicy,
   type MisfirePolicy,
+  type ScheduleEvent,
   type SchedulePlan,
   type ScheduledActionInfo,
   type ScheduledTask,
@@ -62,7 +63,7 @@ const RUN_BADGES: Record<ScheduledTaskRunStatus, { text: string; className: stri
   success: { text: '成功', className: 'is-success' },
   failed: { text: '失败', className: 'is-failed' },
   stopped: { text: '已停止', className: 'is-stopped' },
-  skipped: { text: '已跳过', className: 'is-stopped' },
+  skipped: { text: '已跳过', className: 'is-skipped' },
 }
 
 const MISFIRE_OPTIONS: { value: MisfirePolicy; label: string }[] = [

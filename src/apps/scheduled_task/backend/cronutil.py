@@ -83,23 +83,28 @@ def _normalize_field(raw: str, low: int, high: int) -> str:
     """把常见书写规范成 celery crontab_parser 接受的形式。
 
     celery 仅支持 ``*/step`` 与 ``range/step``；标准 cron 的单值步长
-    ``N/step`` 规范化为 ``N-max/step``。dow 的 7 视作周日（0）。
+    ``N/step`` 规范化为 ``N-max/step``。dow 的 7 视作周日（0）：celery
+    的 dow parser（0-6）对任何位置的 7 都报错，这里在值位置规范化——
+    支持 ``7``、``7/step``、``X-7`` 范围端点与列表项；步长位置的 7
+    （``*/7``）与范围+步长混合的端点（``X-7/step``）不规范化，维持
+    celery 原生报错（后者语义无法用 celery 的 range/step 表达）。
     """
     normalized = raw.strip()
-    if low == 0:  # 分钟/小时/星期：单值步长起点即下界
-        normalized = re.sub(
-            r"(?<![\w*-])(\d+)/(\d+)$",
-            lambda m: f"{m.group(1)}-{high}/{m.group(2)}",
-            normalized,
-        )
-    else:  # 日/月：下界为 low
-        normalized = re.sub(
-            r"(?<![\w*-])(\d+)/(\d+)$",
-            lambda m: f"{m.group(1)}-{high}/{m.group(2)}",
-            normalized,
-        )
     if low == 0 and high == 6:
-        normalized = re.sub(r"(?<![\w*-])7(?![\w*-])", "0", normalized)
+        # 1) 7-7（起止都是周日）→ 0（先于 X-7 处理，否则被范围规则抢先）
+        normalized = re.sub(r"(?<![/\d])7-7(?![\d/])", "0", normalized)
+        # 2) X-7 范围端点（无步长）：1-7 → 1-6,0；0-7 → 0-6,0
+        normalized = re.sub(r"(?<![/\d])(\d+)-7(?![\d/])", r"\1-6,0", normalized)
+        # 3) 其余值位置的 7 → 0（独立值 / 列表项 / 单值步长起点 7/step；
+        #    7-6 这类非法区间被顺手救成 0-6，宽容处理）。步长位置的 7
+        #    （*/7）前面是 /，lookbehind 排除；X-7/step 混合端点的 7 前面
+        #    是 -，同样排除——语义无法用 celery range/step 表达，保持报错。
+        normalized = re.sub(r"(?<![/\d-])7(?!\d)", "0", normalized)
+    normalized = re.sub(
+        r"(?<![\w*-])(\d+)/(\d+)$",
+        lambda m: f"{m.group(1)}-{high}/{m.group(2)}",
+        normalized,
+    )
     return normalized
 
 
@@ -181,7 +186,7 @@ def occurrences_between(expr: str, start: datetime, end: datetime, tz=None) -> l
     cursor = _as_beijing(start, tz).replace(second=0, microsecond=0)
     limit = _as_beijing(end, tz).replace(tzinfo=None)
     guard = 0
-    while guard < 1500:
+    while guard < OCCURRENCE_GUARD:
         guard += 1
         try:
             moment = next_after(expr, cursor - timedelta(minutes=1), tz)
@@ -192,6 +197,31 @@ def occurrences_between(expr: str, start: datetime, end: datetime, tz=None) -> l
         result.append(moment)
         cursor = moment + timedelta(minutes=1)
     return result
+
+
+OCCURRENCE_GUARD = 1500
+
+
+def last_before(expr: str, before: datetime, tz=None) -> datetime | None:
+    """before 之前（不含）最近的触发时刻（该时区墙上时间，naive）；窗口内没有则 None。
+
+    只供 occurrences_between 展开被 OCCURRENCE_GUARD 截断时兜底——高频
+    cron（每分钟/每几分钟）长停摆后正向展开的末位是陈旧槽位而非最近一个。
+    逐分钟回退用 next_after 跳算判断，高频表达式几十次迭代内命中；低频
+    表达式（每周/每月）回退窗口（1500 分钟 ≈ 25 小时）内找不到即返回
+    None，由调用方放弃补发。
+    """
+    cursor = _as_beijing(before, tz).replace(second=0, microsecond=0, tzinfo=None) - timedelta(minutes=1)
+    for _ in range(OCCURRENCE_GUARD):
+        try:
+            moment = next_after(expr, cursor - timedelta(minutes=1), tz)
+        except CronError:
+            return None
+        moment = moment.replace(second=0, microsecond=0)
+        if moment <= cursor:
+            return moment
+        cursor -= timedelta(minutes=1)
+    return None
 
 
 def describe(kind: str, *, time_of_day: str, weekday: int | None = None,

@@ -303,6 +303,8 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
             if counts.get("failed")
             else f"已停止 · {counts.get('cancelled', 0)} 台设备被手动停止"
             if counts.get("cancelled")
+            else "巡检批次报告生成失败（设备采集全部成功）"
+            if batch.report_status == "failed"
             else f"批次终态 {batch.dispatch_status}",
         }
         reason_code = _failure_reason_code(
@@ -310,6 +312,14 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
             failure_codes,
             status,
         )
+        if (
+            reason_code is None
+            and status == "failed"
+            and str(batch.report_status or "") == "failed"
+            and not counts.get("failed")
+        ):
+            # 设备全成功但报告物化失败：无设备归因可提取，单列报告失败类目
+            reason_code = "report_failure"
         if reason_code:
             result["reason_code"] = reason_code
         return result
