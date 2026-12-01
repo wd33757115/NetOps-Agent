@@ -5,8 +5,7 @@ version: 0.1.0
 platform_api: '>=1.0,<2.0'
 icon: clock
 access: all-users
-dependencies:
-  inspection: '>=1.4.0,<2.0.0'
+dependencies: {}
 backend:
   router: src.apps.scheduled_task.backend.api:router
   task_modules:

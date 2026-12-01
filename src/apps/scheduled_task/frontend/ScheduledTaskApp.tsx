@@ -1,14 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Alert,
   Button,
-  Drawer,
   Dropdown,
   Input,
-  InputNumber,
   Modal,
-  Select,
   Switch,
   Table,
   Tag,
@@ -16,239 +13,118 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import type { DeviceDynamicGroup, DevicePatrolPreview, ManagedDevice } from '@netops/services/api'
 import type { ApiError } from '@netops/config/api'
-import { inspectionDeviceApi } from '../../inspection/frontend/api'
 import {
   AppstoreOutlined,
   CalendarOutlined,
   ClockCircleOutlined,
   DeleteOutlined,
   HistoryOutlined,
-  InfoCircleOutlined,
   LeftOutlined,
   PlusOutlined,
-  ScheduleOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
 import { useAuth } from '@netops/context/AuthContext'
-import PatrolDeviceSelector from '@netops/components/devices/PatrolDeviceSelector'
 import {
-  bjParts,
-  buildCronPreview,
   fmtBj,
-  patrolScopeApi,
   scheduledTaskApi,
-  type ConcurrencyPolicy,
-  type MisfirePolicy,
   type ScheduleEvent,
-  type SchedulePlan,
   type ScheduledActionInfo,
   type ScheduledTask,
+  type ScheduledTaskOverviewStats,
   type ScheduledTaskRun,
-  type ScheduledTaskRunStatus,
-  type ScheduledTaskSchedule,
-  type ScheduledTaskUpsert,
   type SchedulerHealth,
   type TaskAuditEntry,
   type TaskDefinition,
 } from './api'
+import {
+  CONCURRENCY_TAGS,
+  MISFIRE_TAGS,
+  RUN_BADGES,
+  fireTime,
+  fmtDuration,
+  runDetailLink,
+  secondsAgoText,
+  untilText,
+} from './utils'
+import TodayRail from './components/TodayRail'
+import DefinitionDetail from './components/DefinitionDetail'
+import TaskDrawer from './components/TaskDrawer'
+import RunsDrawer from './components/RunsDrawer'
 import './scheduledTask.css'
-
-const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-
-const RUN_BADGES: Record<ScheduledTaskRunStatus, { text: string; className: string }> = {
-  dispatched: { text: '执行中', className: 'is-running' },
-  success: { text: '成功', className: 'is-success' },
-  failed: { text: '失败', className: 'is-failed' },
-  stopped: { text: '已停止', className: 'is-stopped' },
-  skipped: { text: '已跳过', className: 'is-skipped' },
-}
-
-const MISFIRE_OPTIONS: { value: MisfirePolicy; label: string }[] = [
-  { value: 'fire_once', label: '停机恢复后补发一次（默认）' },
-  { value: 'skip', label: '错过即跳过' },
-  { value: 'catch_up', label: '逐次补齐（上限 10 次）' },
-  { value: 'latest_only', label: '只执行最新一次' },
-]
-
-const CONCURRENCY_OPTIONS: { value: ConcurrencyPolicy; label: string }[] = [
-  { value: 'forbid', label: '禁止并发：上次未完成则跳过本次（默认）' },
-  { value: 'allow', label: '允许并发执行' },
-]
-
-/** 调度计划表格用的策略短文案（Tag 展示）。 */
-const MISFIRE_TAGS: Record<MisfirePolicy, { label: string; color?: string }> = {
-  skip: { label: '跳过' },
-  fire_once: { label: '补发一次', color: 'blue' },
-  catch_up: { label: '按序补齐', color: 'purple' },
-  latest_only: { label: '最近一次', color: 'cyan' },
-}
-
-const CONCURRENCY_TAGS: Record<ConcurrencyPolicy, { label: string; color?: string }> = {
-  forbid: { label: '禁止并发', color: 'orange' },
-  allow: { label: '允许并发', color: 'green' },
-}
-
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  create: '创建任务',
-  update: '更新任务',
-  pause: '暂停任务',
-  resume: '恢复任务',
-  enable: '恢复任务',
-  disable: '暂停任务',
-  delete: '删除任务',
-  trigger: '手动触发',
-}
-
-function auditActionLabel(action: string): string {
-  if (AUDIT_ACTION_LABELS[action]) return AUDIT_ACTION_LABELS[action]
-  const readable = action.replace(/[_-]+/g, ' ').trim()
-  return readable || action || '未知操作'
-}
-
-/** 相对当前时刻的"xx 秒前"文本。 */
-function secondsAgoText(seconds: number | null | undefined): string {
-  if (seconds == null) return '—'
-  if (seconds < 60) return `${seconds} 秒前`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} 分钟前`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分前`
-  return `${Math.floor(hours / 24)} 天前`
-}
-
-function fmtDuration(ms: number | null | undefined): string {
-  if (ms == null || ms < 0) return ''
-  const totalSeconds = Math.round(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return minutes > 0 ? `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒` : `${seconds} 秒`
-}
-
-/** 任务定义行展开详情：参数说明列表 + input_schema 格式化 JSON（只读）。 */
-function DefinitionDetail({ definition }: { definition: TaskDefinition }) {
-  const properties = useMemo(
-    () => Object.entries(definition.input_schema?.properties ?? {}),
-    [definition],
-  )
-  return (
-    <div className="schd-def-detail">
-      <div className="schd-def-meta">
-        <span>调度入口</span>
-        <code>{definition.task}</code>
-        <span>队列</span>
-        <code>{definition.queue}</code>
-      </div>
-      <div className="schd-def-block">
-        <div className="schd-def-block-title">参数说明</div>
-        {properties.length === 0 ? (
-          <div className="schd-def-empty">该动作无输入参数</div>
-        ) : (
-          <ul className="schd-def-params">
-            {properties.map(([key, prop]) => (
-              <li key={key} className="schd-def-param">
-                <div className="schd-def-param-head">
-                  <code>{key}</code>
-                  {prop.title && <span className="schd-def-param-name">{prop.title}</span>}
-                  {prop['x-widget'] && <Tag className="schd-widget-tag">{prop['x-widget']}</Tag>}
-                </div>
-                {prop.description && <div className="schd-def-param-desc">{prop.description}</div>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="schd-def-block">
-        <div className="schd-def-block-title">input_schema</div>
-        <pre className="schd-json">{JSON.stringify(definition.input_schema ?? {}, null, 2)}</pre>
-      </div>
-    </div>
-  )
-}
 
 interface DrawerState {
   open: boolean
   editing: ScheduledTask | null
-}
-
-const emptyForm = {
-  name: '',
-  description: '',
-  schedule_kind: 'daily' as ScheduledTaskSchedule['kind'],
-  time_of_day: '02:00',
-  weekday: 0,
-  month_day: 1,
-  cron_expr: '',
-  device_ids: [] as string[],
-  group: '',
-  dynamic_group_id: '',
-  ticket_id: '',
-  save_baseline: false,
-  misfire_policy: 'fire_once' as MisfirePolicy,
-  concurrency_policy: 'forbid' as ConcurrencyPolicy,
+  initialActionId: string
 }
 
 export default function ScheduledTaskApp() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
-  const [view, setView] = useState<'definitions' | 'tasks' | 'schedules' | 'runs'>('tasks')
+  const [view, setView] = useState<'tasks' | 'runs' | 'definitions'>('tasks')
   const [tasks, setTasks] = useState<ScheduledTask[]>([])
   const [stats, setStats] = useState<ScheduledTaskOverviewStats | null>(null)
   const [runs, setRuns] = useState<ScheduledTaskRun[]>([])
+  const [todayEvents, setTodayEvents] = useState<ScheduleEvent[]>([])
   const [definitions, setDefinitions] = useState<TaskDefinition[]>([])
   const [definitionsLoading, setDefinitionsLoading] = useState(true)
-  const [schedules, setSchedules] = useState<SchedulePlan[]>([])
-  const [scheduleTogglingId, setScheduleTogglingId] = useState<string | null>(null)
   const [defSearch, setDefSearch] = useState('')
   const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
   const [filter, setFilter] = useState<'all' | 'enabled' | 'paused'>('all')
-  const [drawer, setDrawer] = useState<DrawerState>({ open: false, editing: null })
+  const [drawer, setDrawer] = useState<DrawerState>({ open: false, editing: null, initialActionId: '' })
   const [runsDrawerTask, setRunsDrawerTask] = useState<ScheduledTask | null>(null)
   const [drawerRuns, setDrawerRuns] = useState<ScheduledTaskRun[]>([])
   const [auditEntries, setAuditEntries] = useState<TaskAuditEntry[]>([])
   const [auditLoading, setAuditLoading] = useState(false)
   const [actions, setActions] = useState<ScheduledActionInfo[]>([])
-  const [devices, setDevices] = useState<ManagedDevice[]>([])
-  const [deviceGroups, setDeviceGroups] = useState<string[]>([])
-  const [dynamicGroups, setDynamicGroups] = useState<DeviceDynamicGroup[]>([])
-  const [form, setForm] = useState({ ...emptyForm })
-  const [actionId, setActionId] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [preview, setPreview] = useState<DevicePatrolPreview | null>(null)
-  const [previewPayload, setPreviewPayload] = useState('')
-  const [previewing, setPreviewing] = useState(false)
   const [health, setHealth] = useState<SchedulerHealth | null>(null)
   const [nowTick, setNowTick] = useState(() => Date.now())
+
+  /** 今日执行带数据：calendar 投影（planned+run 混排）只展开本人的今日事件。 */
+  const loadToday = useCallback(async () => {
+    const ownerId = String(user?.id ?? '')
+    if (!ownerId) {
+      setTodayEvents([])
+      return
+    }
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    const end = new Date(start)
+    end.setDate(end.getDate() + 1)
+    try {
+      const calendar = await scheduledTaskApi.calendar(start.toISOString(), end.toISOString(), ownerId)
+      setTodayEvents(calendar.events)
+    } catch {
+      setTodayEvents([])
+    }
+  }, [user?.id])
 
   const reload = useCallback(async () => {
     setLoading(true)
     try {
-      const [overview, list, plans, myRuns] = await Promise.all([
+      // scope=mine 时 overview 已包含本人任务列表，避免重复查 list_tasks
+      const [overview, allTasks, myRuns] = await Promise.all([
         scheduledTaskApi.overview(),
-        scheduledTaskApi.tasks(scope),
-        scheduledTaskApi.schedules(scope).catch(() => [] as SchedulePlan[]),
+        scope === 'all' ? scheduledTaskApi.tasks('all') : Promise.resolve(null),
         scheduledTaskApi.myRuns(50),
       ])
       setStats(overview.stats)
-      setTasks(list)
-      setSchedules(plans)
+      setTasks(allTasks ?? overview.tasks)
       setRuns(myRuns)
+      if (scope === 'mine') await loadToday()
     } finally {
       setLoading(false)
     }
-  }, [scope])
+  }, [scope, loadToday])
 
   useEffect(() => { void reload() }, [reload])
   useEffect(() => {
     scheduledTaskApi.actions()
-      .then((items) => {
-        setActions(items)
-        setActionId((current) => current || items[0]?.full_id || '')
-      })
+      .then((items) => setActions(items))
       .catch(() => setActions([]))
   }, [])
   /** 任务定义注册表：只读，挂载即拉取；接口暂不可用时静默降级为空态。 */
@@ -259,17 +135,6 @@ export default function ScheduledTaskApp() {
       .catch(() => setDefinitions([]))
       .finally(() => setDefinitionsLoading(false))
   }, [])
-  useEffect(() => {
-    if (!drawer.open) return
-    // 与巡检应用同源的三份数据：设备清单、设备分组名、动态分组定义。失败静默降级为空选项。
-    if (devices.length === 0) patrolScopeApi.devices().then(setDevices).catch(() => setDevices([]))
-    if (deviceGroups.length === 0) {
-      inspectionDeviceApi.groups().then(setDeviceGroups).catch(() => setDeviceGroups([]))
-    }
-    if (dynamicGroups.length === 0) {
-      inspectionDeviceApi.dynamicGroups({ status: 'active' }).then(setDynamicGroups).catch(() => setDynamicGroups([]))
-    }
-  }, [drawer.open])
 
   /** 调度器心跳：挂载即拉取，之后每 60 秒轮询；接口不可用时静默降级。 */
   useEffect(() => {
@@ -294,6 +159,11 @@ export default function ScheduledTaskApp() {
     const timer = window.setInterval(() => setNowTick(Date.now()), 15000)
     return () => window.clearInterval(timer)
   }, [])
+  /** 今日执行带每 5 分钟自刷新（run 结算由 sync_runs 每 60 秒落库）。 */
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (scope === 'mine') void loadToday() }, 300000)
+    return () => window.clearInterval(timer)
+  }, [scope, loadToday])
 
   const heartbeat = useMemo(() => {
     if (!health) return null
@@ -320,6 +190,11 @@ export default function ScheduledTaskApp() {
       ? secondsAgoText(heartbeat.secondsAgo)
       : '暂无记录'
 
+  const actionNameMap = useMemo(
+    () => new Map(actions.map((item) => [item.full_id, item.name])),
+    [actions],
+  )
+
   /** 管理员代操作（操作他人任务）时，确认弹窗需注明记入审计。 */
   const proxyNote = useCallback(
     (task: ScheduledTask): string =>
@@ -328,156 +203,19 @@ export default function ScheduledTaskApp() {
   )
 
   const openCreate = () => {
-    setForm({ ...emptyForm })
-    setPreview(null)
-    setPreviewPayload('')
-    setDrawer({ open: true, editing: null })
+    setDrawer({ open: true, editing: null, initialActionId: actions[0]?.full_id || '' })
   }
 
-  /** 任务定义行入口：预选该动作后直接进入创建表单。 */
+  /** 任务定义行快捷入口：预选该动作并打开新建抽屉。 */
   const openCreateForDefinition = (definition: TaskDefinition) => {
-    setForm({ ...emptyForm })
-    setActionId(definition.full_id)
-    setPreview(null)
-    setPreviewPayload('')
-    setDrawer({ open: true, editing: null })
+    setDrawer({ open: true, editing: null, initialActionId: definition.full_id })
   }
 
   const openEdit = (task: ScheduledTask) => {
-    const paramsFilters = (task.params?.filters ?? null) as { group?: string } | null
-    setForm({
-      name: task.name,
-      description: task.description || '',
-      schedule_kind: task.schedules?.[0]?.schedule_kind ?? task.schedule_kind ?? 'daily',
-      time_of_day: task.schedules?.[0]?.time_of_day ?? '02:00',
-      weekday: task.schedules?.[0]?.weekday ?? 0,
-      month_day: task.schedules?.[0]?.month_day ?? 1,
-      cron_expr: task.schedules?.[0]?.cron_expr || '',
-      device_ids: Array.isArray(task.params?.device_ids) ? (task.params.device_ids as string[]) : [],
-      group: paramsFilters?.group || '',
-      dynamic_group_id:
-        typeof task.params?.dynamic_group_id === 'string' ? (task.params.dynamic_group_id as string) : '',
-      ticket_id: typeof task.params?.ticket_id === 'string' ? (task.params.ticket_id as string) : '',
-      save_baseline: Boolean(task.params?.save_baseline),
-      misfire_policy: task.misfire_policy ?? 'fire_once',
-      concurrency_policy: task.concurrency_policy ?? 'forbid',
-    })
-    setActionId(task.action_id)
-    setPreview(null)
-    setPreviewPayload('')
-    setDrawer({ open: true, editing: task })
+    setDrawer({ open: true, editing: task, initialActionId: task.action_id })
   }
 
-  const cronPreview = useMemo(
-    () =>
-      buildCronPreview(
-        form.schedule_kind,
-        form.time_of_day,
-        form.schedule_kind === 'weekly' ? form.weekday : null,
-        form.schedule_kind === 'monthly' ? form.month_day : null,
-        form.schedule_kind === 'cron' ? form.cron_expr : null,
-      ),
-    [form.schedule_kind, form.time_of_day, form.weekday, form.month_day, form.cron_expr],
-  )
-
-  /** 与巡检应用 buildPatrolPayload 同构的发起载荷（原始设计）：设备 / 动态分组 / 设备分组三种范围互斥。 */
-  const buildPayload = useCallback(
-    () => ({
-      device_ids: form.device_ids.length ? form.device_ids : undefined,
-      dynamic_group_id: form.device_ids.length ? undefined : form.dynamic_group_id || undefined,
-      filters:
-        form.device_ids.length || form.dynamic_group_id
-          ? undefined
-          : form.group
-            ? { group: form.group }
-            : undefined,
-      mode: 'production',
-      save_baseline: form.save_baseline,
-      ticket_id: form.ticket_id.trim() || undefined,
-      launch_mode: 'direct',
-      workflow_name: 'patrol-change-event',
-    }),
-    [form.device_ids, form.dynamic_group_id, form.group, form.save_baseline, form.ticket_id],
-  )
-
-  const scopeReady = form.device_ids.length > 0 || Boolean(form.dynamic_group_id) || Boolean(form.group)
-
-  const formError = useMemo(() => {
-    if (!actionId) return '请选择任务类型'
-    if (!form.name.trim()) return '请填写任务名称'
-    if (!scopeReady) return '请选择巡检范围：指定设备或按分组发起'
-    if (form.schedule_kind === 'cron' && !form.cron_expr.trim()) return '请填写 cron 表达式'
-    return null
-  }, [form, actionId, scopeReady])
-
-  const payloadKey = useMemo(() => JSON.stringify(buildPayload()), [buildPayload])
-
-  /** 范围/选项字段变更后作废预检结果（payload 指纹变化也会兜底拦截）。 */
-  const updateScope = (patch: Partial<typeof emptyForm>) => {
-    setForm((current) => ({ ...current, ...patch }))
-    setPreview(null)
-    setPreviewPayload('')
-  }
-
-  const runPreview = async () => {
-    if (!scopeReady) {
-      message.warning('请先选择巡检范围：指定设备或按分组发起')
-      return
-    }
-    setPreviewing(true)
-    try {
-      const result = await patrolScopeApi.preview(buildPayload())
-      setPreview(result)
-      setPreviewPayload(payloadKey)
-    } finally {
-      setPreviewing(false)
-    }
-  }
-
-  const previewReady = Boolean(
-    preview
-      && previewPayload === payloadKey
-      && preview.platform_readiness?.can_launch
-      && preview.ready_count > 0
-      // 生产发起的第三道门禁：未发布检查项的设备每次触发都会 409，预检时直接拦截。
-      && preview.check_item_mode !== false,
-  )
-
-  const submit = async () => {
-    if (formError) { message.warning(formError); return }
-    if (!previewReady) {
-      message.warning('请先完成巡检预检，预检通过后才能保存任务')
-      return
-    }
-    setSaving(true)
-    try {
-      const payload: ScheduledTaskUpsert = {
-        name: form.name.trim(),
-        description: form.description.trim() || null,
-        schedule_kind: form.schedule_kind,
-        time_of_day: form.time_of_day,
-        weekday: form.schedule_kind === 'weekly' ? form.weekday : null,
-        month_day: form.schedule_kind === 'monthly' ? form.month_day : null,
-        cron_expr: form.schedule_kind === 'cron' ? form.cron_expr.trim() : null,
-        action_id: actionId,
-        params: buildPayload(),
-        misfire_policy: form.misfire_policy,
-        concurrency_policy: form.concurrency_policy,
-      }
-      if (drawer.editing) {
-        await scheduledTaskApi.update(drawer.editing.id, payload)
-        message.success('任务已更新，自动暂停状态将随保存清除')
-      } else {
-        await scheduledTaskApi.create(payload)
-        message.success('任务已创建并启用')
-      }
-      setDrawer({ open: false, editing: null })
-      await reload()
-    } finally {
-      setSaving(false)
-    }
-  }
-
+  /** 唯一启停开关：同步作业与主计划状态，消除双开关割裂。 */
   const toggleEnabled = async (task: ScheduledTask, enabled: boolean) => {
     if (proxyNote(task)) {
       const ok = await new Promise<boolean>((resolve) => {
@@ -493,36 +231,15 @@ export default function ScheduledTaskApp() {
       })
       if (!ok) return
     }
-    if (enabled) await scheduledTaskApi.resume(task.id)
-    else await scheduledTaskApi.pause(task.id)
+    const main = task.schedules?.[0]
+    if (enabled) {
+      if (!task.enabled) await scheduledTaskApi.resume(task.id)
+      if (main && !main.enabled) await scheduledTaskApi.updateSchedule(main.id, { enabled: true })
+    } else if (task.enabled) {
+      await scheduledTaskApi.pause(task.id)
+    }
     message.success(enabled ? '任务已恢复' : '任务已暂停')
     await reload()
-  }
-
-  /** 调度计划启停：PATCH schedules/{id}，成功后就地替换该行（并静默同步任务列表）。 */
-  const toggleSchedule = async (plan: SchedulePlan, enabled: boolean) => {
-    setScheduleTogglingId(plan.id)
-    try {
-      const updated = await scheduledTaskApi.updateSchedule(plan.id, { enabled })
-      setSchedules((current) => current.map((item) => (item.id === updated.id ? updated : item)))
-      message.success(enabled ? '计划已启用' : '计划已暂停')
-      scheduledTaskApi.tasks(scope)
-        .then((list) => setTasks(list))
-        .catch(() => undefined)
-    } catch (error) {
-      const status = (error as ApiError).status
-      if (status !== 401 && status !== 403 && !(status && status >= 500)) {
-        message.error((error as ApiError).message || '更新调度计划失败')
-      }
-    } finally {
-      setScheduleTogglingId(null)
-    }
-  }
-
-  /** 从调度计划跳转作业列表：切到任务列表视图并按作业名过滤。 */
-  const jumpToTasks = (plan: SchedulePlan) => {
-    setSearch(plan.job_name)
-    setView('tasks')
   }
 
   const removeTask = async (task: ScheduledTask) => {
@@ -570,15 +287,17 @@ export default function ScheduledTaskApp() {
   const filteredTasks = useMemo(() => {
     const keyword = search.trim().toLowerCase()
     return tasks.filter((task) => {
-      if (filter === 'enabled' && !task.enabled) return false
-      if (filter === 'paused' && task.enabled) return false
+      const isActive = task.enabled && (task.schedules?.[0]?.enabled ?? true)
+      if (filter === 'enabled' && !isActive) return false
+      if (filter === 'paused' && isActive) return false
       if (!keyword) return true
       return (
         task.name.toLowerCase().includes(keyword) ||
-        task.scope_summary.toLowerCase().includes(keyword)
+        task.scope_summary.toLowerCase().includes(keyword) ||
+        (actionNameMap.get(task.action_id) || task.action_id).toLowerCase().includes(keyword)
       )
     })
-  }, [tasks, search, filter])
+  }, [tasks, search, filter, actionNameMap])
 
   const filteredDefinitions = useMemo(() => {
     const keyword = defSearch.trim().toLowerCase()
@@ -591,75 +310,109 @@ export default function ScheduledTaskApp() {
     )
   }, [definitions, defSearch])
 
-  /** 调度计划按 next_fire_at 升序（暂停/待排期的排在最后）。 */
-  const sortedSchedules = useMemo(() => {
-    const withTime: SchedulePlan[] = []
-    const withoutTime: SchedulePlan[] = []
-    for (const plan of schedules) {
-      if (plan.next_fire_at) withTime.push(plan)
-      else withoutTime.push(plan)
-    }
-    withTime.sort(
-      (a, b) => new Date(a.next_fire_at as string).getTime() - new Date(b.next_fire_at as string).getTime(),
-    )
-    return [...withTime, ...withoutTime]
-  }, [schedules])
-
   const columns: ColumnsType<ScheduledTask> = [
     {
       title: '任务名称',
-      width: '28%',
-      render: (_, task) => (
-        <div>
-          <div className="schd-cell-main">{task.name}</div>
-          <div className="schd-cell-sub">{task.scope_summary} · 执行人 {task.owner_name}</div>
-          {task.paused_reason && (
-            <div className="schd-paused-row">
-              <Tooltip title={task.paused_reason}>
-                <Tag color="warning" className="schd-paused-tag">自动暂停</Tag>
-              </Tooltip>
-              {task.paused_reason.includes('版本') && (
-                <Button type="link" size="small" className="schd-migrate-btn" onClick={() => openEdit(task)}>
-                  重新保存以迁移
-                </Button>
-              )}
+      width: '27%',
+      render: (_, task) => {
+        const actionLabel = actionNameMap.get(task.action_id) || task.action_id
+        return (
+          <div>
+            <div className="schd-cell-main">{task.name}</div>
+            <div className="schd-cell-sub">
+              {actionLabel}
+              {task.scope_summary ? ` · ${task.scope_summary}` : ''}
+              {` · 执行人 ${task.owner_name}`}
             </div>
-          )}
-        </div>
-      ),
+            {task.paused_reason && (
+              <div className="schd-paused-row">
+                <Tooltip title={task.paused_reason}>
+                  <Tag color="warning" className="schd-paused-tag">自动暂停</Tag>
+                </Tooltip>
+                {task.paused_reason.includes('版本') && (
+                  <Button type="link" size="small" className="schd-migrate-btn" onClick={() => openEdit(task)}>
+                    重新保存以迁移
+                  </Button>
+                )}
+              </div>
+            )}
+            {task.consecutive_failures > 0 && (
+              <Tooltip title="请检查任务参数与执行环境">
+                <div className="schd-fail-note">连续失败 {task.consecutive_failures} 次</div>
+              </Tooltip>
+            )}
+          </div>
+        )
+      },
     },
-    { title: '执行频率', width: '13%', render: (_, task) => task.schedules?.[0]?.frequency_label ?? task.frequency_label ?? '' },
+    {
+      title: '调度规则与策略',
+      width: '21%',
+      render: (_, task) => {
+        const main = task.schedules?.[0]
+        const misfire = main ? MISFIRE_TAGS[main.misfire_policy] : undefined
+        const concurrency = CONCURRENCY_TAGS[task.concurrency_policy]
+        return (
+          <div>
+            <div>{main?.frequency_label || '—'}</div>
+            {main?.cron_effective && (
+              <div className="schd-cell-sub schd-mono">
+                {main.cron_effective}
+                {main.timezone && main.timezone !== 'Asia/Shanghai' ? ` · ${main.timezone}` : ''}
+              </div>
+            )}
+            <div className="schd-policy-tags">
+              {misfire && <Tag color={misfire.color}>{misfire.label}</Tag>}
+              {concurrency && <Tag color={concurrency.color}>{concurrency.label}</Tag>}
+            </div>
+          </div>
+        )
+      },
+    },
     {
       title: '下次执行',
-      width: '16%',
-      render: (_, task) =>
-        task.enabled ? (
-          <span className="schd-num">{fmtBj(task.schedules?.[0]?.next_fire_at)}</span>
-        ) : (
-          <span className="schd-dim">已暂停</span>
-        ),
+      width: '15%',
+      render: (_, task) => {
+        const main = task.schedules?.[0]
+        if (!task.enabled || (main && !main.enabled)) return <span className="schd-dim">已暂停</span>
+        const fire = fireTime(main?.next_fire_at)
+        if (!fire) return <span className="schd-dim">待排期</span>
+        return (
+          <div className="schd-fire">
+            <div className="schd-time-big">{fire.time}</div>
+            <div className="schd-fire-sub">{fire.date} · {untilText(main?.next_fire_at, nowTick)}</div>
+          </div>
+        )
+      },
     },
     {
       title: '上次执行',
-      width: '25%',
+      width: '20%',
       render: (_, task) => {
         const run = task.last_run
         if (!run) return <span className="schd-dim">尚未执行</span>
         const badge = RUN_BADGES[run.status]
+        const fire = fireTime(run.planned_at)
         return (
-          <span>
-            <span className="schd-num">{fmtBj(run.planned_at)}</span>{' '}
-            <span className={`schd-badge ${badge.className}`}>{badge.text}{run.duration_ms ? ` · ${fmtDuration(run.duration_ms)}` : ''}</span>
-          </span>
+          <div className="schd-fire">
+            <div className="schd-fire-main">
+              <span className="schd-time-big">{fire?.time ?? '—'}</span>
+              <span className={`schd-badge ${badge.className}`}>
+                {badge.text}{run.duration_ms ? ` · ${fmtDuration(run.duration_ms)}` : ''}
+              </span>
+            </div>
+            <div className="schd-fire-sub">{fire?.date}</div>
+          </div>
         )
       },
     },
     {
       title: '状态',
-      width: '9%',
-      render: (_, task) => (
-        <Switch checked={task.enabled} onChange={(checked) => void toggleEnabled(task, checked)} />
-      ),
+      width: '8%',
+      render: (_, task) => {
+        const isActive = task.enabled && (task.schedules?.[0]?.enabled ?? true)
+        return <Switch checked={isActive} onChange={(checked) => void toggleEnabled(task, checked)} />
+      },
     },
     {
       title: '操作',
@@ -667,7 +420,7 @@ export default function ScheduledTaskApp() {
       align: 'right',
       render: (_, task) => (
         <span className="schd-row-actions">
-          <Button type="text" size="small" onClick={() => void openEdit(task)}>编辑</Button>
+          <Button type="text" size="small" onClick={() => openEdit(task)}>编辑</Button>
           <Dropdown
             menu={{
               items: [
@@ -684,7 +437,12 @@ export default function ScheduledTaskApp() {
                       onOk: () => void triggerTask(task),
                     }),
                 },
-                { key: 'runs', icon: <HistoryOutlined />, label: '执行历史' },
+                {
+                  key: 'runs',
+                  icon: <HistoryOutlined />,
+                  label: '执行历史',
+                  onClick: () => void openRuns(task),
+                },
                 { type: 'divider' as const },
                 {
                   key: 'delete',
@@ -713,8 +471,8 @@ export default function ScheduledTaskApp() {
 
   const definitionColumns: ColumnsType<TaskDefinition> = [
     {
-      title: '动作名称',
-      width: '30%',
+      title: '任务类型',
+      width: 230,
       render: (_, definition) => (
         <div>
           <div className="schd-cell-main">{definition.name}</div>
@@ -723,27 +481,37 @@ export default function ScheduledTaskApp() {
       ),
     },
     {
-      title: '应用',
-      width: '14%',
+      title: '所属应用',
+      width: 112,
       render: (_, definition) => <code className="schd-inline-code">{definition.app_id}</code>,
     },
     {
       title: '版本',
-      width: '9%',
-      render: (_, definition) => <span className="schd-version-pill">v{definition.version}</span>,
+      width: 88,
+      render: (_, definition) => (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="schd-version-pill">v{definition.version}</span>
+          {definition.version_mismatch && (
+            <Tooltip title="存在使用旧版本契约的存量任务，需重新保存迁移">
+              <Tag color="warning" style={{ marginInlineEnd: 0 }}>待迁移</Tag>
+            </Tooltip>
+          )}
+        </span>
+      ),
     },
     {
       title: '引用任务数',
-      width: '11%',
+      width: 96,
       render: (_, definition) =>
-        definition.refs > 0 ? (
-          <span className="schd-num">{definition.refs}</span>
+        definition.reference_count > 0 ? (
+          <span className="schd-num">{definition.reference_count}</span>
         ) : (
           <span className="schd-dim">未引用</span>
         ),
     },
     {
       title: '描述',
+      ellipsis: true,
       render: (_, definition) => (
         <span className="schd-def-desc" title={definition.description || undefined}>
           {definition.description || '—'}
@@ -752,115 +520,18 @@ export default function ScheduledTaskApp() {
     },
     {
       title: '操作',
-      width: '12%',
+      width: 96,
+      align: 'right',
       render: (_, definition) => (
         <Button
           size="small"
           type="link"
-          icon={<PlusOutlined />}
-          onClick={() => openCreateForDefinition(definition)}
+          onClick={(event) => {
+            event.stopPropagation()
+            openCreateForDefinition(definition)
+          }}
         >
-          创建任务
-        </Button>
-      ),
-    },
-  ]
-
-  const scheduleColumns: ColumnsType<SchedulePlan> = [
-    {
-      title: '任务名称',
-      width: '14%',
-      render: (_, plan) => (
-        <div>
-          <div className="schd-cell-main">{plan.job_name}</div>
-          <div className="schd-cell-sub">执行人 {plan.owner_name}</div>
-        </div>
-      ),
-    },
-    {
-      title: '计划名',
-      width: '12%',
-      render: (_, plan) => plan.name || <span className="schd-dim">—</span>,
-    },
-    {
-      title: '频率',
-      width: '14%',
-      render: (_, plan) => (
-        <div>
-          <div>{plan.frequency_label}</div>
-          <div className="schd-cell-sub schd-mono">{plan.cron_effective}</div>
-        </div>
-      ),
-    },
-    {
-      title: '错过策略',
-      width: '8%',
-      render: (_, plan) => {
-        const meta = MISFIRE_TAGS[plan.misfire_policy]
-        return meta ? <Tag color={meta.color}>{meta.label}</Tag> : <span className="schd-dim">—</span>
-      },
-    },
-    {
-      title: '并发策略',
-      width: '9%',
-      render: (_, plan) => {
-        const meta = CONCURRENCY_TAGS[plan.concurrency_policy]
-        return meta ? <Tag color={meta.color}>{meta.label}</Tag> : <span className="schd-dim">—</span>
-      },
-    },
-    {
-      title: '时区',
-      width: '8%',
-      render: (_, plan) => <span className="schd-mono schd-dim">{plan.timezone || '—'}</span>,
-    },
-    {
-      title: '下次执行',
-      width: '12%',
-      render: (_, plan) => {
-        if (!plan.enabled) return <span className="schd-dim">已暂停</span>
-        return plan.next_fire_at ? (
-          <span className="schd-num">{fmtBj(plan.next_fire_at)}</span>
-        ) : (
-          <span className="schd-dim">待排期</span>
-        )
-      },
-    },
-    {
-      title: '上次执行',
-      width: '13%',
-      render: (_, plan) => (
-        <div>
-          {plan.last_fired_at ? (
-            <span className="schd-num">{fmtBj(plan.last_fired_at)}</span>
-          ) : (
-            <span className="schd-dim">尚未执行</span>
-          )}
-          {plan.consecutive_failures > 0 && (
-            <Tooltip title="连续失败的任务可能不会恢复调度；请检查任务参数与执行环境">
-              <div className="schd-fail-note">连续失败 {plan.consecutive_failures} 次</div>
-            </Tooltip>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: '计划启停',
-      width: '6%',
-      render: (_, plan) => (
-        <Switch
-          checked={plan.enabled}
-          loading={scheduleTogglingId === plan.id}
-          onChange={(checked) => void toggleSchedule(plan, checked)}
-        />
-      ),
-    },
-    {
-      title: '操作',
-      width: '4%',
-      align: 'right',
-      render: (_, plan) => (
-        <Button type="link" size="small" className="schd-migrate-btn" onClick={() => jumpToTasks(plan)}>
-          查看任务
+          去创建
         </Button>
       ),
     },
@@ -869,13 +540,19 @@ export default function ScheduledTaskApp() {
   const runColumns: ColumnsType<ScheduledTaskRun> = [
     {
       title: '计划时间',
-      width: '20%',
-      render: (_, run) => (
-        <span className="schd-num">
-          {fmtBj(run.planned_at)}
-          {run.trigger_type === 'manual' && <span className="schd-run-trigger">手动</span>}
-        </span>
-      ),
+      width: '18%',
+      render: (_, run) => {
+        const fire = fireTime(run.planned_at)
+        return (
+          <div className="schd-fire">
+            <div className="schd-fire-main">
+              <span className="schd-time-big">{fire?.time ?? '—'}</span>
+              {run.trigger_type === 'manual' && <span className="schd-run-trigger">手动</span>}
+            </div>
+            <div className="schd-fire-sub">{fire?.date}</div>
+          </div>
+        )
+      },
     },
     { title: '任务', width: '26%', render: (_, run) => run.task_name },
     {
@@ -893,16 +570,23 @@ export default function ScheduledTaskApp() {
       },
     },
     {
-      title: '报告',
+      title: '执行详情',
       width: '24%',
-      render: (_, run) =>
-        run.origin_ref ? (
-          <Link className="schd-report-link" to={`/apps/inspection?patrol_batch_id=${run.origin_ref}&patrol_view=online`}>
-            查看批次报告
-          </Link>
+      render: (_, run) => {
+        const detail = runDetailLink(run.action_id, run.origin_ref)
+        if (detail) {
+          return (
+            <Link className="schd-report-link" to={detail.to}>
+              {detail.label}
+            </Link>
+          )
+        }
+        return run.origin_ref ? (
+          <code className="schd-inline-code">{run.origin_ref}</code>
         ) : (
           <span className="schd-dim">—</span>
-        ),
+        )
+      },
     },
   ]
 
@@ -915,7 +599,6 @@ export default function ScheduledTaskApp() {
           <span className="schd-toolbar-title schd-title">定时任务</span>
         </div>
         <div className="schd-toolbar-right">
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建任务</Button>
           <span className="schd-account" title={user?.username}>
             {(user?.username || 'U').slice(0, 1).toUpperCase()}
           </span>
@@ -932,41 +615,20 @@ export default function ScheduledTaskApp() {
         <aside className="schd-sidebar">
           <div className="schd-product">
             <span className="schd-product-icon is-clock"><ClockCircleOutlined /></span>
-            <div>
-              <strong>定时任务</strong>
-              <span>NETOPS WORKSPACE</span>
-            </div>
+            <strong>定时任务</strong>
           </div>
-          <div className="schd-nav-label">巡检自动化</div>
+          <div className="schd-nav-label">自动化调度</div>
           <nav className="schd-nav">
-            <button className={view === 'definitions' ? 'active' : ''} onClick={() => setView('definitions')}>
-              <AppstoreOutlined />
-              <div>
-                <strong>任务定义</strong>
-                <small>平台注册表 · {definitions.length} 个动作</small>
-              </div>
-            </button>
             <button className={view === 'tasks' ? 'active' : ''} onClick={() => setView('tasks')}>
               <UnorderedListOutlined />
               <div>
-                <strong>{scope === 'all' ? '全部任务' : '任务列表'}</strong>
+                <strong>{scope === 'all' ? '全部任务' : '定时任务'}</strong>
                 <small>
                   {scope === 'all'
                     ? `${tasks.length} 个任务 · 管理员视图`
                     : stats
                       ? `${stats.total_count} 个任务 · ${stats.enabled_count} 个启用中`
                       : '加载中…'}
-                </small>
-              </div>
-            </button>
-            <button className={view === 'schedules' ? 'active' : ''} onClick={() => setView('schedules')}>
-              <ScheduleOutlined />
-              <div>
-                <strong>调度计划</strong>
-                <small>
-                  {scope === 'all'
-                    ? `${schedules.length} 条计划 · 管理员视图`
-                    : `${schedules.length} 条计划`}
                 </small>
               </div>
             </button>
@@ -977,10 +639,17 @@ export default function ScheduledTaskApp() {
                 <small>最近 {runs.length} 次执行</small>
               </div>
             </button>
+            <button className={view === 'definitions' ? 'active' : ''} onClick={() => setView('definitions')}>
+              <AppstoreOutlined />
+              <div>
+                <strong>任务定义</strong>
+                <small>可用类型 · {definitions.length} 种</small>
+              </div>
+            </button>
           </nav>
           <div className="schd-sidebar-bottom">
             <div className={`schd-side-note${heartbeat?.stale ? ' is-stale' : ''}`}>
-              <HeartOutlined />
+              <span className={`schd-heart-led${heartbeat?.stale ? ' is-stale' : ''}`} />
               <span>
                 最后心跳：<b>{heartbeatText}</b>
               </span>
@@ -995,77 +664,29 @@ export default function ScheduledTaskApp() {
         </aside>
 
         <main className="schd-main">
-          {view === 'definitions' ? (
+          {view === 'tasks' ? (
             <>
               <div className="schd-heading">
                 <div>
-                  <div className="schd-eyebrow">TASK DEFINITIONS</div>
-                  <h1>任务定义</h1>
-                  <p>
-                    各应用在部署中声明的可调度动作 · 点「创建任务」以此动作新建定时任务，点行展开参数说明与 input_schema
-                  </p>
-                </div>
-              </div>
-              <div className="schd-table-tools">
-                <div className="schd-tools-left">
-                  <Input
-                    className="schd-search"
-                    placeholder="搜索动作名称 / full_id / 应用…"
-                    value={defSearch}
-                    onChange={(event) => setDefSearch(event.target.value)}
-                    allowClear
-                  />
-                </div>
-                <div className="schd-tools-right">
-                  <span className="schd-dim">共 {filteredDefinitions.length} 个动作</span>
-                </div>
-              </div>
-              <div className="schd-card">
-                <Table
-                  rowKey="full_id"
-                  size="middle"
-                  loading={definitionsLoading}
-                  columns={definitionColumns}
-                  dataSource={filteredDefinitions}
-                  pagination={false}
-                  expandable={{
-                    expandedRowRender: (definition) => <DefinitionDetail definition={definition} />,
-                    expandRowByClick: true,
-                  }}
-                  locale={{ emptyText: '暂无任务定义；定义由各应用在部署中声明并注册到平台' }}
-                />
-              </div>
-            </>
-          ) : view === 'tasks' ? (
-            <>
-              <div className="schd-heading">
-                <div>
-                  <div className="schd-eyebrow">SCHEDULED TASKS</div>
-                  <h1>定时任务</h1>
+                  <h1>{scope === 'all' ? '全部定时任务' : '定时任务'}</h1>
                   <p>
                     {scope === 'all'
-                      ? '管理员视图 · 全部用户的定时任务，可代为编辑 / 暂停 / 删除，操作将记入审计'
-                      : '你的巡检自动化计划 · 仅本人可管理，执行时间线已向全员公开'}
+                      ? '管理员视图 · 全部用户的定时任务与调度规则，可代为编辑 / 暂停 / 删除，操作将记入审计'
+                      : '统一管理你的自动化定时任务与调度策略 · 仅本人可管理，执行时间线已向全员公开'}
                   </p>
                 </div>
+                <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                  新建任务
+                </Button>
               </div>
-              {scope === 'mine' && stats && (
-                <div className="schd-stat-strip">
-                  <span className="schd-stat"><b>{stats.enabled_count}</b>启用中 / 共 {stats.total_count} 个</span>
-                  <span className="schd-stat"><b>{stats.today_planned}</b>今日将执行</span>
-                  <span className="schd-stat">
-                    <b>{stats.last7_total}</b>最近 7 天{stats.success_rate != null ? ` · 成功率 ${stats.success_rate}%` : ''}
-                  </span>
-                  <span className="schd-stat">
-                    <b className={stats.last7_failed ? 'is-danger' : ''}>{stats.last7_failed}</b>待处理失败
-                  </span>
-                </div>
+              {scope === 'mine' && (
+                <TodayRail events={todayEvents} stats={stats} nowTick={nowTick} ownerReady={user?.id != null} />
               )}
               <div className="schd-table-tools">
                 <div className="schd-tools-left">
                   <Input
                     className="schd-search"
-                    placeholder="搜索任务名称 / 设备…"
+                    placeholder="搜索任务名称 / 类型 / 范围…"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     allowClear
@@ -1105,7 +726,7 @@ export default function ScheduledTaskApp() {
                   columns={columns}
                   dataSource={filteredTasks}
                   pagination={false}
-                  locale={{ emptyText: '还没有定时任务；点右上角「新建任务」创建第一个巡检计划' }}
+                  locale={{ emptyText: '还没有定时任务；点右上角「新建任务」创建第一个自动化任务' }}
                 />
               </div>
               <div className="schd-hint">
@@ -1113,58 +734,12 @@ export default function ScheduledTaskApp() {
                 任务启用后，其执行计划自动汇总到聊天左侧导航的「日程」，全员可见；此处暂停 / 恢复会实时同步到日程。
               </div>
             </>
-          ) : view === 'schedules' ? (
+          ) : view === 'runs' ? (
             <>
               <div className="schd-heading">
                 <div>
-                  <div className="schd-eyebrow">SCHEDULE PLANS</div>
-                  <h1>调度计划</h1>
-                  <p>
-                    {scope === 'all'
-                      ? '管理员视图 · 全部用户的调度计划，可代为启停'
-                      : '你的定时任务调度计划 · 按下次执行时间升序排列'}
-                  </p>
-                </div>
-              </div>
-              <div className="schd-table-tools">
-                <div className="schd-tools-left">
-                  {isAdmin && (
-                    <div className="schd-modes" aria-label="计划范围">
-                      {([['mine', '我的计划'], ['all', '全部计划']] as const).map(([value, label]) => (
-                        <button key={value} className={scope === value ? 'active' : ''} onClick={() => setScope(value)}>
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="schd-tools-right">
-                  <span className="schd-tz-note">时间为北京时间（UTC+8）</span>
-                </div>
-              </div>
-              <div className="schd-card">
-                <Table
-                  rowKey="id"
-                  size="middle"
-                  loading={loading}
-                  columns={scheduleColumns}
-                  dataSource={sortedSchedules}
-                  pagination={false}
-                  locale={{ emptyText: '暂无调度计划；创建定时任务后会在这里看到它的执行计划' }}
-                />
-              </div>
-              <div className="schd-hint">
-                <CalendarOutlined />
-                暂停计划不会删除任务；恢复后调度器按错过策略继续排期，时间均为北京时间（UTC+8）。
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="schd-heading">
-                <div>
-                  <div className="schd-eyebrow">EXECUTION HISTORY</div>
                   <h1>执行历史</h1>
-                  <p>你的定时任务全部执行投影 · 点击「查看批次报告」跳转巡检批次详情 · 时间为北京时间（UTC+8）</p>
+                  <p>你的定时任务全部执行记录 · 支持跳转至对应应用的执行详情 · 时间为北京时间（UTC+8）</p>
                 </div>
               </div>
               <div className="schd-card">
@@ -1178,303 +753,72 @@ export default function ScheduledTaskApp() {
                 />
               </div>
             </>
+          ) : (
+            <>
+              <div className="schd-heading">
+                <div>
+                  <h1>任务定义</h1>
+                  <p>
+                    平台支持的可调度任务类型 · 由各应用注册声明，点行可展开查看可配置参数与契约详情
+                  </p>
+                </div>
+              </div>
+              <div className="schd-table-tools">
+                <div className="schd-tools-left">
+                  <Input
+                    className="schd-search"
+                    placeholder="搜索任务类型 / full_id / 所属应用…"
+                    value={defSearch}
+                    onChange={(event) => setDefSearch(event.target.value)}
+                    allowClear
+                  />
+                </div>
+                <div className="schd-tools-right">
+                  <span className="schd-dim">共 {filteredDefinitions.length} 种类型</span>
+                </div>
+              </div>
+              <div className="schd-card">
+                <Table
+                  rowKey="full_id"
+                  size="middle"
+                  tableLayout="fixed"
+                  loading={definitionsLoading}
+                  columns={definitionColumns}
+                  dataSource={filteredDefinitions}
+                  pagination={false}
+                  expandable={{
+                    expandedRowRender: (definition) => <DefinitionDetail definition={definition} />,
+                    expandRowByClick: true,
+                  }}
+                  locale={{ emptyText: '暂无已注册的任务类型；由各应用在部署中声明并注册到平台' }}
+                />
+              </div>
+            </>
           )}
         </main>
       </div>
 
-      <Drawer
-        title={drawer.editing ? '编辑定时任务' : '新建定时任务'}
-        width={540}
+      <TaskDrawer
         open={drawer.open}
-        onClose={() => setDrawer({ open: false, editing: null })}
-        footer={
-          <div className="schd-drawer-footer">
-            <Button onClick={() => setDrawer({ open: false, editing: null })}>取消</Button>
-            <Button type="primary" loading={saving} onClick={() => void submit()}>
-              {drawer.editing ? '保存修改' : '保存并启用'}
-            </Button>
-          </div>
-        }
-      >
-        {drawer.editing?.paused_reason && (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 18 }}
-            message="该任务已被系统自动暂停"
-            description={`${drawer.editing.paused_reason}${
-              drawer.editing.paused_reason.includes('版本')
-                ? '；重新保存后将按当前动作版本迁移并恢复调度。'
-                : ''
-            }`}
-          />
-        )}
-        <div className="schd-field">
-          <label className="schd-label"><i className="schd-req">*</i>任务类型</label>
-          <Select
-            style={{ width: '100%' }}
-            value={actionId || undefined}
-            onChange={(value) => { setActionId(value); setPreview(null); setPreviewPayload('') }}
-            options={actions.map((action) => ({ value: action.full_id, label: action.name }))}
-            disabled={actions.length <= 1}
-          />
-          {actions.find((action) => action.full_id === actionId)?.description && (
-            <div className="schd-hint-inline">{actions.find((action) => action.full_id === actionId)?.description}</div>
-          )}
-        </div>
+        editing={drawer.editing}
+        initialActionId={drawer.initialActionId}
+        actions={actions}
+        definitions={definitions}
+        username={user?.username}
+        onClose={() => setDrawer({ open: false, editing: null, initialActionId: '' })}
+        onSaved={reload}
+      />
 
-        <div className="schd-field">
-          <label className="schd-label"><i className="schd-req">*</i>任务名称</label>
-          <Input
-            value={form.name}
-            onChange={(event) => setForm({ ...form, name: event.target.value })}
-            placeholder="名称将展示在「日程」时间轴上，建议包含巡检对象"
-          />
-        </div>
-
-        <div className="schd-field">
-          <label className="schd-label"><i className="schd-req">*</i>巡检范围</label>
-          <div className="schd-scope-help">指定设备，或使用分组发起；三者互斥，与「网络巡检」发起巡检同一条链路。</div>
-          <PatrolDeviceSelector
-            devices={devices}
-            selected={form.device_ids}
-            onChange={(ids) => updateScope({ device_ids: ids })}
-          />
-          <div className="schd-grid-2">
-            <div>
-              <label className="schd-label schd-label-sub">设备分组</label>
-              <Select
-                style={{ width: '100%' }}
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                placeholder="按分组发起"
-                value={form.group || undefined}
-                disabled={form.device_ids.length > 0}
-                onChange={(value) => updateScope({ group: value || '', dynamic_group_id: value ? '' : form.dynamic_group_id })}
-                options={deviceGroups.map((group) => ({ value: group, label: group }))}
-              />
-            </div>
-            <div>
-              <label className="schd-label schd-label-sub">动态分组</label>
-              <Select
-                style={{ width: '100%' }}
-                allowClear
-                placeholder="按动态分组发起"
-                value={form.dynamic_group_id || undefined}
-                disabled={form.device_ids.length > 0}
-                onChange={(value) => updateScope({ dynamic_group_id: value || '', group: value ? '' : form.group })}
-                options={dynamicGroups.map((group) => ({ value: group.id, label: group.name }))}
-              />
-            </div>
-          </div>
-          <div className="schd-hint-inline">
-            指定设备后分组自动失效；按分组发起时，每次执行按当期分组内设备解析范围。
-          </div>
-          <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Button size="small" loading={previewing} onClick={() => void runPreview()}>
-              预检
-            </Button>
-            {preview && (
-              <span className="schd-hint-inline">
-                可巡检 {preview.ready_count} 台
-                {preview.error_count ? ` · ${preview.error_count} 台未通过预检` : ''}
-              </span>
-            )}
-          </div>
-          {preview && previewReady && (
-            <Alert type="success" showIcon style={{ marginTop: 10 }} message="预检通过，保存后将按此范围定时发起巡检" />
-          )}
-          {preview && !previewReady && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginTop: 10 }}
-              message="预检未通过"
-              description={
-                <>
-                  {preview.check_item_mode === false && (
-                    <div>目标设备未发布检查项（无冻结运行包），生产巡检发起会被拒绝；请先在巡检应用完成检查项发布。</div>
-                  )}
-                  {(preview.errors || []).slice(0, 3).map((item, index) => (
-                    <div key={index}>{typeof item === 'string' ? item : item.error || item.failure_code || '预检错误'}</div>
-                  ))}
-                </>
-              }
-            />
-          )}
-        </div>
-
-        <div className="schd-field">
-          <label className="schd-label">执行选项</label>
-          <div className="schd-grid-2">
-            <div>
-              <label className="schd-label schd-label-sub">工单号</label>
-              <Input
-                placeholder="可选，随批次记录"
-                value={form.ticket_id}
-                onChange={(event) => updateScope({ ticket_id: event.target.value })}
-              />
-            </div>
-            <div>
-              <label className="schd-label schd-label-sub">保存为对比基线</label>
-              <div className="schd-switch-row">
-                <Switch checked={form.save_baseline} onChange={(checked) => updateScope({ save_baseline: checked })} />
-                <span>本次结果存为后续对比基线</span>
-              </div>
-            </div>
-          </div>
-          <div className="schd-hint-inline">
-            巡检命令沿用当前巡检模板；结果报告可在执行历史中按批次打开。
-          </div>
-        </div>
-
-        <div className="schd-field">
-          <label className="schd-label"><i className="schd-req">*</i>执行频率</label>
-          <div className="schd-radio-cards">
-            {(
-              [
-                ['daily', '每天'],
-                ['weekly', '每周'],
-                ['monthly', '每月'],
-                ['cron', '自定义'],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={form.schedule_kind === value ? 'active' : ''}
-                onClick={() => setForm({ ...form, schedule_kind: value })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="schd-frequency-row">
-            <span className="schd-dim">执行时间</span>
-            <input
-              type="time"
-              className="schd-time"
-              value={form.time_of_day}
-              onChange={(event) => setForm({ ...form, time_of_day: event.target.value || '02:00' })}
-            />
-            {form.schedule_kind === 'weekly' && (
-              <Select
-                value={form.weekday}
-                onChange={(value) => setForm({ ...form, weekday: value })}
-                style={{ width: 110 }}
-                options={WEEKDAYS.map((label, index) => ({ value: index, label }))}
-              />
-            )}
-            {form.schedule_kind === 'monthly' && (
-              <InputNumber
-                min={1}
-                max={31}
-                value={form.month_day}
-                onChange={(value) => setForm({ ...form, month_day: value ?? 1 })}
-                addonAfter="日"
-                style={{ width: 130 }}
-              />
-            )}
-            <span className="schd-dim">Asia/Shanghai</span>
-          </div>
-          {form.schedule_kind === 'cron' && (
-            <Input
-              style={{ marginTop: 10 }}
-              placeholder="cron 表达式：分 时 日 月 周（如 30 4 * * 1）"
-              value={form.cron_expr}
-              onChange={(event) => setForm({ ...form, cron_expr: event.target.value })}
-            />
-          )}
-          {cronPreview && (
-            <div className="schd-code">
-              cron: {cronPreview}
-              <span className="schd-dim">　（北京时间）</span>
-            </div>
-          )}
-        </div>
-
-        <div className="schd-field">
-          <label className="schd-label">执行设置</label>
-          <div className="schd-policy-grid">
-            <div>
-              <label className="schd-label">错过执行策略</label>
-              <Select
-                style={{ width: '100%' }}
-                value={form.misfire_policy}
-                onChange={(value) => setForm({ ...form, misfire_policy: value })}
-                options={MISFIRE_OPTIONS}
-              />
-              <div className="schd-hint-inline">调度器停摆恢复后，对错过时间窗的处理方式</div>
-            </div>
-            <div>
-              <label className="schd-label">并发策略</label>
-              <Select
-                style={{ width: '100%' }}
-                value={form.concurrency_policy}
-                onChange={(value) => setForm({ ...form, concurrency_policy: value })}
-                options={CONCURRENCY_OPTIONS}
-              />
-              <div className="schd-hint-inline">上一次执行尚未完成时，是否继续发起本次执行</div>
-            </div>
-          </div>
-          <div className="schd-notice">
-            <InfoCircleOutlined />
-            <span>
-              <b>执行身份：</b>任务以创建者（当前账号 {user?.username}）的设备访问权限执行；权限变更后，下一次执行前会重新校验。
-            </span>
-          </div>
-        </div>
-      </Drawer>
-
-      <Drawer
-        title={runsDrawerTask ? `执行历史 · ${runsDrawerTask.name}` : '执行历史'}
-        width={560}
-        open={runsDrawerTask != null}
+      <RunsDrawer
+        task={runsDrawerTask}
+        runs={drawerRuns}
+        runColumns={runColumns}
+        auditEntries={auditEntries}
+        auditLoading={auditLoading}
         onClose={() => setRunsDrawerTask(null)}
-      >
-        <Table
-          rowKey="id"
-          size="middle"
-          columns={runColumns}
-          dataSource={drawerRuns}
-          pagination={false}
-          locale={{ emptyText: '还没有执行记录' }}
-        />
-        <div className="schd-audit-section">
-          <div className="schd-audit-title">操作审计</div>
-          {auditLoading ? (
-            <div className="schd-audit-empty">加载中…</div>
-          ) : auditEntries.length === 0 ? (
-            <div className="schd-audit-empty">暂无操作审计记录</div>
-          ) : (
-            <ul className="schd-audit-list">
-              {auditEntries.map((entry) => (
-                <li key={entry.id} className="schd-audit-item">
-                  <div className="schd-audit-meta">
-                    <span className="schd-audit-action">{auditActionLabel(entry.action)}</span>
-                    <span className="schd-audit-actor">{entry.actor_name}</span>
-                    <span className="schd-num schd-audit-time">{fmtBj(entry.created_at)}</span>
-                  </div>
-                  {entry.detail && <div className="schd-audit-detail">{entry.detail}</div>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </Drawer>
+      />
     </div>
   )
-}
-
-interface ScheduledTaskOverviewStats {
-  enabled_count: number
-  total_count: number
-  today_planned: number
-  last7_total: number
-  last7_success: number
-  last7_failed: number
-  success_rate: number | null
 }
 
 export { RUN_BADGES, fmtBj, fmtDuration }

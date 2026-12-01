@@ -50,7 +50,7 @@ from .cronutil import (
     validate_time_of_day,
 )
 from .models import JobAuditLog, JobSchedule, Run, SchedulerHealth, Task, now
-from .repository import latest_run, owned_task, sessions
+from .repository import latest_run, latest_runs, owned_task, sessions
 
 APP_ID = "scheduled-task"
 RUN_STATUSES = ("dispatched", "success", "failed", "stopped")
@@ -179,7 +179,7 @@ def _validate_params(action: dict, params) -> dict:
     return normalized, scope_summary
 
 
-def _job_fields(user, data: dict) -> dict:
+def _job_fields(user, data: dict, *, include_owner: bool = True) -> dict:
     """作业（任务定义）字段：动作、参数、归属与作业级并发策略。"""
     name = str(data.get("name") or "").strip()
     if not name:
@@ -192,17 +192,19 @@ def _job_fields(user, data: dict) -> dict:
     if concurrency not in CONCURRENCY_POLICIES:
         raise HTTPException(400, "concurrency_policy 仅支持 forbid / allow")
     description_text = str(data.get("description") or "").strip()
-    return {
+    fields = {
         "name": name,
         "description": description_text[:256] or None,
-        "owner_id": str(user.user_id),
-        "owner_name": str(user.username or ""),
         "action_id": action["full_id"],
         "action_version": _action_version(action),
         "params": params,
         "scope_summary": scope_summary,
         "concurrency_policy": concurrency,
     }
+    if include_owner:
+        fields["owner_id"] = str(user.user_id)
+        fields["owner_name"] = str(user.username or "")
+    return fields
 
 
 def _schedule_fields(data: dict) -> dict:
@@ -346,10 +348,10 @@ def create_task(user, data: dict) -> dict:
 def update_task(user, task_id: str, data: dict) -> dict:
     """编辑作业定义与主计划；重新保存即视为重新确认任务定义：清除系统
     暂停原因，系统自动暂停（版本失配/动作下线/身份失效）的任务恢复调度。"""
-    job_fields = _job_fields(user, data)
+    job_fields = _job_fields(user, data, include_owner=False)
     schedule_fields = _schedule_fields(data)
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         system_paused = task.paused_reason is not None
         for key, value in job_fields.items():
             setattr(task, key, value)
@@ -393,7 +395,7 @@ def update_task(user, task_id: str, data: dict) -> dict:
 
 def delete_task(user, task_id: str) -> None:
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         task.deleted_at = now()
         task.enabled = False
         schedule = _main_schedule(session, task.id)
@@ -405,7 +407,7 @@ def delete_task(user, task_id: str) -> None:
 
 def pause_task(user, task_id: str) -> dict:
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         if not task.enabled:
             raise HTTPException(409, "任务已处于暂停状态")
         task.enabled = False
@@ -430,7 +432,7 @@ def pause_task(user, task_id: str) -> dict:
 
 def resume_task(user, task_id: str) -> dict:
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         if task.enabled:
             raise HTTPException(409, "任务已在启用状态")
         task.enabled = True
@@ -545,7 +547,12 @@ def _serialize_job(snapshot: dict) -> dict:
 
 
 def _schedule_snapshot(
-    row, job_name: str | None = None, owner_id: str | None = None, owner_name: str | None = None
+    row,
+    job_name: str | None = None,
+    owner_id: str | None = None,
+    owner_name: str | None = None,
+    concurrency_policy: str | None = None,
+    consecutive_failures: int = 0,
 ) -> dict:
     return {
         "id": row.id,
@@ -568,6 +575,8 @@ def _schedule_snapshot(
         "job_name": job_name,
         "owner_id": owner_id,
         "owner_name": owner_name,
+        "concurrency_policy": concurrency_policy,
+        "consecutive_failures": int(consecutive_failures or 0),
     }
 
 
@@ -593,6 +602,8 @@ def _serialize_schedule(snapshot: dict) -> dict:
         "updated_at": _iso(snapshot["updated_at"]),
         "owner_id": snapshot.get("owner_id"),
         "owner_name": snapshot.get("owner_name"),
+        "concurrency_policy": snapshot.get("concurrency_policy"),
+        "consecutive_failures": int(snapshot.get("consecutive_failures") or 0),
     }
 
 
@@ -608,7 +619,7 @@ def _is_admin(user) -> bool:
 
 def get_task(user, task_id: str) -> dict:
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         run = latest_run(session, task_id)
         run_snapshot = _run_snapshot(run) if run else None
         payload = _job_payload(session, task)
@@ -694,11 +705,10 @@ def list_tasks(user, scope: str = "mine") -> list[dict]:
             .order_by(JobSchedule.created_at.asc(), JobSchedule.id.asc())
         ).all():
             schedules.setdefault(row.job_id, []).append(row)
-        # 每个任务只取最新一条执行投影；任务历史在此接口不整表加载。
+        # 每个任务只取最新一条执行投影；一次窗口查询取回，任务历史不在此整表加载。
         last_runs = {
-            run.task_id: _run_snapshot(run)
-            for run in (latest_run(session, task.id) for task in tasks)
-            if run is not None
+            task_id: _run_snapshot(run)
+            for task_id, run in latest_runs(session, [task.id for task in tasks]).items()
         }
     serialized = []
     for row in tasks:
@@ -721,7 +731,7 @@ def list_tasks(user, scope: str = "mine") -> list[dict]:
 
 def task_runs(user, task_id: str, limit: int = 50) -> list[dict]:
     with sessions() as session:
-        owned_task(session, task_id, user.user_id)
+        owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         rows = session.execute(
             select(*_RUN_COLUMNS)
             .where(Run.task_id == task_id)
@@ -837,13 +847,15 @@ def _run_snapshot(run) -> dict:
 # ---------- 调度计划 CRUD ----------
 
 
-def _owned_schedule(session, schedule_id: str, owner_id: str) -> tuple[JobSchedule, Task]:
+def _owned_schedule(
+    session, schedule_id: str, owner_id: str, *, admin: bool = False
+) -> tuple[JobSchedule, Task]:
     row = session.execute(
         select(JobSchedule, Task).join(Task, JobSchedule.job_id == Task.id).where(
             JobSchedule.id == str(schedule_id)
         )
     ).first()
-    if row is None or row[1].deleted_at is not None or row[1].owner_id != str(owner_id):
+    if row is None or row[1].deleted_at is not None or (not admin and row[1].owner_id != str(owner_id)):
         raise HTTPException(404, "调度计划不存在")
     return row[0], row[1]
 
@@ -854,7 +866,14 @@ def list_schedules(user, scope: str = "mine") -> list[dict]:
         raise HTTPException(403, "仅管理员可查看全部调度计划")
     with sessions() as session:
         rows = session.execute(
-            select(*_SCHEDULE_COLUMNS, Task.name.label("job_name"), Task.owner_id, Task.owner_name)
+            select(
+                *_SCHEDULE_COLUMNS,
+                Task.name.label("job_name"),
+                Task.owner_id,
+                Task.owner_name,
+                Task.concurrency_policy,
+                Task.consecutive_failures,
+            )
             .join(Task, JobSchedule.job_id == Task.id)
             .where(Task.deleted_at.is_(None))
         ).all()
@@ -864,7 +883,12 @@ def list_schedules(user, scope: str = "mine") -> list[dict]:
     return [
         _serialize_schedule(
             _schedule_snapshot(
-                row, job_name=row.job_name, owner_id=row.owner_id, owner_name=row.owner_name
+                row,
+                job_name=row.job_name,
+                owner_id=row.owner_id,
+                owner_name=row.owner_name,
+                concurrency_policy=row.concurrency_policy,
+                consecutive_failures=row.consecutive_failures,
             )
         )
         for row in rows
@@ -881,7 +905,7 @@ def update_schedule(user, schedule_id: str, data: dict) -> dict:
     """计划级修改：仅开放 enabled 切换与 misfire_policy 修改，改后重算
     next_fire_at（作业启用且计划启用时才有未来槽位）。"""
     with sessions() as session:
-        schedule, job = _owned_schedule(session, schedule_id, user.user_id)
+        schedule, job = _owned_schedule(session, schedule_id, user.user_id, admin=_is_admin(user))
         changes: dict = {}
         if data.get("enabled") is not None:
             enabled = bool(data["enabled"])
@@ -917,15 +941,20 @@ def update_schedule(user, schedule_id: str, data: dict) -> dict:
                 },
             )
         snapshot = _schedule_snapshot(
-                schedule, job_name=job.name, owner_id=job.owner_id, owner_name=job.owner_name
-            )
+            schedule,
+            job_name=job.name,
+            owner_id=job.owner_id,
+            owner_name=job.owner_name,
+            concurrency_policy=job.concurrency_policy,
+            consecutive_failures=job.consecutive_failures,
+        )
     return _serialize_schedule(snapshot)
 
 
 def pause_schedule(user, schedule_id: str) -> dict:
     """计划级停用：禁用的计划不参与派发扫描；作业状态不变。"""
     with sessions() as session:
-        schedule, job = _owned_schedule(session, schedule_id, user.user_id)
+        schedule, job = _owned_schedule(session, schedule_id, user.user_id, admin=_is_admin(user))
         if not schedule.enabled:
             raise HTTPException(409, "调度计划已处于停用状态")
         schedule.enabled = False
@@ -939,15 +968,20 @@ def pause_schedule(user, schedule_id: str) -> dict:
             detail={"schedule_id": schedule.id, "schedule_name": schedule.name},
         )
         snapshot = _schedule_snapshot(
-                schedule, job_name=job.name, owner_id=job.owner_id, owner_name=job.owner_name
-            )
+            schedule,
+            job_name=job.name,
+            owner_id=job.owner_id,
+            owner_name=job.owner_name,
+            concurrency_policy=job.concurrency_policy,
+            consecutive_failures=job.consecutive_failures,
+        )
     return _serialize_schedule(snapshot)
 
 
 def resume_schedule(user, schedule_id: str) -> dict:
     """计划级恢复：重新计算未来槽位（作业暂停时槽位留空，作业恢复再算）。"""
     with sessions() as session:
-        schedule, job = _owned_schedule(session, schedule_id, user.user_id)
+        schedule, job = _owned_schedule(session, schedule_id, user.user_id, admin=_is_admin(user))
         if schedule.enabled:
             raise HTTPException(409, "调度计划已在启用状态")
         schedule.enabled = True
@@ -965,8 +999,13 @@ def resume_schedule(user, schedule_id: str) -> dict:
             detail={"schedule_id": schedule.id, "schedule_name": schedule.name},
         )
         snapshot = _schedule_snapshot(
-                schedule, job_name=job.name, owner_id=job.owner_id, owner_name=job.owner_name
-            )
+            schedule,
+            job_name=job.name,
+            owner_id=job.owner_id,
+            owner_name=job.owner_name,
+            concurrency_policy=job.concurrency_policy,
+            consecutive_failures=job.consecutive_failures,
+        )
     return _serialize_schedule(snapshot)
 
 
@@ -979,7 +1018,7 @@ def trigger_task(user, task_id: str) -> dict:
     并发 forbid 时若上次执行尚未完成则 409；投影与审计同事务落账。
     """
     with sessions() as session:
-        task = owned_task(session, task_id, user.user_id)
+        task = owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         if str(task.concurrency_policy or "forbid") == "forbid":
             # 存在性查询而非"最新一条 run 的状态"：skipped 投影（含并发跳过
             # 本身）会排在仍在执行的老 run 前面，按最新状态判断会放行真并发。
@@ -1183,8 +1222,37 @@ def _misfire_slots(row, planned: datetime, tz) -> tuple[list[datetime], datetime
     return [], now()
 
 
+def _check_owners_auth(due, registry: dict[str, dict]) -> dict[str, str]:
+    """事务外批量校验到期计划的创建人准入（按 owner_id 去重，避免长事务占用连接）。
+
+    只对已通过「动作存在 + 版本匹配」的计划调用 authorize_worker；返回每 owner 的结果：
+    'ok' | 'forbidden'（401/403 终态）| 'error'（503/网络异常暂时性）。
+    """
+    owner_ids: list[str] = []
+    seen: set[str] = set()
+    for row in due:
+        action = registry.get(row.action_id)
+        if action is None or _action_version(action) != str(row.action_version or "1"):
+            continue
+        owner_id = str(row.owner_id)
+        if owner_id not in seen:
+            seen.add(owner_id)
+            owner_ids.append(owner_id)
+
+    outcomes: dict[str, str] = {}
+    for owner_id in owner_ids:
+        try:
+            authorize_worker(owner_id, APP_ID)
+            outcomes[owner_id] = "ok"
+        except HTTPException as exc:
+            outcomes[owner_id] = "forbidden" if exc.status_code in (401, 403) else "error"
+        except httpx.HTTPError:
+            outcomes[owner_id] = "error"
+    return outcomes
+
+
 def dispatch_due() -> dict:
-    """扫描到期调度计划：资格检查 → 乐观占位 → 把动作投递到属主应用队列。
+    """扫描到期调度计划：两阶段（纯 DB 扫描 → 事务外鉴权 → 事务内乐观占位）→ 异步投递。
 
     扫描对象是 job_schedules（计划 enabled + 作业 enabled + 未删除 + 到期）。
     资格顺序（逐计划）：动作存在 → 版本匹配 → owner 准入 → 作业级并发策略 →
@@ -1196,6 +1264,8 @@ def dispatch_due() -> dict:
     system_paused = 0
     dispatch_errors = 0
     registry = _registry()
+
+    # 阶段 1：短事务纯 DB 扫描到期计划，立即释放数据库连接
     with sessions() as session:
         # 显式列：dispatch_due 运行在部署窗口（代码新、库旧）也必须稳定
         due = session.execute(
@@ -1224,46 +1294,51 @@ def dispatch_due() -> dict:
                 JobSchedule.next_fire_at <= now(),
             )
         ).all()
-        for row in due:
-            planned = _aware(row.next_fire_at)
-            try:
-                # 1. 动作必须存在于注册表（失败 → 暂停作业）
-                action = registry.get(row.action_id)
-                if action is None:
-                    if _system_pause(
-                        session,
-                        schedule_id=row.id,
-                        job_id=row.job_id,
-                        owner_id=row.owner_id,
-                        owner_name=row.owner_name,
-                        planned=planned,
-                        reason="动作已下线，请联系管理员",
-                    ):
-                        system_paused += 1
-                    continue
-                # 2. 动作契约版本必须匹配（破坏性变更需重新保存迁移）
-                version = _action_version(action)
-                if version != str(row.action_version or "1"):
-                    reason = (
-                        f"动作版本已升级（{row.action_version} → {version}），"
-                        "请编辑任务重新保存以迁移"
-                    )
-                    if _system_pause(
-                        session,
-                        schedule_id=row.id,
-                        job_id=row.job_id,
-                        owner_id=row.owner_id,
-                        owner_name=row.owner_name,
-                        planned=planned,
-                        reason=reason,
-                    ):
-                        system_paused += 1
-                    continue
-                # 3. owner 准入：401/403 终态暂停（作业）；503/网络异常暂时性跳过
+
+    if due:
+        # 阶段 2：事务外批量做 owner 准入校验（HTTP IO 不持 DB 事务）
+        auth_outcomes = _check_owners_auth(due, registry)
+
+        # 阶段 3：短事务内基于乐观守卫落库（暂停/跳过/推进槽位）
+        with sessions() as session:
+            for row in due:
+                planned = _aware(row.next_fire_at)
                 try:
-                    authorize_worker(row.owner_id, APP_ID)
-                except HTTPException as exc:
-                    if exc.status_code in (401, 403):
+                    # 1. 动作必须存在于注册表（失败 → 暂停作业）
+                    action = registry.get(row.action_id)
+                    if action is None:
+                        if _system_pause(
+                            session,
+                            schedule_id=row.id,
+                            job_id=row.job_id,
+                            owner_id=row.owner_id,
+                            owner_name=row.owner_name,
+                            planned=planned,
+                            reason="动作已下线，请联系管理员",
+                        ):
+                            system_paused += 1
+                        continue
+                    # 2. 动作契约版本必须匹配（破坏性变更需重新保存迁移）
+                    version = _action_version(action)
+                    if version != str(row.action_version or "1"):
+                        reason = (
+                            f"动作版本已升级（{row.action_version} → {version}），"
+                            "请编辑任务重新保存以迁移"
+                        )
+                        if _system_pause(
+                            session,
+                            schedule_id=row.id,
+                            job_id=row.job_id,
+                            owner_id=row.owner_id,
+                            owner_name=row.owner_name,
+                            planned=planned,
+                            reason=reason,
+                        ):
+                            system_paused += 1
+                        continue
+                    # 3. owner 准入（结果来自阶段 2 事务外 HTTP 校验）
+                    auth_state = auth_outcomes.get(str(row.owner_id), "error")
+                    if auth_state == "forbidden":
                         if _system_pause(
                             session,
                             schedule_id=row.id,
@@ -1275,63 +1350,61 @@ def dispatch_due() -> dict:
                         ):
                             system_paused += 1
                         continue
-                    dispatch_errors += 1
-                    continue
-                except httpx.HTTPError:
-                    dispatch_errors += 1
-                    continue
-                # 4. 并发策略 forbid（作业级）：该作业仍有未完成 run（任意计划）→
-                #    本次记 skipped 并推进计划槽位。用存在性查询：skipped 投影
-                #    （planned_at=当前槽位）按"最新一条"判断会掩盖仍在执行的老 run。
-                tz = _task_zone(row.timezone)
-                if str(row.concurrency_policy or "forbid") == "forbid":
-                    unfinished = session.execute(
-                        select(Run.id)
-                        .where(Run.task_id == row.job_id, Run.status == "dispatched")
-                        .limit(1)
-                    ).first()
-                    if unfinished is not None:
-                        if _advance(
-                            session,
-                            row.id,
-                            planned,
-                            _next_fire_tz(row.cron_effective, now(), tz),
-                            fired=False,
-                        ):
-                            _record_skipped_run(session, row, planned)
-                            skipped += 1
+                    if auth_state != "ok":
+                        dispatch_errors += 1
                         continue
-                # 5. misfire 策略（计划级）→ 本轮槽位集合与推进基准
-                slots, advance_after = _misfire_slots(row, planned, tz)
-                # 6. 乐观占位（推进到槽位之后的未来最近槽位）
-                next_utc = _next_fire_tz(row.cron_effective, advance_after, tz)
-                if _advance(session, row.id, planned, next_utc, fired=bool(slots)):
-                    for slot in slots:
-                        fired.append(
-                            {
-                                "task_id": row.job_id,
-                                "schedule_id": row.id,
-                                "owner_id": row.owner_id,
-                                "owner_name": row.owner_name,
-                                "task_name": row.name,
-                                "action": action,
-                                "planned_at": slot,
-                                "params": dict(row.params or {}),
-                                "origin": _origin(row.job_id, slot, tz),
-                                "trigger_type": "schedule",
-                            }
-                        )
-                    if not slots:
-                        skipped += 1  # misfire 跳过：不 fire 不留 run
-            except CronError as exc:
-                dispatch_errors += 1
-                log.warning(
-                    "scheduled dispatch slot calc failed job=%s schedule=%s: %s",
-                    row.job_id,
-                    row.id,
-                    exc,
-                )
-                continue
+                    # 4. 并发策略 forbid（作业级）：该作业仍有未完成 run（任意计划）→
+                    #    本次记 skipped 并推进计划槽位。用存在性查询：skipped 投影
+                    #    （planned_at=当前槽位）按"最新一条"判断会掩盖仍在执行的老 run。
+                    tz = _task_zone(row.timezone)
+                    if str(row.concurrency_policy or "forbid") == "forbid":
+                        unfinished = session.execute(
+                            select(Run.id)
+                            .where(Run.task_id == row.job_id, Run.status == "dispatched")
+                            .limit(1)
+                        ).first()
+                        if unfinished is not None:
+                            if _advance(
+                                session,
+                                row.id,
+                                planned,
+                                _next_fire_tz(row.cron_effective, now(), tz),
+                                fired=False,
+                            ):
+                                _record_skipped_run(session, row, planned)
+                                skipped += 1
+                            continue
+                    # 5. misfire 策略（计划级）→ 本轮槽位集合与推进基准
+                    slots, advance_after = _misfire_slots(row, planned, tz)
+                    # 6. 乐观占位（推进到槽位之后的未来最近槽位）
+                    next_utc = _next_fire_tz(row.cron_effective, advance_after, tz)
+                    if _advance(session, row.id, planned, next_utc, fired=bool(slots)):
+                        for slot in slots:
+                            fired.append(
+                                {
+                                    "task_id": row.job_id,
+                                    "schedule_id": row.id,
+                                    "owner_id": row.owner_id,
+                                    "owner_name": row.owner_name,
+                                    "task_name": row.name,
+                                    "action": action,
+                                    "planned_at": slot,
+                                    "params": dict(row.params or {}),
+                                    "origin": _origin(row.job_id, slot, tz),
+                                    "trigger_type": "schedule",
+                                }
+                            )
+                        if not slots:
+                            skipped += 1  # misfire 跳过：不 fire 不留 run
+                except CronError as exc:
+                    dispatch_errors += 1
+                    log.warning(
+                        "scheduled dispatch slot calc failed job=%s schedule=%s: %s",
+                        row.job_id,
+                        row.id,
+                        exc,
+                    )
+                    continue
     for item in fired:
         try:
             _fire(item)
@@ -1629,7 +1702,7 @@ def sync_runs() -> dict:
 def task_audit(user, task_id: str) -> list[dict]:
     """最近 50 条任务审计（倒序，含调度计划级操作）；仅任务属主可查。"""
     with sessions() as session:
-        owned_task(session, task_id, user.user_id)
+        owned_task(session, task_id, user.user_id, admin=_is_admin(user))
         rows = session.execute(
             select(
                 JobAuditLog.id,
@@ -1661,9 +1734,22 @@ def task_audit(user, task_id: str) -> list[dict]:
 # ---------- 日程聚合（平台共享，全员可观测） ----------
 
 
-def calendar_events(start_utc: datetime, end_utc: datetime) -> dict:
-    """窗口内的计划执行（所有启用的调度计划按各自时区展开）与历史执行（runs）。"""
+def calendar_events(start_utc: datetime, end_utc: datetime, owner_id: str | None = None) -> dict:
+    """窗口内的计划执行（所有启用的调度计划按各自时区展开）与历史执行（runs）。
+
+    日程是平台公示层：owner_id 为空时全员可见；传入时只展开该用户的计划，
+    避免高频 cron 在高基数下的全量展开开销。
+    """
     events: list[dict] = []
+    planned_filter = [
+        JobSchedule.enabled.is_(True),
+        Task.enabled.is_(True),
+        Task.deleted_at.is_(None),
+    ]
+    run_filter = [Run.planned_at >= start_utc, Run.planned_at <= end_utc]
+    if owner_id:
+        planned_filter.append(Task.owner_id == str(owner_id))
+        run_filter.append(Run.owner_id == str(owner_id))
     with sessions() as session:
         planned_sources = session.execute(
             select(
@@ -1679,15 +1765,11 @@ def calendar_events(start_utc: datetime, end_utc: datetime) -> dict:
                 Task.scope_summary,
             )
             .join(Task, JobSchedule.job_id == Task.id)
-            .where(
-                JobSchedule.enabled.is_(True),
-                Task.enabled.is_(True),
-                Task.deleted_at.is_(None),
-            )
+            .where(*planned_filter)
         ).all()
         runs = session.execute(
             select(*_RUN_COLUMNS)
-            .where(Run.planned_at >= start_utc, Run.planned_at <= end_utc)
+            .where(*run_filter)
             .order_by(Run.planned_at.asc())
         ).all()
         run_snapshots = [_run_snapshot(run) for run in runs]

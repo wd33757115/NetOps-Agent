@@ -218,9 +218,10 @@ def my_runs(
 def calendar(
     start: str | None = Query(default=None),
     end: str | None = Query(default=None),
+    owner_id: str | None = Query(default=None),
     user: CurrentUser = Depends(app_user),
 ):
-    """平台日程：窗口内所有用户的计划执行与历史执行。"""
+    """平台日程：窗口内所有用户的计划执行与历史执行；owner_id 可选，按属主过滤。"""
     from .service import calendar_events
 
     def _parse(value: str | None, fallback: datetime) -> datetime:
@@ -240,4 +241,4 @@ def calendar(
         raise HTTPException(400, "时间窗口起止颠倒")
     if (end_at - start_at) > timedelta(days=MAX_WINDOW_DAYS):
         raise HTTPException(400, f"时间窗口最长 {MAX_WINDOW_DAYS} 天")
-    return calendar_events(start_at, end_at)
+    return calendar_events(start_at, end_at, owner_id=owner_id)

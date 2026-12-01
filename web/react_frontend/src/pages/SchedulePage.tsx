@@ -11,10 +11,10 @@ import {
 import { useAuth } from '../context/AuthContext'
 import {
   bjParts,
-  fmtBj,
   scheduledTaskApi,
   type ScheduleEvent,
 } from '../../../../src/apps/scheduled_task/frontend/api'
+import { runDetailLink } from '../../../../src/apps/scheduled_task/frontend/utils'
 import './SchedulePage.css'
 
 const WEEKDAY_HEADERS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -35,7 +35,7 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
   success: { label: '成功', className: 'evt-done' },
   failed: { label: '失败', className: 'evt-fail' },
   stopped: { label: '已停止', className: 'evt-stopped' },
-  skipped: { label: '已跳过', className: 'evt-stopped' },
+  skipped: { label: '已跳过', className: 'evt-skip' },
 }
 
 function fmtDuration(ms: number | null | undefined): string {
@@ -51,15 +51,25 @@ function eventStatus(event: ScheduleEvent): string {
   return event.status || 'dispatched'
 }
 
+/** 日期组头：“M 月 D 日 · 周X”（dateKey 为北京时间 YYYY-MM-DD）。 */
+function dayLabel(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const weekday = WEEKDAY_HEADERS[(new Date(y, m - 1, d).getDay() + 6) % 7] ?? ''
+  return `${m} 月 ${d} 日 · ${weekday}`
+}
+
 export default function SchedulePage() {
   const { user } = useAuth()
   const [mode, setMode] = useState<'month' | 'week' | 'list'>('month')
   const [anchor, setAnchor] = useState(() => new Date())
   const [events, setEvents] = useState<ScheduleEvent[]>([])
+  const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<ScheduleEvent | null>(null)
   const [ownerFilter, setOwnerFilter] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  // 执行人选项累积自历次响应，避免按属主过滤后下拉只剩当前选中的人。
+  const [ownerDirectory, setOwnerDirectory] = useState<Map<string, string>>(new Map())
 
   const visibleWindow = useMemo(() => {
     if (mode === 'week') {
@@ -81,31 +91,40 @@ export default function SchedulePage() {
   const reload = useCallback(async () => {
     setLoading(true)
     try {
+      // 选中具体执行人时让后端只展开该属主的计划，避免高频 cron 全量展开。
       const calendar = await scheduledTaskApi.calendar(
         visibleWindow.start.toISOString(),
         visibleWindow.end.toISOString(),
+        ownerFilter === 'all' ? undefined : ownerFilter,
       )
       setEvents(calendar.events)
+      setTruncated(calendar.truncated)
+      setOwnerDirectory((previous) => {
+        const next = new Map(previous)
+        for (const event of calendar.events) {
+          if (event.owner_id && event.owner_name) next.set(event.owner_id, event.owner_name)
+        }
+        return next
+      })
     } finally {
       setLoading(false)
     }
-  }, [visibleWindow.start, visibleWindow.end])
+  }, [visibleWindow.start, visibleWindow.end, ownerFilter])
 
   useEffect(() => { void reload() }, [reload])
 
   const owners = useMemo(
-    () => Array.from(new Set(events.map((event) => event.owner_name).filter(Boolean))),
-    [events],
+    () => Array.from(ownerDirectory.entries()).map(([id, name]) => ({ id, name })),
+    [ownerDirectory],
   )
 
   const visibleEvents = useMemo(
     () =>
       events.filter((event) => {
-        if (ownerFilter !== 'all' && event.owner_name !== ownerFilter) return false
         if (statusFilter === 'all') return true
         return eventStatus(event) === statusFilter
       }),
-    [events, ownerFilter, statusFilter],
+    [events, statusFilter],
   )
 
   const eventsByDate = useMemo(() => {
@@ -169,8 +188,7 @@ export default function SchedulePage() {
     for (const event of visibleEvents) {
       const parts = bjParts(event.planned_at)
       if (!parts) continue
-      const key = `${parts.m} 月 ${parts.d} 日`
-      map.set(key, [...(map.get(key) || []), event])
+      map.set(parts.dateKey, [...(map.get(parts.dateKey) || []), event])
     }
     return Array.from(map.entries())
   }, [visibleEvents])
@@ -184,15 +202,15 @@ export default function SchedulePage() {
   }
 
   const selectedStatus = selected ? eventStatus(selected) : null
+  const selectedParts = selected ? bjParts(selected.planned_at) : null
 
   return (
     <div className="schedule-page">
       <header className="schedule-head">
         <div>
-          <div className="schedule-eyebrow">PLATFORM SCHEDULE</div>
           <h1>日程</h1>
           <p>
-            平台共享 · 汇总所有用户的定时巡检计划与执行结果，全员可观测
+            平台共享 · 汇总所有用户的定时任务计划与执行结果，全员可观测
             <span className="schedule-tz-note">时间为北京时间（UTC+8）</span>
           </p>
         </div>
@@ -238,8 +256,8 @@ export default function SchedulePage() {
         <div className="schedule-filters">
           <select value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)} className="schedule-select">
             <option value="all">全部执行人</option>
-            {owners.map((name) => (
-              <option key={name} value={name}>{name}</option>
+            {owners.map((owner) => (
+              <option key={owner.id} value={owner.id}>{owner.name}</option>
             ))}
           </select>
           <select
@@ -264,29 +282,45 @@ export default function SchedulePage() {
         </div>
       </div>
 
+      {truncated && !loading && (
+        <div className="schedule-truncated">
+          本窗口事件超过 2000 条，仅显示其中一部分；可按执行人或状态筛选缩小范围。
+        </div>
+      )}
+
       {loading ? (
         <div className="schedule-loading"><Spin /></div>
       ) : mode === 'list' ? (
         <div className="schedule-list">
-          {grouped.length === 0 && <p className="schedule-empty">窗口内没有执行记录</p>}
-          {grouped.map(([dateLabel, items]) => (
-            <section key={dateLabel} className="schedule-list-group">
-              <h3>{dateLabel}</h3>
+          {grouped.length === 0 && <p className="schedule-empty">所选窗口内暂无计划与执行记录</p>}
+          {grouped.map(([dateKey, items]) => (
+            <section key={dateKey} className="schedule-list-group">
+              <h3>
+                {dateKey === todayKey && <span className="is-today-flag">今天</span>}
+                {dayLabel(dateKey)}
+              </h3>
               {items.map((event, index) => {
                 const status = eventStatus(event)
                 const meta = STATUS_META[status]
+                const parts = bjParts(event.planned_at)
                 return (
                   <button
                     key={`${event.type}-${event.planned_at}-${index}`}
-                    className="schedule-list-row"
+                    className="schedule-tt-row"
                     onClick={() => setSelected(event)}
                   >
-                    <span className={`evt ${meta.className} is-static`}>
-                      <i className="t">{bjParts(event.planned_at)?.hh}:{bjParts(event.planned_at)?.mm}</i>
-                      {event.task_name}
+                    <span className="schedule-tt-time">{parts?.hh}:{parts?.mm}</span>
+                    <span className="schedule-tt-main">
+                      <span className="schedule-tt-name">{event.task_name}</span>
+                      <span className="schedule-tt-sub">
+                        <span className="schedule-tt-who">{event.owner_name}</span>
+                        {event.scope_summary && <span className="schedule-tt-scope">{event.scope_summary}</span>}
+                        {event.type === 'run' && event.duration_ms != null && (
+                          <span>{fmtDuration(event.duration_ms)}</span>
+                        )}
+                      </span>
                     </span>
-                    <span className="schedule-list-who">{event.owner_name}</span>
-                    <span className="schedule-list-scope">{event.scope_summary || ''}</span>
+                    <span className={`evt ${meta.className} is-static`}>{meta.label}</span>
                   </button>
                 )
               })}
@@ -355,7 +389,10 @@ export default function SchedulePage() {
             </div>
             <div className="schedule-meta">
               <span className="k">{selected.type === 'planned' ? '计划时间' : '执行时间'}</span>
-              <span className="v">{fmtBj(selected.planned_at)}</span>
+              <span className="v schedule-inspector-fire">
+                <b>{selectedParts ? `${selectedParts.hh}:${selectedParts.mm}` : '—'}</b>
+                {selectedParts && <i>{selectedParts.m} 月 {selectedParts.d} 日</i>}
+              </span>
             </div>
             {selected.type === 'planned' && selected.frequency_label && (
               <div className="schedule-meta">
@@ -365,7 +402,7 @@ export default function SchedulePage() {
             )}
             {selected.scope_summary && (
               <div className="schedule-meta">
-                <span className="k">巡检范围</span>
+                <span className="k">执行范围</span>
                 <span className="v">{selected.scope_summary}</span>
               </div>
             )}
@@ -384,24 +421,24 @@ export default function SchedulePage() {
           </div>
           <div className="schedule-inspector-actions">
             {selected.type === 'planned' && (
-              selected.owner_id === String(user?.id || '') ? (
+              selected.owner_id === String(user?.id || '') || user?.role === 'admin' ? (
                 <Button icon={<PauseOutlined />} onClick={() => void pausePlanned(selected)}>
                   暂停任务
                 </Button>
               ) : (
                 <span className="schedule-owner-hint">
-                  <InfoCircleOutlined /> 仅任务创建人可暂停
+                  <InfoCircleOutlined /> 仅任务创建人或管理员可暂停
                 </span>
               )
             )}
-            {selected.type === 'run' && selected.origin_ref && (
-              <Link
-                className="schedule-batch-link"
-                to={`/apps/inspection?patrol_batch_id=${selected.origin_ref}&patrol_view=online`}
-              >
-                查看批次报告
-              </Link>
-            )}
+            {selected.type === 'run' && (() => {
+              const detail = runDetailLink(selected.action_id, selected.origin_ref)
+              return detail ? (
+                <Link className="schedule-batch-link" to={detail.to}>
+                  {detail.label}
+                </Link>
+              ) : null
+            })()}
             <Link className="schedule-batch-link" to="/apps/scheduled-task">
               <CalendarOutlined /> 打开定时任务
             </Link>
@@ -411,5 +448,3 @@ export default function SchedulePage() {
     </div>
   )
 }
-
-export { fmtBj, fmtDuration }

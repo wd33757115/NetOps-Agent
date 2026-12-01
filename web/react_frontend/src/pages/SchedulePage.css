@@ -1,12 +1,28 @@
-/* 日程页 — 平台共享时间线，苹果风（对齐防火墙策略设计语言） */
+/* 日程页 — 平台共享时间线，调度时刻表设计语言（与定时任务应用同一套令牌） */
 
 .schedule-page {
-  --cal-ink: #242b38;
-  --cal-muted: #697586;
-  --cal-muted-2: #5d6c82;
+  --cal-ink: #212a38;
+  --cal-body: #3c4a60;
+  --cal-muted: #5f6c81;
+  --cal-faint: #6e7c93;
   --cal-blue: #1671e8;
-  --cal-line: #dce3ed;
-  --cal-hair: #edf1f6;
+  --cal-blue-deep: #0f5cc4;
+  --cal-tint: #eaf2ff;
+  --cal-tint-line: #cfe1f9;
+  --cal-line: #d9e1ec;
+  --cal-hair: #e9eef5;
+  --cal-ok: #1e6e46;
+  --cal-ok-bg: #ecf6f0;
+  --cal-ok-line: #d2e8db;
+  --cal-bad: #b13528;
+  --cal-bad-bg: #fdf2f0;
+  --cal-bad-line: #f6ddd9;
+  --cal-hold: #55647c;
+  --cal-hold-bg: #f1f4f8;
+  --cal-hold-line: #e0e6ee;
+  --cal-skip: #64748f;
+  --cal-skip-bg: #f6f8fb;
+  --cal-skip-line: #e4e9f0;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -18,10 +34,10 @@
   position: relative;
 }
 .schedule-page * { box-sizing: border-box; }
+.schedule-page button:focus-visible { outline: 2px solid var(--cal-blue); outline-offset: 2px; }
 
 .schedule-head { padding: 24px 28px 0; }
-.schedule-eyebrow { font-size: 11px; color: var(--cal-muted-2); letter-spacing: 0.7px; margin-bottom: 9px; }
-.schedule-head h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.8px; color: #202836; }
+.schedule-head h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.6px; color: var(--cal-ink); }
 .schedule-head p { margin: 7px 0 0; font-size: 12.5px; color: var(--cal-muted); }
 .schedule-tz-note {
   display: inline-flex;
@@ -29,8 +45,8 @@
   margin-left: 10px;
   padding: 2px 9px;
   border-radius: 999px;
-  background: #eaf2ff;
-  border: 1px solid #d0e3fa;
+  background: var(--cal-tint);
+  border: 1px solid var(--cal-tint-line);
   color: #1362c4;
   font-size: 11px;
   white-space: nowrap;
@@ -73,8 +89,8 @@
 }
 .schedule-arrow { width: 30px; padding: 0; }
 .schedule-today-btn { padding: 0 12px; }
-.schedule-arrow:hover, .schedule-today-btn:hover { border-color: #b9cef0; color: #136ee1; }
-.schedule-title { font-size: 15px; font-weight: 600; letter-spacing: -0.3px; color: #2e3f57; margin-left: 6px; }
+.schedule-arrow:hover, .schedule-today-btn:hover { border-color: #b9cef0; color: var(--cal-blue); }
+.schedule-title { font-size: 15px; font-weight: 600; letter-spacing: -0.3px; color: #2e3f57; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .schedule-filters { display: flex; align-items: center; gap: 9px; margin-left: auto; flex-wrap: wrap; }
 .schedule-select {
   height: 30px;
@@ -87,18 +103,29 @@
   padding: 0 8px;
   cursor: pointer;
 }
-.schedule-legend { display: flex; align-items: center; gap: 13px; font-size: 11.5px; color: var(--cal-muted-2); margin-left: 4px; }
+.schedule-legend { display: flex; align-items: center; gap: 13px; font-size: 11.5px; color: var(--cal-faint); margin-left: 4px; }
 .schedule-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.dot-plan { background: #1671e8; }
-.dot-done { background: #34c759; }
-.dot-fail { background: #d0453c; }
-.dot-stopped { background: #5d6c82; }
-.dot-skipped { background: #9aa7b8; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot-plan { background: #fff; border: 2px solid var(--cal-blue); box-shadow: 0 0 0 2px #1671e816; }
+.dot-done { background: #2f9e63; box-shadow: 0 0 0 2px #2f9e6322; }
+.dot-fail { background: #cd4436; box-shadow: 0 0 0 2px #cd443626; }
+.dot-stopped { background: #8494ab; box-shadow: 0 0 0 2px #8494ab22; }
+.dot-skipped { background: #b6c0cd; box-shadow: 0 0 0 2px #b6c0cd22; }
 
 .schedule-loading { flex: 1; display: grid; place-items: center; }
 
-/* 网格 */
+/* 事件截断提示（窗口内超过 2000 条） */
+.schedule-truncated {
+  margin: 0 28px 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid #f3dfae;
+  background: #fff8e9;
+  color: #8c5a00;
+  font-size: 12.5px;
+}
+
+/* 月/周网格 */
 .schedule-grid-wrap { flex: 1; min-height: 0; padding: 0 28px 20px; display: flex; }
 .schedule-grid {
   flex: 1;
@@ -116,7 +143,7 @@
   align-items: center;
   justify-content: center;
   font-size: 11.5px;
-  color: var(--cal-muted-2);
+  color: var(--cal-muted);
   font-weight: 500;
   letter-spacing: 0.3px;
 }
@@ -135,7 +162,7 @@
 .schedule-cell:nth-child(7n) { border-right: none; }
 .schedule-cell.dim { background: #fafbfd; }
 .schedule-cell.dim .schedule-day { color: #b6c0cd; }
-.schedule-cell.today { background: #f0f6ff; box-shadow: inset 0 0 0 2px #d0e3fa; }
+.schedule-cell.today { background: #f4f8ff; box-shadow: inset 0 0 0 2px var(--cal-tint-line); }
 .schedule-day {
   font-size: 12.5px;
   color: #334157;
@@ -150,9 +177,9 @@
   font-variant-numeric: tabular-nums;
 }
 .schedule-cell.today .schedule-day { background: var(--cal-blue); color: #fff; font-weight: 600; }
-.schedule-more { font-size: 10.5px; color: #929db0; }
+.schedule-more { font-size: 10.5px; color: var(--cal-faint); }
 
-/* 事件胶囊 */
+/* 事件胶囊：LED 点 + 时刻 + 名称 */
 .evt {
   display: flex;
   align-items: center;
@@ -169,38 +196,68 @@
   font-family: inherit;
   text-align: left;
 }
+.evt::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: currentColor; }
 .evt.is-static { cursor: default; }
 .evt .t { font-variant-numeric: tabular-nums; font-weight: 600; flex-shrink: 0; }
 .evt .n { overflow: hidden; text-overflow: ellipsis; }
 .evt .who { margin-left: auto; font-size: 10.5px; opacity: 0.75; flex-shrink: 0; }
-.evt-plan { background: #eaf2ff; color: #1362c4; border-color: #d0e3fa; }
-.evt-running { background: #eaf2ff; color: #136ee1; border-color: #1671e866; }
-.evt-done { background: #eef7f1; color: #256c48; border-color: #d3e8db; }
-.evt-fail { background: #fff3f1; color: #99332a; border-color: #fae2df; }
-.evt-stopped { background: #f2f5f8; color: #5d6c82; border-color: #e0e6ee; }
+/* 计划中：蓝描边空心；执行中：蓝底呼吸；其余按状态着色 */
+.evt-plan { background: #fff; color: var(--cal-blue-deep); border-color: #b9d3f7; }
+.evt-plan::before { background: #fff; border: 2px solid var(--cal-blue); box-shadow: 0 0 0 2px #1671e816; }
+.evt-running { background: var(--cal-tint); color: var(--cal-blue-deep); border-color: var(--cal-tint-line); }
+.evt-done { background: var(--cal-ok-bg); color: var(--cal-ok); border-color: var(--cal-ok-line); }
+.evt-fail { background: var(--cal-bad-bg); color: var(--cal-bad); border-color: var(--cal-bad-line); }
+.evt-stopped { background: var(--cal-hold-bg); color: var(--cal-hold); border-color: var(--cal-hold-line); }
+.evt-skip { background: var(--cal-skip-bg); color: var(--cal-skip); border-color: var(--cal-skip-line); }
 
-/* 列表 */
+/* 列表 = 值班时刻表：大号时刻 + 状态灯 + 任务 */
 .schedule-list { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 20px; }
-.schedule-list-group { margin-bottom: 14px; }
-.schedule-list-group h3 { font-size: 13px; color: var(--cal-muted-2); font-weight: 600; margin: 0 0 8px; }
-.schedule-list-row {
+.schedule-list-group { margin-bottom: 18px; }
+.schedule-list-group h3 {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--cal-muted);
+  font-weight: 600;
+  margin: 0 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--cal-hair);
+  font-variant-numeric: tabular-nums;
+}
+.schedule-list-group h3 .is-today-flag { color: var(--cal-blue-deep); }
+.schedule-tt-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
   gap: 14px;
+  align-items: center;
   width: 100%;
-  padding: 8px 12px;
-  border: 1px solid #e4eaf2;
-  border-radius: 10px;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid var(--cal-hair);
+  border-radius: 12px;
   background: #fff;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.schedule-list-row:hover { border-color: #b9cef0; }
-.schedule-list-row .evt { flex-shrink: 0; min-width: 220px; }
-.schedule-list-who { font-size: 12.5px; color: #41516a; width: 70px; flex-shrink: 0; }
-.schedule-list-scope { font-size: 12px; color: var(--cal-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-tt-row:hover { border-color: #b9cef0; box-shadow: 0 2px 8px #253b5d14; }
+.schedule-tt-time {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.4px;
+  color: var(--cal-ink);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  line-height: 1;
+}
+.schedule-tt-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.schedule-tt-name { font-size: 13.5px; font-weight: 500; color: #334157; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-tt-sub { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--cal-muted); min-width: 0; }
+.schedule-tt-who { flex-shrink: 0; }
+.schedule-tt-scope { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-tt-row .evt { height: 21px; font-size: 11px; }
 .schedule-empty { color: var(--cal-muted); font-size: 13px; padding: 24px; text-align: center; }
 
 /* 详情面板 */
@@ -228,7 +285,7 @@
   height: 27px;
   border-radius: 50%;
   background: #f2f5f9;
-  color: #5d6c82;
+  color: #5f6c81;
   border: none;
   cursor: pointer;
   font-size: 15px;
@@ -240,7 +297,23 @@
 .schedule-meta { display: flex; gap: 10px; font-size: 12.5px; align-items: baseline; }
 .schedule-meta .k { width: 62px; color: var(--cal-muted); flex-shrink: 0; }
 .schedule-meta .v { color: #334157; min-width: 0; overflow-wrap: anywhere; }
-.schedule-meta .v.is-error { color: #a33427; }
+.schedule-meta .v.is-error { color: var(--cal-bad); }
+/* 计划/执行时刻：大号数字 + 小字日期 */
+.schedule-inspector-fire { display: flex; align-items: baseline; gap: 8px; }
+.schedule-inspector-fire b {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  color: var(--cal-ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.schedule-inspector-fire i {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--cal-faint);
+  font-variant-numeric: tabular-nums;
+}
 .schedule-inspector-actions {
   display: flex;
   gap: 8px;
@@ -250,9 +323,10 @@
   flex-wrap: wrap;
 }
 .schedule-owner-hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--cal-muted); }
-.schedule-batch-link { color: #136ee1; font-size: 12.5px; text-decoration: none; }
-.schedule-batch-link:hover { color: #0961cf; }
+.schedule-batch-link { color: var(--cal-blue); font-size: 12.5px; text-decoration: none; }
+.schedule-batch-link:hover { color: var(--cal-blue-deep); }
 
 @media (max-width: 1100px) {
   .schedule-inspector { left: 28px; width: auto; }
+  .schedule-tt-time { font-size: 17px; }
 }

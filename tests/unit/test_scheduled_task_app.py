@@ -2080,3 +2080,96 @@ def test_sync_settlement_error_does_not_poison_tick(business_db, fake_registry):
     with sessions() as session:
         good_run = session.get(Run, "run-good")
         assert good_run.status == "success"
+
+
+def test_admin_update_preserves_task_owner(business_db, fake_registry):
+    """管理员代编辑他人任务时，保留原任务的 owner_id/owner_name，审计记管理员。"""
+    from src.apps.scheduled_task.backend import service
+
+    owner = FakeUser("u-1", "王东")
+    admin = FakeUser("admin-1", "管理员", role="admin")
+    created = service.create_task(owner, _task_data(name="原任务"))
+
+    updated = service.update_task(admin, created["id"], _task_data(name="管理员代改"))
+    assert updated["name"] == "管理员代改"
+    assert updated["owner_id"] == "u-1"
+    assert updated["owner_name"] == "王东"
+    audit = service.task_audit(admin, created["id"])
+    assert audit[0]["action"] == "update"
+    assert audit[0]["actor_id"] == "admin-1"
+
+
+def test_admin_can_manage_other_user_schedule(business_db, fake_registry):
+    """管理员可代为启停/修改他人调度计划；非属主普通用户仍返回 404。"""
+    from fastapi import HTTPException
+    from src.apps.scheduled_task.backend import service
+
+    owner = FakeUser("u-1", "王东")
+    other = FakeUser("u-2", "李静")
+    admin = FakeUser("admin-1", "管理员", role="admin")
+    created = service.create_task(owner, _task_data())
+    schedule_id = created["schedules"][0]["id"]
+
+    with pytest.raises(HTTPException) as exc_info:
+        service.pause_schedule(other, schedule_id)
+    assert exc_info.value.status_code == 404
+
+    paused = service.pause_schedule(admin, schedule_id)
+    assert paused["enabled"] is False
+    resumed = service.resume_schedule(admin, schedule_id)
+    assert resumed["enabled"] is True
+    patched = service.update_schedule(admin, schedule_id, {"misfire_policy": "skip"})
+    assert patched["misfire_policy"] == "skip"
+
+
+def test_dispatch_due_authorizes_outside_db_transaction_and_deduplicates(
+    business_db, fake_registry, monkeypatch
+):
+    """dispatch_due 事务外做 owner HTTP 鉴权，且同 owner 多到期任务去重只鉴权一次。"""
+    from contextlib import contextmanager
+    from src.apps.scheduled_task.backend import service
+
+    owner = FakeUser("u-1", "王东")
+    t1 = service.create_task(owner, _task_data(name="任务 A"))
+    t2 = service.create_task(owner, _task_data(name="任务 B"))
+    _due(t1["id"])
+    _due(t2["id"])
+
+    in_tx = {"depth": 0}
+    real_sessions = service.sessions
+
+    @contextmanager
+    def tracked_sessions():
+        in_tx["depth"] += 1
+        try:
+            with real_sessions() as s:
+                yield s
+        finally:
+            in_tx["depth"] -= 1
+
+    auth_calls: list[tuple[str, int]] = []
+
+    def fake_auth(owner_id: str, app_id: str):
+        auth_calls.append((owner_id, in_tx["depth"]))
+
+    monkeypatch.setattr(service, "sessions", tracked_sessions)
+    monkeypatch.setattr(service, "authorize_worker", fake_auth)
+
+    with patch("src.core.celery_tasks.celery_app.celery.send_task") as send_task:
+        result = service.dispatch_due()
+
+    assert result["fired"] == 2
+    assert send_task.call_count == 2
+    assert auth_calls == [("u-1", 0)]  # 去重只调一次，且不在任何 DB 事务内
+
+
+def test_list_schedules_includes_concurrency_and_failure_count(business_db, fake_registry):
+    """调度计划列表携带作业级 concurrency_policy 与 consecutive_failures。"""
+    from src.apps.scheduled_task.backend import service
+
+    user = FakeUser("u-1", "王东")
+    service.create_task(user, _task_data(concurrency_policy="allow"))
+    plans = service.list_schedules(user)
+    assert len(plans) == 1
+    assert plans[0]["concurrency_policy"] == "allow"
+    assert plans[0]["consecutive_failures"] == 0

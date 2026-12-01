@@ -5,21 +5,14 @@ import type { DevicePatrolLaunchRequest, DevicePatrolPreview, ManagedDevice } fr
 
 const BASE = '/apps/scheduled-task'
 
-export interface ScheduledTaskSchedule {
-  kind: 'daily' | 'weekly' | 'monthly' | 'cron'
-  time_of_day: string
-  weekday: number | null
-  month_day: number | null
-  cron_expr: string | null
-  cron_effective: string
-  label: string
-}
+export type ScheduleKind = 'daily' | 'weekly' | 'monthly' | 'cron'
 
 export type ScheduledTaskRunStatus = 'dispatched' | 'success' | 'failed' | 'stopped' | 'skipped'
 
 export interface ScheduledTaskRun {
   id: string
   task_id: string
+  schedule_id?: string | null
   task_name: string
   owner_id: string
   owner_name: string
@@ -41,38 +34,34 @@ export type MisfirePolicy = 'skip' | 'fire_once' | 'catch_up' | 'latest_only'
 /** 并发策略：上一次执行尚未完成时的处理方式。 */
 export type ConcurrencyPolicy = 'forbid' | 'allow'
 
+/** 作业定义（0004 起调度字段全部归属 schedules 数组）。 */
 export interface ScheduledTask {
   id: string
   name: string
   description: string | null
   owner_id: string
   owner_name: string
-  schedule: ScheduledTaskSchedule
   action_id: string
+  action_version: string
   params: Record<string, unknown>
   scope_summary: string
+  concurrency_policy: ConcurrencyPolicy
   enabled: boolean
   paused_at: string | null
   /** 系统自动暂停原因（版本失配 / 身份失效 / 动作下线），null = 非系统暂停。 */
   paused_reason: string | null
-  last_fired_at: string | null
-  next_fire_at: string | null
+  consecutive_failures: number
   created_at: string
   updated_at: string
   last_run: ScheduledTaskRun | null
-  misfire_policy?: MisfirePolicy
-  concurrency_policy?: ConcurrencyPolicy
-  timezone?: string
-  action_version?: string
-  consecutive_failures?: number
   /** 任务的全部调度计划快照（主计划在前）。 */
-  schedules?: ScheduledTaskSchedule[]
+  schedules: SchedulePlan[]
 }
 
 export interface ScheduledTaskUpsert {
   name: string
   description?: string | null
-  schedule_kind: ScheduledTaskSchedule['kind']
+  schedule_kind: ScheduleKind
   time_of_day: string
   weekday?: number | null
   month_day?: number | null
@@ -91,16 +80,17 @@ export interface SchedulerHealth {
   last_sync_at?: string | null
   dispatch_errors?: number
   sync_errors?: number
+  updated_at?: string | null
 }
 
-/** 任务操作审计（创建/修改/暂停/恢复/删除/触发/管理员代操作）。 */
+/** 任务操作审计（创建/修改/暂停/恢复/删除/触发/计划变更/系统暂停）。 */
 export interface TaskAuditEntry {
   id: string
   actor_id: string
   actor_name: string
   action: string
   task_id: string
-  detail: string | null
+  detail: Record<string, unknown> | string | null
   created_at: string
 }
 
@@ -109,6 +99,8 @@ export interface TaskDefinitionSchemaProperty {
   type?: string
   title?: string
   description?: string
+  enum?: unknown[]
+  default?: unknown
   'x-widget'?: string
   'x-preview'?: unknown
   [key: string]: unknown
@@ -134,19 +126,22 @@ export interface TaskDefinition {
   task: string
   /** 执行队列。 */
   queue: string
-  input_schema: TaskDefinitionInputSchema
-  /** 引用该动作的定时任务数量。 */
-  refs: number
+  input_schema: TaskDefinitionInputSchema | null
+  /** 引用该动作的存量定时任务数量。 */
+  reference_count: number
+  versions_in_use?: string[]
+  version_mismatch?: boolean
 }
 
-/** 调度计划（APScheduler job 快照；concurrency_policy 在 job 上，随行带出）。 */
+/** 调度计划快照（concurrency_policy / consecutive_failures 属作业级，随行带出）。 */
 export interface SchedulePlan {
   id: string
   job_id: string
-  job_name: string
-  owner_name: string
+  job_name: string | null
+  owner_id: string | null
+  owner_name: string | null
   name: string
-  schedule_kind: ScheduledTaskSchedule['kind']
+  schedule_kind: ScheduleKind
   time_of_day: string
   weekday: number | null
   month_day: number | null
@@ -155,29 +150,33 @@ export interface SchedulePlan {
   frequency_label: string
   timezone: string
   misfire_policy: MisfirePolicy
-  concurrency_policy: ConcurrencyPolicy
+  concurrency_policy?: ConcurrencyPolicy | null
   enabled: boolean
   next_fire_at: string | null
   last_fired_at: string | null
-  consecutive_failures: number
+  consecutive_failures?: number
+  created_at?: string | null
+  updated_at?: string | null
 }
 
 /** 调度计划部分更新载荷（当前仅支持启停与错过策略）。 */
 export interface SchedulePlanPatch {
   enabled?: boolean
-  misfire_policy?: string
+  misfire_policy?: MisfirePolicy
+}
+
+export interface ScheduledTaskOverviewStats {
+  enabled_count: number
+  total_count: number
+  today_planned: number
+  last7_total: number
+  last7_success: number
+  last7_failed: number
+  success_rate: number | null
 }
 
 export interface ScheduledTaskOverview {
-  stats: {
-    enabled_count: number
-    total_count: number
-    today_planned: number
-    last7_total: number
-    last7_success: number
-    last7_failed: number
-    success_rate: number | null
-  }
+  stats: ScheduledTaskOverviewStats
   tasks: ScheduledTask[]
 }
 
@@ -188,6 +187,7 @@ export interface ScheduleEvent {
   task_name: string
   owner_id: string
   owner_name: string
+  action_id?: string
   frequency_label?: string
   scope_summary?: string
   status?: ScheduledTaskRun['status']
@@ -260,8 +260,10 @@ export const scheduledTaskApi = {
     (await api.get<{ items: TaskAuditEntry[] }>(`${BASE}/tasks/${id}/audit/`, { params: { limit } })).data.items,
   myRuns: async (limit = 50): Promise<ScheduledTaskRun[]> =>
     (await api.get<{ items: ScheduledTaskRun[] }>(`${BASE}/runs/`, { params: { limit } })).data.items,
-  calendar: async (start: string, end: string): Promise<ScheduleCalendar> =>
-    (await api.get<ScheduleCalendar>(`${BASE}/calendar/`, { params: { start, end } })).data,
+  calendar: async (start: string, end: string, ownerId?: string): Promise<ScheduleCalendar> =>
+    (await api.get<ScheduleCalendar>(`${BASE}/calendar/`, {
+      params: ownerId ? { start, end, owner_id: ownerId } : { start, end },
+    })).data,
   /** 调度器心跳；进程尚无心跳行时返回 {}。 */
   health: async (): Promise<SchedulerHealth> =>
     (await api.get<SchedulerHealth>(`${BASE}/health/`)).data,
