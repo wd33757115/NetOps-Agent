@@ -29,53 +29,11 @@ from src.core.workflows.repository import (
     list_workflow_steps,
     mark_step_completed,
     mark_step_queued,
-    update_run_context,
     update_run_status,
     update_run_step_index,
 )
-from src.observability.langfuse import (
-    end_workflow_trace,
-    record_workflow_step,
-    resume_workflow_trace,
-    start_workflow_trace,
-)
 
 log = get_logger(__name__)
-
-# 进程内 Langfuse trace 缓存（run_id → trace）
-_WF_TRACES: dict[str, Any] = {}
-
-
-def _ensure_wf_trace(run_id: str):
-    """Gateway 或 Celery Worker 内获取/恢复 Langfuse Workflow trace。"""
-    existing = _WF_TRACES.get(run_id)
-    if existing:
-        return existing
-    run = get_workflow_run(run_id)
-    if not run:
-        return None
-    trace_id = (run.context or {}).get("langfuse_trace_id")
-    if not trace_id:
-        return None
-    root_span_id = (run.context or {}).get("langfuse_workflow_root_span_id")
-    wf_trace = resume_workflow_trace(
-        str(trace_id),
-        run_id=run_id,
-        template_name=run.template_name,
-        workflow_root_span_id=str(root_span_id) if root_span_id else None,
-    )
-    if wf_trace:
-        _set_wf_trace(run_id, wf_trace)
-    return wf_trace
-
-
-def _set_wf_trace(run_id: str, trace) -> None:
-    if trace:
-        _WF_TRACES[run_id] = trace
-
-
-def _pop_wf_trace(run_id: str):
-    return _WF_TRACES.pop(run_id, None)
 
 
 class WorkflowEngine:
@@ -97,13 +55,11 @@ class WorkflowEngine:
             enriched.setdefault("user_id", run.user_id)
             enriched.setdefault("thread_id", run.thread_id)
             enriched.setdefault("ticket_id", run.ticket_id)
-        trace_id = (run.context or {}).get("langfuse_trace_id") if run else None
         from src.core.events.publishers import publish_workflow_event, workflow_event_key
 
         msg_id = publish_workflow_event(
             event_type,
             run_id=run_id,
-            trace_id=str(trace_id) if trace_id else None,
             payload=enriched,
         )
         key = workflow_event_key(event_type, run_id=run_id, payload=enriched)
@@ -111,11 +67,6 @@ class WorkflowEngine:
         if msg_id and not settings.EVENT_BUS_DIRECT_NOTIFY_FALLBACK:
             return True, key
         return False, key
-
-    @classmethod
-    def ensure_wf_trace(cls, run_id: str):
-        """Celery Worker 内恢复 Langfuse Workflow trace。"""
-        return _ensure_wf_trace(run_id)
 
     @classmethod
     def start(
@@ -157,7 +108,6 @@ class WorkflowEngine:
         ctx = dict(existing_run.context or context or {}) if existing_run else dict(context or {})
         if parent_run_id:
             ctx["parent_run_id"] = parent_run_id
-        chat_parent_trace = parent_trace_id or ctx.get("langfuse_parent_trace_id")
 
         run_id = create_workflow_run(
             template_name=template_name,
@@ -168,24 +118,6 @@ class WorkflowEngine:
             thread_id=thread_id,
             run_id=requested_run_id,
         )
-
-        wf_trace = None if existing_run else start_workflow_trace(
-            run_id=run_id,
-            template_name=template_name,
-            ticket_id=ticket_id,
-            source=source,
-            user_id=user_id,
-            parent_run_id=parent_run_id,
-            parent_trace_id=str(chat_parent_trace) if chat_parent_trace else None,
-        )
-        if wf_trace and wf_trace.trace_id:
-            ctx["langfuse_trace_id"] = wf_trace.trace_id
-            if wf_trace.workflow_root_span_id:
-                ctx["langfuse_workflow_root_span_id"] = wf_trace.workflow_root_span_id
-            if chat_parent_trace:
-                ctx["parent_chat_trace_id"] = str(chat_parent_trace)
-            update_run_context(run_id, ctx)
-            _set_wf_trace(run_id, wf_trace)
 
         active_tpl_steps = resolve_active_steps(template, ctx, run_id=run_id)
         if not active_tpl_steps:
@@ -216,7 +148,6 @@ class WorkflowEngine:
             message=f"Workflow {template_name} 已启动",
             extra={
                 "template_name": template_name,
-                "langfuse_trace_id": ctx.get("langfuse_trace_id"),
                 "parent_run_id": parent_run_id,
             },
         )
@@ -228,7 +159,6 @@ class WorkflowEngine:
             ticket_id=ticket_id,
             source=source,
             step_count=len(steps),
-            trace_id=ctx.get("langfuse_trace_id"),
         )
         return run_id
 
@@ -412,13 +342,6 @@ class WorkflowEngine:
             ):
                 return
             cls._project_source_terminal_state(run_id, run)
-            record_workflow_step(
-                _ensure_wf_trace(run_id),
-                step_name=step.step_name,
-                skill_name=step.skill_name,
-                status="failed",
-                message=str(err),
-            )
             publish_workflow_event(
                 run_id,
                 step_name=step.step_name,
@@ -426,7 +349,6 @@ class WorkflowEngine:
                 status="failed",
                 message=str(err),
             )
-            cls._finish_trace(run_id, "failed", str(err))
             cls._notify_failure(run_id, str(err))
             failed_run = get_workflow_run(run_id)
             cls._request_patrol_batch_report_if_terminal(failed_run)
@@ -438,14 +360,6 @@ class WorkflowEngine:
             )
             return
 
-        record_workflow_step(
-            _ensure_wf_trace(run_id),
-            step_name=step.step_name,
-            skill_name=step.skill_name,
-            status="completed",
-            message=result.get("message") or "步骤完成",
-            output=result,
-        )
         publish_workflow_event(
             run_id,
             step_name=step.step_name,
@@ -519,7 +433,6 @@ class WorkflowEngine:
                 ):
                     return
                 cls._project_source_terminal_state(run_id)
-                cls._finish_trace(run_id, "failed", str(err))
                 cls._notify_failure(run_id, str(err))
                 return
         steps = list_workflow_steps(run_id)
@@ -570,11 +483,7 @@ class WorkflowEngine:
             message=message,
             extra={
                 "downloads": collect_download_links(artifacts=artifacts),
-                "langfuse_trace_id": (run.context or {}).get("langfuse_trace_id"),
             },
-        )
-        cls._finish_trace(
-            run_id, "completed", message, output={"artifacts": list(artifacts.keys())}
         )
         cls._notify_success(run_id, template, env, artifacts)
         cls._request_patrol_batch_report_if_terminal(get_workflow_run(run_id) or run)
@@ -671,7 +580,6 @@ class WorkflowEngine:
                 message=message,
                 extra={"cancelled_by": actor, "reason": reason},
             )
-            cls._finish_trace(run_id, "cancelled", message)
             cls._project_source_terminal_state(run_id)
             cls._notify_cancelled(run_id, actor=actor, reason=reason)
 
@@ -720,16 +628,6 @@ class WorkflowEngine:
                 run_id=run_id,
                 error=str(exc),
             )
-
-    @classmethod
-    def _finish_trace(
-        cls, run_id: str, status: str, message: str, *, output: Any | None = None
-    ) -> None:
-        wf_trace = _pop_wf_trace(run_id)
-        if not wf_trace:
-            wf_trace = _ensure_wf_trace(run_id)
-            _WF_TRACES.pop(run_id, None)
-        end_workflow_trace(wf_trace, status=status, message=message, output=output)
 
     @classmethod
     def _notify_success(
@@ -918,10 +816,4 @@ class WorkflowEngine:
         )
         params = resolve_inputs(step_tpl.inputs, env)
         params["workflow_run_id"] = run_id
-        trace_id = (run.context or {}).get("langfuse_trace_id")
-        if trace_id:
-            params["langfuse_trace_id"] = trace_id
-        root_span_id = (run.context or {}).get("langfuse_workflow_root_span_id")
-        if root_span_id:
-            params["langfuse_workflow_root_span_id"] = root_span_id
         return params

@@ -22,6 +22,8 @@ app.conf.update(
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",
+    task_acks_late=settings.CELERY_TASK_ACKS_LATE,
+    task_reject_on_worker_lost=settings.CELERY_TASK_REJECT_ON_WORKER_LOST,
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
 )

@@ -1,19 +1,22 @@
+#!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
+# 生产冒烟测试（容器状态 / BFF 健康 / 诊断 / 鉴权 / Workflow 模板 / viewer RBAC / React）
 
-#!/usr/bin/env bash
-# 生产冒烟测试（BFF 健康 / 鉴权 / 诊断 / Workflow 模板 / viewer RBAC）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-COMPOSE_FILE="$PROJECT_ROOT/deployment/docker-compose.yml"
+COMPOSE_BASE="$PROJECT_ROOT/deployment/docker-compose.yml"
+COMPOSE_AI="$PROJECT_ROOT/deployment/docker-compose.ai.yml"
+ENV_FILE="${ENV_FILE:-$PROJECT_ROOT/.env}"
 
 BFF_BASE="${BFF_BASE:-http://127.0.0.1:8001}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin123}"
 VIEWER_USER="${VIEWER_USER:-viewer}"
 VIEWER_PASSWORD="${VIEWER_PASSWORD:-}"
+WITH_AI="${WITH_AI:-1}"
 # No viewer account exists by default; the RBAC check runs when one is given.
 SKIP_VIEWER_TEST="${SKIP_VIEWER_TEST:-$([[ -z "$VIEWER_PASSWORD" ]] && echo 1 || echo 0)}"
 SKIP_DOCKER_CHECK="${SKIP_DOCKER_CHECK:-0}"
@@ -45,13 +48,23 @@ bff_json() {
 
 echo "============================================================"
 echo "  NetOps Production - Smoke Test"
-echo "  BFF: $BFF_BASE"
+echo "  BFF: $BFF_BASE (WITH_AI=$WITH_AI)"
 echo "============================================================"
 
+COMPOSE_ARGS=()
+[[ -f "$ENV_FILE" ]] && COMPOSE_ARGS+=(--env-file "$ENV_FILE")
+COMPOSE_ARGS+=(-f "$COMPOSE_BASE")
+EXPECTED_CONTAINERS=(netops-postgres netops-redis netops-rabbitmq netops-minio netops-celery-patrol netops-celery-control netops-celery-beat netops-fastapi netops-django netops-react)
+if [[ "$WITH_AI" == "1" ]]; then
+    COMPOSE_ARGS+=(-f "$COMPOSE_AI")
+    EXPECTED_CONTAINERS+=(netops-celery-ai)
+fi
+
 if [[ "$SKIP_DOCKER_CHECK" != "1" ]]; then
-    if docker compose -f "$COMPOSE_FILE" ps --format json >/dev/null 2>&1; then
-        for svc in netops-celery-patrol netops-celery-control netops-celery-beat netops-fastapi netops-django netops-react; do
-            state="$(docker compose -f "$COMPOSE_FILE" ps --format '{{.Name}} {{.State}}' 2>/dev/null | awk -v n="$svc" '$1==n {print $2}')"
+    if docker compose "${COMPOSE_ARGS[@]}" ps --format json >/dev/null 2>&1; then
+        ps_table="$(docker compose "${COMPOSE_ARGS[@]}" ps --format '{{.Name}} {{.State}}' 2>/dev/null || true)"
+        for svc in "${EXPECTED_CONTAINERS[@]}"; do
+            state="$(printf '%s\n' "$ps_table" | awk -v n="$svc" '$1==n {print $2; exit}')"
             if [[ "$state" == "running" ]]; then
                 assert_ok "Docker $svc running" 1
             else
@@ -80,43 +93,21 @@ fi
 if d="$(bff_json GET "/api/health/diagnostics/" 2>/dev/null)"; then
     d_ok="$(echo "$d" | python3 -c "import sys,json; print(json.load(sys.stdin).get('success', False))" 2>/dev/null || echo false)"
     assert_ok "BFF /api/health/diagnostics/" "$([[ "$d_ok" == "True" || "$d_ok" == "true" ]] && echo 1 || echo 0)"
-    celery_status="$(echo "$d" | python3 -c "
+    for check_id in postgres redis rabbitmq minio celery_worker celery_beat; do
+        val="$(echo "$d" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
 for c in (d.get('data') or {}).get('checks') or []:
-    if c.get('id') == 'celery_worker':
+    if c.get('id') == '${check_id}':
         print(c.get('status', ''))
         break
 " 2>/dev/null || true)"
-    if [[ -n "$celery_status" ]]; then
-        assert_ok "Celery Worker (diagnostics)" "$([[ "$celery_status" == "ok" ]] && echo 1 || echo 0)" "$celery_status"
-    else
-        assert_ok "Celery Worker (diagnostics)" 0 "check missing"
-    fi
-    celery_beat_status="$(echo "$d" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-for c in (d.get('data') or {}).get('checks') or []:
-    if c.get('id') == 'celery_beat':
-        print(c.get('status', ''))
-        break
-" 2>/dev/null || true)"
-    if [[ -n "$celery_beat_status" ]]; then
-        assert_ok "Celery Beat (diagnostics)" "$([[ "$celery_beat_status" == "ok" ]] && echo 1 || echo 0)" "$celery_beat_status"
-    else
-        assert_ok "Celery Beat (diagnostics)" 0 "check missing"
-    fi
-    pg_status="$(echo "$d" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-for c in (d.get('data') or {}).get('checks') or []:
-    if c.get('id') == 'postgres':
-        print(c.get('status', ''))
-        break
-" 2>/dev/null || true)"
-    if [[ -n "$pg_status" ]]; then
-        assert_ok "PostgreSQL (diagnostics)" "$([[ "$pg_status" == "ok" ]] && echo 1 || echo 0)" "$pg_status"
-    fi
+        if [[ -n "$val" ]]; then
+            assert_ok "Diagnostics ${check_id}" "$([[ "$val" == "ok" ]] && echo 1 || echo 0)" "$val"
+        elif [[ "$check_id" == "celery_worker" || "$check_id" == "celery_beat" || "$check_id" == "postgres" ]]; then
+            assert_ok "Diagnostics ${check_id}" 0 "check missing"
+        fi
+    done
 else
     assert_ok "BFF /api/health/diagnostics/" 0 "request failed"
 fi
@@ -141,13 +132,6 @@ if [[ -n "$TOKEN" ]]; then
     if tpl="$(bff_json GET "/api/workflows/templates/" -H "Authorization: Bearer $TOKEN" 2>/dev/null)"; then
         tpl_ok="$(echo "$tpl" | python3 -c "import sys,json; print(json.load(sys.stdin).get('success', False))" 2>/dev/null || echo false)"
         assert_ok "Workflow templates API" "$([[ "$tpl_ok" == "True" || "$tpl_ok" == "true" ]] && echo 1 || echo 0)"
-        has_itsm="$(echo "$tpl" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-names = [x.get('name') for x in (d.get('data') or []) if isinstance(x, dict)]
-print('itsm-firewall-change' in names)
-" 2>/dev/null || echo False)"
-        assert_ok "Template itsm-firewall-change" "$([[ "$has_itsm" == "True" || "$has_itsm" == "true" ]] && echo 1 || echo 0)"
     else
         assert_ok "Workflow templates API" 0 "request failed"
     fi

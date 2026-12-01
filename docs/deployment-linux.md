@@ -1,89 +1,95 @@
 # Linux 部署（Docker Compose）
 
-所有服务都运行在容器里：PostgreSQL、Redis、RabbitMQ、MinIO、一次性的数据库迁移作业、Django BFF、React 前端（Nginx）、FastAPI 网关、巡检与控制 Worker、Beat，以及可选的 AI Worker 和 Langfuse。
+所有服务均运行在容器中：基础四件套（PostgreSQL、Redis、RabbitMQ、MinIO）、一次性数据库迁移作业（`migrate`）、Django BFF、React 前端（Nginx）、FastAPI 网关（内嵌 DSH AI 运行时，挂载 `assistant-sessions` 持久卷）、巡检 Worker（`celery-patrol`）、控制与设备 Worker（`celery-control`）、AI/应用包 Worker（`celery-ai`）以及定时调度器（`celery-beat`）。
 
-## 准备
+---
 
-- Docker Engine 与 Docker Compose v2.24 及以上（生产覆盖文件使用 `!override` 标签）。
-- 在仓库根目录执行下面所有命令。
+## 1. 环境准备
 
-从模板创建配置，填好密钥、数据库和对象存储密码、模型密钥：
+- Linux 主机，已安装 Docker Engine（>= 24）与 Docker Compose v2.24+（生产覆盖文件使用 `!override`）。
+- 建议先为脚本赋执行权限（在仓库根目录执行）：
 
-```sh
-cp .env.example .env
-bash scripts/prod/check_env.sh
+```bash
+chmod +x scripts/prod/*.sh
 ```
 
-必须填写或更换的项：
+## 2. 一键安装与初始化配置
 
-- `SECRET_KEY`、`JWT_SECRET_KEY`、`ITSM_WEBHOOK_SECRET`：随机长字符串。
-- `NETOPS_APP_INTERNAL_SECRET`：至少 32 个字符，应用之间的内部调用用它签名。
-- `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY`：数据库和对象存储的账号密码，第一次启动时写入数据卷，之后改 `.env` 不会改已有账号。
-- `DEVICE_ACCESS_CREDENTIAL_KEY`：Fernet 密钥，SSH 会话密码和临时设备凭据用它加密。生成：`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`。
-- `DEEPSEEK_API_KEY`：AI 功能（规则自动制作、公文、问答）需要。
-
-`check_env.sh` 对仍是示例值或弱口令的项报错，对没填的项给出警告。
-
-## 选择组合
-
-| Compose 文件与 profile | 内容 |
-| --- | --- |
-| `docker-compose.yml` + `core` | 中间件、迁移作业、Django、React、FastAPI、巡检/控制 Worker 与 Beat |
-| 再加 `docker-compose.ai.yml` + `ai` | AI 网关与 `netops.ai` Worker；规则生成、公文和问答需要 |
-| 再加 `docker-compose.prod.yml` | 已发布端口只绑定 `127.0.0.1`，由外层反向代理对外提供 HTTPS |
-| `observability` profile | 可选的 Langfuse |
-
-## 启动
-
-```sh
-docker compose --env-file .env -f deployment/docker-compose.yml -f deployment/docker-compose.ai.yml -f deployment/docker-compose.prod.yml --profile core --profile ai config --quiet
-docker compose --env-file .env -f deployment/docker-compose.yml -f deployment/docker-compose.ai.yml -f deployment/docker-compose.prod.yml --profile core --profile ai up -d --build
+```bash
+./scripts/prod/install.sh
 ```
 
-也可以用 `scripts/prod/start.sh`（`WITH_AI=1` 时叠加 AI 组合）和 `scripts/prod/stop.sh`。
+`install.sh` 会自动完成：
+1. 检查 Docker Engine 与 Compose >= 2.24；
+2. 若 `.env` 不存在，从 `.env.example` 自动生成 `.env` 并写入强随机密钥（`SECRET_KEY`、`JWT_SECRET_KEY`、`NETOPS_APP_INTERNAL_SECRET`、`ITSM_WEBHOOK_SECRET`、`POSTGRES_PASSWORD`、`RABBITMQ_PASSWORD`、`MINIO_SECRET_KEY`、`DEVICE_ACCESS_CREDENTIAL_KEY`，权限 `600`；绝不覆盖已有 `.env`）；
+3. 校验 Compose 配置、拉取中间件镜像并构建全部应用镜像（默认包含 `celery-ai`，可用 `--no-ai` 关闭）。
 
-`migrate` 是唯一的数据库初始化作业，执行 `python -m src.platform.database.bootstrap apply`：依次完成平台迁移、Django 迁移、各应用的迁移和初始数据，其他服务等它成功后才启动。迁移失败时先看 `docker compose logs migrate`，修复后重新 `up`，已完成的阶段会跳过。
+随后编辑 `.env` 填入两项环境相关配置，并执行预检：
 
-第一次初始化时，如果还没有任何超级管理员，`migrate` 会创建默认管理员 `admin`（密码 `admin123`）；已有管理员时不会创建，也不会改动任何密码。登录后先在“系统管理 → 用户”里重置它的密码。需要另建管理员时：
+- `DEEPSEEK_API_KEY`：大模型密钥（AI 问答、规则生成与公文需要）
+- `DJANGO_ALLOWED_HOSTS`：实际访问的服务器 IP 或域名（逗号分隔，如 `localhost,127.0.0.1,10.0.0.5,netops.example.com`）
 
-```sh
-docker compose --env-file .env -f deployment/docker-compose.yml exec django python manage.py createsuperuser
+```bash
+./scripts/prod/check_env.sh
 ```
 
-## 启用应用
+## 3. 启动与首次启用应用
 
-`migrate` 会安装全部应用包，但不会启用。逐个启用需要的应用，被依赖的放在前面：
-
-```sh
-DC="docker compose --env-file .env -f deployment/docker-compose.yml -f deployment/docker-compose.ai.yml"
-for app in device-management inspection rule-governance device-access netconf-api topology firewall-policy resource-ledger official-documents materials assistant; do
-  $DC exec django python manage.py app_packages enable $app --gateway-url http://fastapi:8000 --frontend-url http://react
-done
-$DC exec django python manage.py app_packages status --compact
+```bash
+./scripts/prod/start.sh
 ```
 
-启用时会检查网关、前端、Worker 和 Beat 都已加载这个应用。依赖关系：`topology` 依赖 `device-access`、`rule-governance`、`netconf-api`；`netconf-api` 依赖 `device-access`、`rule-governance`；`assistant` 依赖 `materials`。之后在工作台的“系统管理”里创建用户、用户组并授予应用使用权。
+`start.sh` 默认以生产模式启动（所有中间件与内部端口仅绑定 `127.0.0.1`，默认启用 AI 栈与 `celery-ai`），并自动完成：
+- 环境预检（`check_env.sh`）
+- `docker compose up -d --build`（`migrate` 容器自动执行 `bootstrap apply` 完成平台、Django 及所有应用包迁移）
+- 主动轮询等待 FastAPI、Django BFF、React 健康就绪
+- 校验锁定依赖（含 DSH SDK/runtime）、数据库状态、应用包状态及冒烟测试
 
-## 验证
+首次启动后，按依赖顺序启用所需业务应用（被依赖包放在前面）：
 
-1. `docker compose ... ps`：`migrate` 已成功退出，其余服务健康。
-2. `curl http://127.0.0.1:8001/api/health/` 返回正常；`/api/health/diagnostics/` 中 PostgreSQL、MinIO、Worker 队列和 Beat 都可用。
-3. 浏览器打开 `http://<主机>:3000`（生产组合下经反向代理访问），用管理员登录；从其他电脑访问前先按下文配置 `DJANGO_ALLOWED_HOSTS`。
-
-对外 HTTPS 反向代理可参考 `deployment/nginx.production.conf.example`。反向代理在其他容器里时，通过明确的 Docker 网络连接，不要依赖宿主机的 loopback 绑定。
-
-## 从其他电脑访问
-
-浏览器只访问前端（`3000` 端口，或外层反向代理的 HTTPS 地址）。页面、接口、WebSocket 和文件上传都经过它：上传文件时，浏览器把文件发到 `/object-storage/`，由前端容器原样转给 `minio:9000`，MinIO 不需要对外开放。
-
-Django 只接受 `DJANGO_ALLOWED_HOSTS` 里的主机名。用服务器 IP 或域名访问时，把它们加进 `.env`，再重新 `up -d`：
-
-```sh
-DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,10.0.0.5,netops.example.com
+```bash
+./scripts/prod/start.sh --skip-build --enable-apps \
+  device-management,inspection,rule-governance,device-access,netconf-api,topology,topology-draw,firewall-policy,resource-ledger,official-documents,scheduled-task,delivery-probe,materials,assistant
 ```
 
-## 备份与升级
+> 关键依赖链：`netconf-api` 依赖 `device-access`、`rule-governance`；`topology` 依赖 `device-access`、`rule-governance`、`netconf-api`；`topology-draw` 依赖 `topology`；`assistant` 依赖 `materials`。
 
-- `scripts/prod/backup.sh` 导出 PostgreSQL 和 MinIO，并生成清单。数据库和对象存储必须一起备份、一起恢复。
-- 升级：备份 → 拉取新代码 → `up -d --build`。`migrate` 会执行新的迁移。
-- 不要用 `docker compose down -v`：它会删除数据卷。
+首次初始化时，若无任何超级管理员，`migrate` 会创建默认管理员 `admin`（密码 `admin123`），登录后请立即在“系统管理 → 用户”中重置密码。
+
+## 4. 升级与停止
+
+### 平滑升级已修改代码的应用包
+
+当更新了 `src/apps/<pkg>/` 下的代码并拉取到服务器后，使用 `--upgrade-apps`（按依赖在前、依赖方在后的顺序列出变更包及其依赖方）：
+
+```bash
+./scripts/prod/backup.sh
+git pull
+./scripts/prod/start.sh --upgrade-apps device-access,netconf-api,topology,topology-draw,assistant
+```
+
+脚本会自动先按**逆序**停用并排空目标应用，重建容器并通过 `migrate` 刷新部署指纹，再按**正序**探活重新启用。
+
+### 停止服务
+
+```bash
+# 仅停应用层容器，保留 Postgres / Redis / RabbitMQ / MinIO
+./scripts/prod/stop.sh --keep-middleware
+
+# 停止全部容器（保留数据卷）
+./scripts/prod/stop.sh
+```
+
+## 5. 集群部署注意事项
+
+- **严禁多副本运行 `celery-beat`**：多机部署时，仅在一台控制节点运行 `celery-beat`，否则定时巡检与日程任务会重复触发。
+- **Celery 严格 ACK**：所有 Worker 已默认开启 `task_acks_late=True`、`task_reject_on_worker_lost=True` 与 `worker_prefetch_multiplier=1`，结合 RabbitMQ 保障 Worker 异常重启不丢任务。
+- **HTTPS 反向代理**：浏览器统一访问前端（`3000` 端口或外层 Nginx HTTPS，参考 `deployment/nginx.production.conf.example`），页面、API、SSE、WebSocket 和 `/object-storage/` 文件上传均经由前端容器转发，MinIO 与 RabbitMQ 无需对外暴露。
+
+## 6. 备份
+
+```bash
+./scripts/prod/backup.sh
+```
+
+导出 PostgreSQL 二进制归档（`pg_dump -Fc`）、MinIO Bucket 镜像与 `assistant-sessions` 会话卷，并生成 `manifest.json`。恢复时请保持数据库与对象存储配套恢复。

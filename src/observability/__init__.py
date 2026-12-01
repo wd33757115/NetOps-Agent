@@ -1,15 +1,14 @@
 # SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
-"""可观测性：Langfuse tracing 等。"""
+"""可观测性：任务与 Skill 间的追踪上下文透传及废弃路径观测。"""
 
-from src.observability.langfuse import get_trace_url, is_langfuse_enabled, resume_workflow_trace, start_chat_trace
-from src.observability.trace_context import extract_observability_context
+from src.observability.trace_context import (
+    extract_observability_context,
+    strip_observability_keys,
+)
 
 __all__ = [
     "extract_observability_context",
-    "get_trace_url",
-    "is_langfuse_enabled",
-    "resume_workflow_trace",
-    "start_chat_trace",
+    "strip_observability_keys",
 ]

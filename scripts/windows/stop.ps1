@@ -1,10 +1,11 @@
 ﻿# SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
-# Test env: stop local processes and Docker dependencies (middleware + Langfuse)
+# Test env: stop local processes and Docker middleware (Postgres / Redis / RabbitMQ / MinIO)
 param(
     [string]$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [switch]$KeepMiddleware,
+    # Deprecated compatibility no-op (Langfuse stack has been removed).
     [switch]$KeepLangfuse
 )
 
@@ -36,12 +37,11 @@ if (Test-Path $pidFile) {
 Clear-StaleProjectBeatPid -ProjectRoot $ProjectRoot
 
 Write-ColorOutput "[Step 2/3] Free ports 8000 / 8001 / 3000..." "Yellow"
-# 3001 留给 Langfuse（deployment / docker/langfuse），勿释放以免误杀 Docker 转发进程
 # 3002 仅清理 Vite 等偶发占用的备用端口
 Stop-ProcessesOnPorts -Ports @(8000, 8001, 3000, 3002)
 
-if (-not $KeepMiddleware -or -not $KeepLangfuse) {
-    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action stop -SkipMiddleware:$KeepMiddleware -WithLangfuse:(-not $KeepLangfuse)
+if (-not $KeepMiddleware) {
+    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action stop
 }
 
 Write-ColorOutput "" "Cyan"

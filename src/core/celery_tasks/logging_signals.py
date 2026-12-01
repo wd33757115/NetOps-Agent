@@ -12,7 +12,7 @@ from celery.signals import task_failure, task_postrun, task_prerun, worker_proce
 
 from src.common.config import get_settings
 from src.core.logging import bind_context, configure_logging, get_logger, reset_context
-from src.observability.trace_context import extract_observability_context, observability_from_workflow_run
+from src.observability.trace_context import extract_observability_context
 
 logger = get_logger(__name__)
 
@@ -26,13 +26,6 @@ def _resolve_observability(task: Any, args: tuple[Any, ...], task_kwargs: dict[s
 
     if not obs["run_id"] and args and "workflow" in task_name:
         obs["run_id"] = str(args[0])
-
-    if obs["run_id"] and not obs["trace_id"]:
-        from_run = observability_from_workflow_run(obs["run_id"])
-        obs["trace_id"] = from_run.get("trace_id")
-
-    if not obs["trace_id"] and not obs["run_id"] and args and "workflow" in task_name:
-        obs = observability_from_workflow_run(str(args[0]))
 
     return obs
 

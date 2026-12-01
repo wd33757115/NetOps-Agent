@@ -13,7 +13,6 @@ from src.core.skills.repository import save_skill_execution
 from src.core.skills.resolver import get_skill_version
 from src.core.skills.result import ErrorInfo, ExecutionContext, SkillExecutionResult, SkillStatus
 from src.core.skills.workspace import ExecutionWorkspace
-from src.observability.langfuse import record_skill_execution_span
 from src.observability.trace_context import extract_observability_context, strip_observability_keys
 
 logger = logging.getLogger(__name__)
@@ -105,16 +104,12 @@ class SkillRunner:
             raise SkillExecutionError(f"该能力已迁入业务应用：/apps/{migrated_app}")
 
         params = dict(params or {})
-        obs = extract_observability_context(params)
         if context is None:
             context = _context_from_params(params)
         else:
             params = strip_observability_keys(params)
 
         skill_params = strip_observability_keys(dict(params))
-        trace_id = obs["trace_id"] or context.trace_id
-        run_id = obs["run_id"] or context.run_id
-        parent_observation_id = obs["workflow_root_span_id"]
         skill_version = get_skill_version(skill_name)
         user_id = context.user_id or skill_params.get("user_id")
         from src.skill_system.governance.rollout import is_skill_executable
@@ -132,30 +127,6 @@ class SkillRunner:
                 skill_version=skill_version,
                 context=context,
             )
-            if not ser.success:
-                record_skill_execution_span(
-                    trace_id=trace_id,
-                    skill_name=skill_name,
-                    run_id=run_id,
-                    parent_observation_id=parent_observation_id,
-                    status="failed",
-                    message=ser.message
-                    or (ser.error_info.message if ser.error_info else "Skill 失败"),
-                    input_params=skill_params,
-                    output=raw,
-                    error=ser.error_info.message if ser.error_info else ser.message,
-                )
-            else:
-                record_skill_execution_span(
-                    trace_id=trace_id,
-                    skill_name=skill_name,
-                    run_id=run_id,
-                    parent_observation_id=parent_observation_id,
-                    status="completed",
-                    message=ser.message or "Skill 完成",
-                    input_params=skill_params,
-                    output=ser.to_summary(),
-                )
         except SkillExecutionError as exc:
             duration_ms = int((time.time() - t0) * 1000)
             ser = SkillExecutionResult(
@@ -167,29 +138,7 @@ class SkillRunner:
                 metadata={"duration_ms": duration_ms, "input_params": skill_params},
                 context=context,
             )
-            record_skill_execution_span(
-                trace_id=trace_id,
-                skill_name=skill_name,
-                run_id=run_id,
-                parent_observation_id=parent_observation_id,
-                status="failed",
-                message=str(exc),
-                input_params=skill_params,
-                error=str(exc),
-            )
             finalize_skill_execution(ser)
-            raise
-        except Exception as exc:
-            record_skill_execution_span(
-                trace_id=trace_id,
-                skill_name=skill_name,
-                run_id=run_id,
-                parent_observation_id=parent_observation_id,
-                status="failed",
-                message=str(exc),
-                input_params=skill_params,
-                error=str(exc),
-            )
             raise
 
         duration_ms = int((time.time() - t0) * 1000)

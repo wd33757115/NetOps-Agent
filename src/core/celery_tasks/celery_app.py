@@ -60,6 +60,8 @@ _celery_conf: dict = {
     "task_track_started": True,
     "task_time_limit": settings.CELERY_TASK_TIME_LIMIT,
     "task_soft_time_limit": settings.CELERY_TASK_SOFT_TIME_LIMIT,
+    "task_acks_late": settings.CELERY_TASK_ACKS_LATE,
+    "task_reject_on_worker_lost": settings.CELERY_TASK_REJECT_ON_WORKER_LOST,
     "worker_prefetch_multiplier": 1,
     "default_retry_delay": 60,
     "max_retries": settings.CELERY_MAX_RETRIES,

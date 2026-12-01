@@ -5147,8 +5147,6 @@ export interface WorkflowRunDetail {
   steps: WorkflowStepDetail[]
   timeline?: WorkflowTimelineEvent[]
   child_runs?: WorkflowChildRunSummary[]
-  langfuse_trace_id?: string | null
-  langfuse_url?: string | null
   created_at?: string | null
   completed_at?: string | null
 }
@@ -5255,8 +5253,6 @@ export const workflowApi = {
       run_id: string
       status: string
       events: WorkflowTimelineEvent[]
-      langfuse_trace_id?: string
-      langfuse_url?: string
     }>(`/workflows/${runId}/timeline/`)
     return response.data
   },

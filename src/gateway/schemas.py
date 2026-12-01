@@ -242,8 +242,6 @@ class WorkflowRunResponse(BaseModel):
     steps: list[WorkflowStepResponse] = Field(default_factory=list)
     timeline: list[WorkflowTimelineEvent] = Field(default_factory=list)
     child_runs: list[WorkflowChildRunSummary] = Field(default_factory=list)
-    langfuse_trace_id: str | None = None
-    langfuse_url: str | None = None
     created_at: datetime | None = None
     completed_at: datetime | None = None
 

@@ -11,6 +11,7 @@ volumes:
   minio-data:
   rabbitmq-data:
   django-static:
+  assistant-sessions:
 
 services:
   postgres:
@@ -57,8 +58,8 @@ services:
       - "5672:5672"
       - "15672:15672"
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-netops}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
       TZ: Asia/Shanghai
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
@@ -91,25 +92,6 @@ services:
       interval: 30s
       timeout: 20s
       retries: 3
-    restart: unless-stopped
-    networks:
-      - netops-network
-
-  langfuse:
-    profiles: ["observability"]
-    image: docker.io/langfuse/langfuse:2
-    container_name: netops-langfuse
-    ports:
-      - "3001:3000"
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-netops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-netops_agent}
-      NEXTAUTH_URL: http://localhost:3001
-      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-${SECRET_KEY}}
-      SALT: ${LANGFUSE_SALT:-${JWT_SECRET_KEY}}
-      TELEMETRY_ENABLED: false
-    depends_on:
-      postgres:
-        condition: service_healthy
     restart: unless-stopped
     networks:
       - netops-network
@@ -153,11 +135,19 @@ services:
       - POSTGRES_HOST=postgres
       - REDIS_HOST=redis
       - MINIO_ENDPOINT=minio:9000
-      - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
+      - CELERY_BROKER_URL=amqp://${RABBITMQ_USER:-netops}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - DEBUG=false
       - ENFORCE_BFF_ORIGIN=true
       - TZ=Asia/Shanghai
+    volumes:
+      - assistant-sessions:/app/.runtime/assistant-sessions
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8000/health" ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,7 +176,7 @@ services:
       - POSTGRES_HOST=postgres
       - REDIS_HOST=redis
       - MINIO_ENDPOINT=minio:9000
-      - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
+      - CELERY_BROKER_URL=amqp://${RABBITMQ_USER:-netops}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - DEBUG=false
       - CELERY_WORKER_ROLE=patrol
@@ -221,13 +211,13 @@ services:
       - POSTGRES_HOST=postgres
       - REDIS_HOST=redis
       - MINIO_ENDPOINT=minio:9000
-      - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
+      - CELERY_BROKER_URL=amqp://${RABBITMQ_USER:-netops}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - CELERY_WORKER_ROLE=control
-      - CELERY_WORKER_QUEUES=netops.default,netops.firewall,netops.health
+      - CELERY_WORKER_QUEUES=netops.default,netops.firewall,netops.device,netops.health
       - DEBUG=false
       - TZ=Asia/Shanghai
-    command: celery -A src.core.celery_tasks.celery_app worker --loglevel=info -Q netops.default,netops.firewall,netops.health -c 2
+    command: celery -A src.core.celery_tasks.celery_app worker --loglevel=info -Q netops.default,netops.firewall,netops.device,netops.health -c 2
     depends_on:
       postgres:
         condition: service_healthy
@@ -255,7 +245,7 @@ services:
       - NETOPS_AUTHORITY_URL=http://django:8001
       - POSTGRES_HOST=postgres
       - REDIS_HOST=redis
-      - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
+      - CELERY_BROKER_URL=amqp://${RABBITMQ_USER:-netops}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - CELERY_WORKER_ROLE=beat
       - MINIO_ENDPOINT=minio:9000
@@ -287,12 +277,17 @@ services:
       - DJANGO_DEBUG=false
       - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1},django
       - FASTAPI_BASE_URL=http://fastapi:8000
-      - CELERY_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
+      - CELERY_BROKER_URL=amqp://${RABBITMQ_USER:-netops}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672//
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
       - TZ=Asia/Shanghai
     volumes:
       - django-static:/app/web/django_backend/staticfiles
-      - ..:/app
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8001/api/health/" ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy

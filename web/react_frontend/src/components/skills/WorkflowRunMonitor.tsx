@@ -3,7 +3,6 @@
 
 import React, { useEffect, useMemo, useState } from 'react'
 import { Alert, Card, Collapse, Descriptions, List, Space, Spin, Steps, Tag, Typography } from 'antd'
-import { LinkOutlined } from '@ant-design/icons'
 import { useQuery } from 'react-query'
 import { workflowApi, WorkflowTimelineEvent } from '../../services/api'
 import { openAuthenticatedEventStream } from '../../services/authenticatedSse'
@@ -255,11 +254,6 @@ const WorkflowRunMonitor: React.FC<WorkflowRunMonitorProps> = ({
             </GrokChip>
             <Tag>{String(run.context?.device_name || run.context?.device_id || run.template_name)}</Tag>
             {run.ticket_id && <Tag color="blue">{run.ticket_id}</Tag>}
-            {run.langfuse_url && (
-              <a href={run.langfuse_url} target="_blank" rel="noreferrer">
-                <Tag icon={<LinkOutlined />} color="geekblue">Langfuse Trace</Tag>
-              </a>
-            )}
           </div>
           <Descriptions size="small" bordered column={2} style={{ marginTop: 10 }}>
             <Descriptions.Item label="开始时间">{formatTimestamp(run.created_at)}</Descriptions.Item>

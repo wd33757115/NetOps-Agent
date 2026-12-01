@@ -1,7 +1,7 @@
 ﻿# SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
-# Test env: Docker middleware + Langfuse + local FastAPI / Django / React
+# Test env: Docker middleware + local FastAPI / Django / React
 param(
     [string]$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [int]$FastAPIPort = 8000,
@@ -9,6 +9,7 @@ param(
     [int]$ReactPort = 3000,
     [ValidateRange(1, 12)][int]$PatrolWorkers = 6,
     [switch]$SkipMiddleware,
+    # Deprecated compatibility no-op (Langfuse stack has been removed).
     [switch]$SkipLangfuse,
     [switch]$AllowNoDocker,
     [switch]$DevMode,
@@ -173,7 +174,7 @@ function Wait-ProjectPythonCommand {
     return $false
 }
 
-# 3001 留给 Langfuse；React 固定 3000（vite strictPort），3002 为偶发备用端口清理
+# React 固定 3000（vite strictPort），3002 为偶发备用端口清理
 $AppPorts = @($FastAPIPort, $DjangoPort, $ReactPort, 3002)
 $runtimeDir = Join-Path $ProjectRoot ".runtime\test"
 $pidFile = Join-Path $runtimeDir "pids.json"
@@ -223,8 +224,8 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue) -or
     -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'web\react_frontend\node_modules\vite\package.json'))) {
     throw "Frontend dependencies are unavailable. Run scripts\windows\install.ps1 -SkipDocker, then retry."
 }
-if (-not ($SkipMiddleware -and $SkipLangfuse) -and -not $AllowNoDocker) {
-    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action check -SkipMiddleware:$SkipMiddleware -WithLangfuse:(-not $SkipLangfuse)
+if (-not $SkipMiddleware -and -not $AllowNoDocker) {
+    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action check
 }
 if ($CheckOnly) {
     Assert-PlatformDatabaseReady
@@ -234,8 +235,8 @@ if ($CheckOnly) {
 
 $dockerOk = Test-DockerAvailable -TimeoutSec 5 -Quiet
 Write-ColorOutput "[Step 0/7] Check Docker..." "Yellow"
-if ($SkipMiddleware -and $SkipLangfuse) {
-    Write-ColorOutput '  [SKIP] SkipMiddleware + SkipLangfuse (no Docker stacks)' "Gray"
+if ($SkipMiddleware) {
+    Write-ColorOutput '  [SKIP] SkipMiddleware (no Docker middleware stack)' "Gray"
 } elseif ($dockerOk) {
     Write-ColorOutput "  [OK] Docker is available" "Green"
 } elseif ($AllowNoDocker) {
@@ -243,13 +244,13 @@ if ($SkipMiddleware -and $SkipLangfuse) {
 } else {
     Write-ColorOutput "  [ERROR] Docker Desktop is not running." "Red"
     Write-ColorOutput "  Start Docker Desktop, wait until Ready, then run start.ps1 again." "Yellow"
-    Write-ColorOutput '  Or use -SkipMiddleware -SkipLangfuse -AllowNoDocker for UI-only (backend will fail).' "Gray"
+    Write-ColorOutput '  Or use -SkipMiddleware -AllowNoDocker for UI-only (backend will fail).' "Gray"
     exit 1
 }
 
 Write-ColorOutput "[Step 1/7] Start Docker dependencies..." "Yellow"
-if ($dockerOk) {
-    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action up -SkipMiddleware:$SkipMiddleware -WithLangfuse:(-not $SkipLangfuse)
+if ($dockerOk -and -not $SkipMiddleware) {
+    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action up
 } else {
     Write-ColorOutput '  [SKIP] Docker dependencies' 'Gray'
 }
@@ -533,12 +534,9 @@ Write-ColorOutput "  Materials: http://localhost:$ReactPort/apps/materials (publ
 Write-ColorOutput "  Assistant: http://localhost:$ReactPort/chat (DSH runs inside Gateway; App grant required)" "Gray"
 Write-ColorOutput '  First enablement: add -EnableApps materials,assistant; existing enablement and grants are preserved.' "Gray"
 Write-ColorOutput "  Celery:  celery-patrol-*.log (patrol), celery-core.log (control), celery-ai.log, celery-beat.log" "Gray"
-if ($dockerOk -and -not $SkipLangfuse) {
-    Write-ColorOutput '  Langfuse: http://localhost:3001' "Gray"
-}
 Write-ColorOutput "  Logs:    $logDir" "Gray"
 Write-ColorOutput "" "Cyan"
-Write-ColorOutput 'Tip: scripts\windows\stop.ps1 to stop (add -KeepMiddleware / -KeepLangfuse to keep Docker stacks)' "Yellow"
+Write-ColorOutput 'Tip: scripts\windows\stop.ps1 to stop (add -KeepMiddleware to keep Docker middleware running)' "Yellow"
 if (-not $NoBrowser) { Start-Process "http://localhost:$ReactPort/" }
 
 if (-not $bffOk -or -not $apiOk) {

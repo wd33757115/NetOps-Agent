@@ -88,7 +88,6 @@ from src.gateway.schemas import (
     WorkflowTimelineEvent,
 )
 from src.observability.deprecations import observe_legacy_path
-from src.observability.langfuse import get_trace_url
 
 # Compatibility routes only; all patrol business handlers live in the inspection App.
 from src.apps.inspection.backend import batch_api as _patrol_api
@@ -228,8 +227,6 @@ def _assert_patrol_batch_not_archived(runs: list[Any]) -> None:
 def _retry_existing_run(run, request: WorkflowRetryRequest, user: CurrentUser | None) -> str:
     context = dict(run.context or {})
     context["retry_of_run_id"] = run.id
-    context.pop("langfuse_trace_id", None)
-    context.pop("langfuse_workflow_root_span_id", None)
     user_id = request.user_id or (user.user_id if user else run.user_id)
     thread_id = request.thread_id or run.thread_id
     return WorkflowEngine.start(
@@ -255,8 +252,6 @@ def _rerun_existing_run(
     context["rerun_of_batch_id"] = old_batch_id
     context["rerun_of_run_id"] = run.id
     context.pop("retry_of_run_id", None)
-    context.pop("langfuse_trace_id", None)
-    context.pop("langfuse_workflow_root_span_id", None)
     user_id = request.user_id or (user.user_id if user else run.user_id)
     thread_id = request.thread_id or run.thread_id
     return WorkflowEngine.start(
@@ -306,7 +301,6 @@ class ChatIntentSuggestRequest(BaseModel):
 def _run_to_response(run, *, include_timeline: bool = True) -> WorkflowRunResponse:
     steps = list_workflow_steps(run.id)
     ctx = run.context or {}
-    trace_id = ctx.get("langfuse_trace_id")
     timeline = get_workflow_timeline(run.id) if include_timeline else []
     children = list_child_runs(run.id)
     return WorkflowRunResponse(
@@ -342,8 +336,6 @@ def _run_to_response(run, *, include_timeline: bool = True) -> WorkflowRunRespon
             )
             for c in children
         ],
-        langfuse_trace_id=str(trace_id) if trace_id else None,
-        langfuse_url=get_trace_url(str(trace_id)) if trace_id else None,
         created_at=run.created_at,
         completed_at=run.completed_at,
     )
@@ -918,14 +910,10 @@ async def get_workflow_timeline_api(run_id: str):
     if not run:
         raise HTTPException(status_code=404, detail="Workflow 不存在")
     events = get_workflow_timeline(run_id)
-    ctx = run.context or {}
-    trace_id = ctx.get("langfuse_trace_id")
     return {
         "run_id": run_id,
         "status": run.status,
         "events": events,
-        "langfuse_trace_id": trace_id,
-        "langfuse_url": get_trace_url(str(trace_id)) if trace_id else None,
     }
 
 

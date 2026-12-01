@@ -4,8 +4,7 @@ param(
     [string]$PythonCommand = 'python',
     [string]$IndexUrl = 'https://pypi.org/simple',
     [switch]$SkipDocker,
-    [switch]$SkipNpm,
-    [switch]$WithLangfuse
+    [switch]$SkipNpm
 )
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $ProjectRoot
@@ -35,7 +34,6 @@ $appRequirements = Join-Path $runtimeDir 'app-requirements.lock'
 & $venvPython -m src.platform.kernel.build_constraints --output $appRequirements
 if ($LASTEXITCODE -ne 0) { throw 'Conflicting or invalid App locks' }
 $pipArgs = @('-m', 'pip', 'install', '--index-url', $IndexUrl, '-r', 'requirements.txt', '-r', $appRequirements)
-if ($WithLangfuse) { $pipArgs += @('-r', 'deployment/requirements/observability.txt') }
 & $venvPython @pipArgs
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 & $venvPython -m pip check
@@ -50,7 +48,7 @@ if (-not $SkipNpm) {
     } finally { Pop-Location }
 }
 if (-not $SkipDocker) {
-    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action pull -WithLangfuse:$WithLangfuse
-    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action up -WithLangfuse:$WithLangfuse
+    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action pull
+    & (Join-Path $PSScriptRoot 'containers.ps1') -ProjectRoot $ProjectRoot -Action up
 }
-Write-Host '[OK] Dependencies installed. Run scripts\windows\bootstrap.ps1 -Action apply, then scripts\windows\start.ps1 -SkipLangfuse.' -ForegroundColor Green
+Write-Host '[OK] Dependencies installed. Run scripts\windows\bootstrap.ps1 -Action apply, then scripts\windows\start.ps1.' -ForegroundColor Green

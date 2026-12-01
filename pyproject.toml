@@ -95,12 +95,6 @@ optional = true
 python-docx = ">=1.1.0"
 openpyxl = ">=3.1.0"
 
-[tool.poetry.group.observability]
-optional = true
-
-[tool.poetry.group.observability.dependencies]
-langfuse = ">=2.0.*"
-
 [tool.poetry.group.dev.dependencies]
 black = ">=24.0.*"
 ruff = ">=0.4.*"

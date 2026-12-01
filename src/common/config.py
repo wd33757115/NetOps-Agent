@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     CELERY_TASK_SOFT_TIME_LIMIT: int = 300
     CELERY_TASK_TIME_LIMIT: int = 360
     CELERY_MAX_RETRIES: int = 3
+    # 生产严格 ACK：任务完成后才向 Broker 确认，Worker 异常退出时消息重入队列不丢失。
+    CELERY_TASK_ACKS_LATE: bool = True
+    CELERY_TASK_REJECT_ON_WORKER_LOST: bool = True
     # 空字符串表示自动：Windows → solo，Linux/macOS → prefork
     CELERY_WORKER_POOL: str = ""
     CELERY_WORKER_QUEUES: str = (
@@ -109,11 +112,6 @@ class Settings(BaseSettings):
 
     FASTAPI_HOST: str = "0.0.0.0"
     FASTAPI_PORT: int = 8000
-
-
-    LANGFUSE_HOST: str | None = None
-    LANGFUSE_PUBLIC_KEY: str | None = None
-    LANGFUSE_SECRET_KEY: str | None = None
 
     ITSM_WEBHOOK_SECRET: str = "itsm-secret-2026"
     ITSM_CALLBACK_URL: str | None = None

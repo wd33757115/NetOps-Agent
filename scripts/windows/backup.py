@@ -9,7 +9,7 @@ def run(*args: str, **kwargs):
     return subprocess.run(['docker', *args], check=True, timeout=600, **kwargs)
 
 
-def backup(output: Path, langfuse: bool):
+def backup(output: Path):
     # Refuse an absent/wrong volume instead of allowing `docker run` to create
     # an empty volume and report a successful object-storage backup.
     info = run('inspect', 'netops-minio', capture_output=True)
@@ -20,8 +20,6 @@ def backup(output: Path, langfuse: bool):
     run('volume', 'inspect', 'deployment_minio-data', stdout=subprocess.DEVNULL)
     output.mkdir(parents=True, exist_ok=False)
     databases = [('netops-postgres', 'postgres.dump')]
-    if langfuse:
-        databases.append(('netops-langfuse-db', 'langfuse.dump'))
     for container, filename in databases:
         # Binary stdout must bypass Windows PowerShell's text pipeline.
         with (output / filename).open('wb') as target:
@@ -41,6 +39,5 @@ def backup(output: Path, langfuse: bool):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--langfuse', type=int, choices=(0, 1), default=0)
     args = parser.parse_args()
-    backup(args.output, bool(args.langfuse))
+    backup(args.output)
