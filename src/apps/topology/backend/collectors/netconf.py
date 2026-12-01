@@ -161,6 +161,14 @@ def standard_selection(identity, model=None):
         return None
 
 
+def _has_platform_identity(rows) -> bool:
+    """True if at least one RFC 8348 component row carries a real model or software version."""
+    return any(
+        isinstance(row, dict) and (row.get("model-name") or row.get("software-rev"))
+        for row in (rows or ())
+    )
+
+
 def read_standard(session, guard, selection, on_result=None):
     """The device's tables as standard records (netconf-api's conversion layer), each
     reply kept as evidence; topology builds the standard trees from them."""
@@ -248,8 +256,19 @@ def read_standard(session, guard, selection, on_result=None):
         source_attempts["lldp"].append(
             {"source": "vendor_private_yang", "status": "used", "mapping": selection.ref}
         )
-    vendor_selection = selection
+    platform = read_platform(session, guard, on_result)
+    platform_complete = _has_platform_identity(platform["records"])
+    source_attempts["platform"] = list(platform["source_attempts"])
+
+    skip_tables: set[str] = set()
     if projected is not None and not projected["failed"] and not projected["problems"]:
+        skip_tables.update({"lldp-neighbor", "lldp-management-address"})
+    if platform_complete:
+        # Standard ietf-hardware / openconfig-platform already supplied chassis identity.
+        skip_tables.add("platform-component")
+
+    vendor_selection = selection
+    if skip_tables:
         vendor_selection = replace(
             selection,
             mapping=replace(
@@ -257,13 +276,13 @@ def read_standard(session, guard, selection, on_result=None):
                 tables=tuple(
                     table
                     for table in selection.mapping.tables
-                    if table.name not in {"lldp-neighbor", "lldp-management-address"}
+                    if table.name not in skip_tables
                 ),
             ),
         )
     data = standard_reader().read(vendor_selection, session, guard=guard)
     records = data["records"]
-    if vendor_selection is not selection:
+    if "lldp-neighbor" in skip_tables:
         for table in ("lldp-neighbor", "lldp-management-address"):
             records[table] = projected["records"].get(table, [])
     elif not data["failed"] and not data["problems"]:
@@ -280,9 +299,21 @@ def read_standard(session, guard, selection, on_result=None):
         ],
         on_result,
     )
-    platform = read_platform(session, guard, on_result)
-    records["platform-component"] = platform["records"]
-    source_attempts["platform"] = platform["source_attempts"]
+    vendor_platform = records.get("platform-component")
+    if not platform_complete and _has_platform_identity(vendor_platform):
+        # Tier 3 fallback: vendor mapping's platform-component filled chassis model/version.
+        records["platform-component"] = vendor_platform
+        source_attempts["platform"].append(
+            {
+                "source": "vendor_private_yang",
+                "status": "used",
+                "mapping": selection.ref,
+                "table": "platform-component",
+                "component_count": len(vendor_platform),
+            }
+        )
+    else:
+        records["platform-component"] = platform["records"]
     return {
         "mapping": selection.ref,
         "records": records,

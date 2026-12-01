@@ -158,10 +158,32 @@ class StandardSelection:
     """The mapping that reads a device family's tables as standard records."""
 
     mapping: standard.StandardMapping
+    version: int | None = None
 
     @property
     def ref(self):
+        if self.version is not None:
+            return f"{self.mapping.id}@v{self.version}"
         return f"{self.mapping.id}@{self.mapping.sha256[:12]}"
+
+
+def _published_standard_loader() -> dict[str, tuple[standard.StandardMapping, int | None]]:
+    """Prefer DB-published standard mappings; seamlessly fall back to shipped YAML files."""
+    try:
+        from .backend.service import published_standard_versions
+
+        db_loaded = published_standard_versions()
+        if db_loaded:
+            shipped_map = standard.shipped()
+            merged: dict[str, tuple[standard.StandardMapping, int | None]] = {
+                key: (item, None) for key, item in shipped_map.items()
+            }
+            for key, (item, ver, _sha) in db_loaded.items():
+                merged[key] = (item, ver)
+            return merged
+    except Exception:
+        pass
+    return {key: (item, None) for key, item in standard.shipped().items()}
 
 
 class StandardReader:
@@ -172,23 +194,98 @@ class StandardReader:
     """
 
     def __init__(
-        self, loader: Callable[[], Mapping[str, standard.StandardMapping]] | None = None
+        self,
+        loader: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
-        """``loader``: {id: mapping}; the mappings shipped with the app by default."""
-        self._loader = loader or standard.shipped
-        self._mappings = None
+        """``loader``: {id: mapping} or {id: (mapping, version)}; DB published + shipped by default."""
+        self._loader = loader or _published_standard_loader
+        self._mappings: dict[str, tuple[standard.StandardMapping, int | None]] | None = None
+
+    def _resolved(self) -> dict[str, tuple[standard.StandardMapping, int | None]]:
+        if self._mappings is None:
+            raw = self._loader()
+            resolved: dict[str, tuple[standard.StandardMapping, int | None]] = {}
+            for key, value in raw.items():
+                if isinstance(value, tuple):
+                    resolved[key] = (value[0], value[1])
+                else:
+                    resolved[key] = (value, None)
+            self._mappings = resolved
+        return self._mappings
+
+    def get(self, mapping_id: str) -> StandardSelection | None:
+        """Look up one standard mapping by id (e.g. ``huawei_yunshan``)."""
+        found = self._resolved().get(mapping_id)
+        return StandardSelection(found[0], found[1]) if found else None
 
     def select(self, device: Mapping[str, Any]) -> StandardSelection | None:
         """The one mapping for a device {"vendor", "platform"}, or None."""
-        if self._mappings is None:
-            self._mappings = self._loader()
         vendor = str(device.get("vendor") or "").casefold()
         found = [
-            item
-            for item in self._mappings.values()
+            StandardSelection(item, version)
+            for item, version in self._resolved().values()
             if item.vendor.casefold() == vendor and device.get("platform") in item.platforms
         ]
-        return StandardSelection(found[0]) if len(found) == 1 else None
+        return found[0] if len(found) == 1 else None
+
+    def match_device(
+        self,
+        *,
+        vendor: str | None = None,
+        model: str | None = None,
+        software: str | None = None,
+        modules: Iterable[str] = (),
+    ) -> StandardSelection | None:
+        """Match a device from standard RFC 8348 / OpenConfig identity and/or hello modules.
+
+        1. First tries identity matching against mappings whose ``vendor`` (or ``match.vendor_pattern``)
+           and optional ``model_pattern`` / ``software_pattern`` match the device-reported identity.
+        2. Falls back to matching ``match.module_pattern`` against hello-announced YANG modules.
+        Returns the unique matching ``StandardSelection``, or ``None`` if 0 or >1 match.
+        """
+        import re
+
+        mod_list = list(modules or ())
+        resolved = [
+            (item, ver)
+            for item, ver in self._resolved().values()
+            if item.vendor  # skip generic single-purpose helpers like openconfig_lldp
+        ]
+        # Pass 1: standard hardware/platform identity match
+        if vendor:
+            v_str = vendor.strip()
+            id_hits: list[StandardSelection] = []
+            for item, ver in resolved:
+                rules = item.match or {}
+                v_pat = rules.get("vendor_pattern")
+                if v_pat:
+                    if not re.search(v_pat, v_str, re.I):
+                        continue
+                elif item.vendor.casefold() != v_str.casefold():
+                    continue
+                if m_pat := rules.get("model_pattern"):
+                    if not model or not re.search(m_pat, model, re.I):
+                        continue
+                if s_pat := rules.get("software_pattern"):
+                    if not software or not re.search(s_pat, software, re.I):
+                        continue
+                if mod_pat := rules.get("module_pattern"):
+                    # If hello modules were observed, require module_pattern consistency too
+                    if mod_list and not any(re.search(mod_pat, m, re.I) for m in mod_list):
+                        continue
+                id_hits.append(StandardSelection(item, ver))
+            if len(id_hits) == 1:
+                return id_hits[0]
+        # Pass 2: hello module_pattern match
+        if mod_list:
+            mod_hits: list[StandardSelection] = []
+            for item, ver in resolved:
+                mod_pat = (item.match or {}).get("module_pattern")
+                if mod_pat and any(re.search(mod_pat, m, re.I) for m in mod_list):
+                    mod_hits.append(StandardSelection(item, ver))
+            if len(mod_hits) == 1:
+                return mod_hits[0]
+        return None
 
     def read(self, selection: StandardSelection, session, *, guard=None) -> dict[str, Any]:
         """{"records", "problems", "replies", "failed"}; a table the device refuses

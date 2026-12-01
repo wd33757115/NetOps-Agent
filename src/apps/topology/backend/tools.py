@@ -108,6 +108,17 @@ class Services(BaseModel):
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     observation_id: str
+    section: str | None = Field(
+        default="index",
+        max_length=128,
+        description="切片名：填 'index' 先看可用段落目录与大小，再按段落名（如 outputs.route）精准读取，避免超长截断",
+    )
+    max_chars: int | None = Field(
+        default=16000,
+        ge=100,
+        le=200000,
+        description="单次返回的最大字符数，默认 16000",
+    )
 
 
 TOOLS = [
@@ -120,44 +131,20 @@ TOOLS = [
         "终端自己配置的网关、掩码看不到，"
         "不能当作已证实；不在已采网络里的 IP（如互联网地址）返回 external 和 exits："
         "已采设备发往它的出口设备、出接口、下一跳和命中的路由，出口之外看不到；"
+        "若匹配用户在拓扑中人工登记的非采集设备（如仅 Web 管理的 WAF、负载均衡、IPS，或其 VIP/后端服务），"
+        "会附带 manual_nodes / behind_manual_services（含 Web 管理地址与备注，标明 basis=manual_declaration，不等于设备实采证据）；"
         "附依据与观测时间；只读，不登录设备，查不到即返回空，不代表终端不存在",
         Locate,
         lambda user, body: service.locate_current(user.user_id, body.query),
         evidence=True,
+        label="定位网络终端",
     ),
     Tool(
         "trace_path",
-        "候选转发路径推导：只在活跃拓扑（用户设为活跃的那个网络）的当前快照里，用设备本地网络实例、路由、邻接和接口状态，"
-        "推导 src→dst 与 dst→src 的候选设备、入/出接口和命中路由，附采集时间；"
-        "VRRP 主设备仅作为第一跳候选依据，终端自身网关配置未观察。"
-        "缺少下一跳邻接、终点 ARP、来源接入或唯一身份时返回 partial 和具体缺口；"
-        "仅同前缀不能证明二层可达，接口不可用则终止该分支。"
-        "经 MPLS VPN 或 VXLAN 三层 VNI 的路由按隧道端点在底层转发，"
-        "在对端按 RT 或 L3VNI 进入接收实例；"
-        "MPLS 每跳需观察到到端点的标签，VXLAN 入口需观察到隧道 Up。"
-        "同一地址在多个 VPN 中重复时，用 src_vrf/dst_vrf 指定实例，否则各实例都作为候选。"
-        "complete 表示这套推导所需的观测证据齐备，不是数据面实测成功；"
-        "每跳按设备自己的 ACL 规则检查入接口和出接口上绑定的 IPv4 ACL：被拒绝时该路径以 "
-        "denied_in/denied_out 结束并给出 ACL 名、规则序号（default 表示末尾的默认动作）"
-        "和该规则匹配的条件 entry（protocol 为 IP 协议号，matches 为采集时的命中计数），"
-        "所有路径都被拒绝时该方向为 blocked；规则要看的字段没给（如端口）或有判断不了的条件时"
-        "记 filter_undetermined 并写明缺什么，此时补上 protocol/dst_port 再查；"
-        "反方向按应答报文检查（TCP 带 ACK，ICMP 为 echo-reply）；接口在安全域里时记 "
-        "security_policy_not_evaluated，域间策略需到设备上看；隧道内（MPLS/VXLAN）不检查核心 ACL；"
-        "跳上 not_observed 列出该设备没完整采到的 ACL/绑定/安全域/策略路由/NAT 表，不等于没有；"
-        "其中 ACL、NAT、策略路由表没采到时该跳记 policy_not_computed，"
-        "该方向因此不会是 complete，这台设备上有没有过滤或转换不知道，需要上设备看。"
-        "NAT 按设备自己的规则计算：报文进入接口时做目的 NAT（端口映射、静态映射），离开接口时做源 NAT，"
-        "跳上 translations 给出转换前后的地址和端口，之后的 ACL 和路由按转换后的地址；"
-        "转成地址池时具体地址未知（nat_address_unknown），规则判断不了时记 nat_undetermined；"
-        "去程做了转换时，反方向是从转换后的目的回到转换后的源、在原设备原接口按会话还原，"
-        "不是独立反查。源地址不在已采网络里（如互联网）时，按设备回送它的出口推断进入点，"
-        "记 external_entry_assumed。没采到 NAT 规则的设备仍只标 nat_may_translate。"
-        "入接口绑定策略路由（policy_may_redirect）的跳带缺口、该方向为 partial，缺口给出设备、"
-        "接口和策略名：路径仍是路由表推导的，策略内容未计算，需到该设备查看该策略是否匹配这条流量、"
-        "把它改到哪里；"
-        "未检查二层设备上的 ACL 和二层转发规则。"
-        "现场不一致也可能源于覆盖或推导限制；只读，不登录设备。",
+        "候选转发路径推导：在活跃拓扑的当前快照中，用本地网络实例、路由、邻接、接口状态及已采到的二层 VLAN、MPLS/VXLAN、NAT、IPv4 ACL 和防火墙域间安全策略，推导 src→dst 与 dst→src 的候选跳点、入/出接口与命中规则（附采集时间）。"
+        "多 VPN 复用地址时用 src_vrf/dst_vrf 指定实例；规则看协议/端口时需填 protocol/src_port/dst_port，否则返回 undetermined。"
+        "complete 仅表示快照推导证据齐备，不等于数据面实测成功；缺邻接、缺表项、策略路由、地址池 NAT 或人工串接设备会标 partial 并列出具体缺口（详细状态码判读见 network-diagnosis 技能）。"
+        "只读，不登录设备。",
         Trace,
         lambda user, body: _path_view(
             service.trace_current(
@@ -174,6 +161,7 @@ TOOLS = [
             )
         ),
         evidence=True,
+        label="计算网络路径",
     ),
     Tool(
         "vpn_services",
@@ -187,6 +175,7 @@ TOOLS = [
         Services,
         lambda user, body: service.services_current(user.user_id),
         evidence=True,
+        label="查询 VPN 服务视图",
     ),
     Tool(
         "read_run",
@@ -194,12 +183,16 @@ TOOLS = [
         Read,
         lambda user, body: service.read(user.user_id, body.run_id),
         evidence=True,
+        label="查询拓扑采集任务",
     ),
     Tool(
         "read_evidence",
-        "查询本人拓扑观测的原始命令证据",
+        "查询本人拓扑观测的原始命令/NETCONF 证据；默认先返回段落索引（section='index'），再按段落名切片读取",
         Evidence,
-        lambda user, body: service.evidence(user.user_id, body.observation_id),
+        lambda user, body: service.evidence(
+            user.user_id, body.observation_id, section=body.section, max_chars=body.max_chars
+        ),
         evidence=True,
+        label="阅读拓扑采集证据",
     ),
 ]

@@ -866,3 +866,41 @@ def test_the_nat_section_renders_a_zone_policy_with_its_pool(converted):
     ]
     assert built["metadata"]["policy_types"] == {"1": "napt44", "2": "napt44"}
     assert built["metadata"]["zone_policies"]["conditions"]["2"]["source_zones"] == ["trust"]
+
+
+def test_security_policy_address_and_service_sets_convert_cleanly(mapping):
+    sp_xml = (FIXTURES / "usg-security-policy.xml").read_text(encoding="utf-8")
+    as_xml = (FIXTURES / "usg-address-set.xml").read_text(encoding="utf-8")
+    ss_xml = (FIXTURES / "usg-service-set.xml").read_text(encoding="utf-8")
+    records, problems = standard.convert(
+        mapping,
+        {
+            "security-policy-rule": [sp_xml],
+            "security-policy-source": [sp_xml],
+            "security-policy-destination": [sp_xml],
+            "security-policy-service": [sp_xml],
+            "security-policy-default": [sp_xml],
+            "address-set-entry": [as_xml],
+            "service-set-item": [ss_xml],
+        },
+    )
+    assert problems == []
+    rules = {r["name"]: r for r in records["security-policy-rule"]}
+    assert set(rules) == {"ospf", "nay-any", "probe-deny-http", "probe-permit-sets"}
+    for rule in rules.values():
+        assert not rule.get("unread"), rule
+    assert rules["probe-deny-http"]["action"] == "deny"
+    assert rules["probe-deny-http"]["source-zone"] == ["trust"]
+    assert rules["probe-deny-http"]["destination-zone"] == ["untrust"]
+    assert rules["probe-permit-sets"]["source-address-object"] == ["probe-clients"]
+    assert set(rules["probe-permit-sets"]["service-object"]) == {"icmp", "probe-web"}
+    assert records["security-policy-source"] == [{"rule": "probe-deny-http", "prefix": "10.1.10.0/24"}]
+    assert records["security-policy-destination"] == [{"rule": "probe-deny-http", "prefix": "203.0.113.1/32"}]
+    assert records["security-policy-service"] == [
+        {"rule": "probe-deny-http", "protocol": "tcp", "source-port": "0-65535", "dest-port": "80"}
+    ]
+    assert records["security-policy-default"] == [{"action": "deny", "hit-count": 0}]
+    assert records["address-set-entry"] == [{"object": "probe-clients", "prefix": "10.1.10.0/24"}]
+    web_items = [r for r in records["service-set-item"] if r["object"] == "probe-web"]
+    assert [(r["protocol"], r["dest-port"]) for r in web_items] == [(6, "80"), (6, "443")]
+

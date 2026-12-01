@@ -427,14 +427,18 @@ function Page() {
 
   // 生成基线（从发现快照重建）并落库；重灌按钮与首载共用。
   const buildBaseline = async (network: { id: string; current_snapshot: string }) => {
-    const { data: graph } = await api.get<Graph>(`/apps/topology/snapshots/${network.current_snapshot}`)
+    const { data: graph } = await api.get<Graph>(`/apps/topology/snapshots/${network.current_snapshot}`, {
+      params: { view: 'canvas' },
+    })
     const { data: runs } = await api.get<{ id: string; snapshot_id: string | null }[]>(
       `/apps/topology/networks/${network.id}/runs`,
     )
     const run = runs.find(r => r.snapshot_id === network.current_snapshot)
     const modelByAddress = new Map<string, string>()
     if (run) {
-      const { data: runRead } = await api.get<RunRead>(`/apps/topology/runs/${run.id}`)
+      const { data: runRead } = await api.get<RunRead>(`/apps/topology/runs/${run.id}`, {
+        params: { view: 'canvas' },
+      })
       for (const target of runRead.targets) {
         const model = target.platform?.identity?.model
         if (target.address && model) modelByAddress.set(target.address, model)
@@ -464,8 +468,20 @@ function Page() {
     let alive = true
     ;(async () => {
       try {
+        const query = new URLSearchParams(window.location.search)
+        const requestedNetworkId = query.get('network_id')
+        const requestedHighlight = (query.get('highlight') || '')
+          .split(',')
+          .map(item => item.trim())
+          .filter(Boolean)
+        if (requestedHighlight.length) {
+          highlightRef.current = requestedHighlight
+        }
         const { data: networks } = await api.get<NetworkRow[]>('/apps/topology/networks')
-        const network = networks.find(n => n.active) || networks[0]
+        const network =
+          (requestedNetworkId && networks.find(n => n.id === requestedNetworkId)) ||
+          networks.find(n => n.active) ||
+          networks[0]
         if (!alive) return
         if (!network?.current_snapshot) {
           setError('活跃网络还没有快照：先在拓扑发现应用里完成一次发现。')

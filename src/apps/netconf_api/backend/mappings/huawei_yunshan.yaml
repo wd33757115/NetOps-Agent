@@ -9,6 +9,8 @@
 # with "../" steps up to it.
 vendor: Huawei
 platforms: [vrp]
+match:
+  module_pattern: '^huawei-(?:ifm|ip|arp|routing|l3vpn)$'
 namespace: urn:huawei:yang:huawei-ifm
 namespaces:
   ip: urn:huawei:yang:huawei-ip
@@ -23,10 +25,14 @@ namespaces:
   ospf: urn:huawei:yang:huawei-ospfv2
   lacp: urn:huawei:yang:huawei-lacp
   vlan: urn:huawei:yang:huawei-vlan
+  sys: urn:huawei:yang:huawei-system
   mac: urn:huawei:yang:huawei-mac
   nat: urn:huawei:yang:huawei-nat-policy
   acl: urn:huawei:yang:huawei-acl
   nata: urn:huawei:yang:huawei-nat-address-group
+  secp: urn:huawei:yang:huawei-security-policy
+  aset: urn:huawei:yang:huawei-address-set
+  sset: urn:huawei:yang:huawei-service-set
 tables:
   interface:  # ietf-interfaces (RFC 8343)
     path: ifm/interfaces/interface
@@ -313,3 +319,95 @@ tables:
       mode: mode  # the device writes "pat"/"no-pat"/"full-cone"
       start-address: {leaf: sections/section/start-ip, convert: address}
       end-address: {leaf: sections/section/end-ip, convert: address}
+
+  # --- Zone-based firewall security policies, address-sets & service-sets (USG6306F, 2026-11-28) ---
+  security-policy-rule:
+    path: secp:security-policy/rules/rule
+    # Any unmapped match condition (time-range, application, user, address-range, etc.) stays
+    # in unread so the evaluator marks the rule undetermined instead of guessing.
+    ignore:
+      - description
+      - first-hit-time
+      - last-hit-time
+      - policy-log-enable
+      - traffic-log-enable
+      - session-log-enable
+      - session-aging-time
+      - traffic-metadata-enable
+      # Read by the child tables below, one row per item.
+      - source-address/address-ipv4s/address-ipv4/ipv4
+      - source-address/address-ipv4s/address-ipv4/mask
+      - destination-address/address-ipv4s/address-ipv4/ipv4
+      - destination-address/address-ipv4s/address-ipv4/mask
+      - service/service-items/protocol-and-ports/protocol-and-port/protocol
+      - service/service-items/protocol-and-ports/protocol-and-port/source-port
+      - service/service-items/protocol-and-ports/protocol-and-port/dest-port
+    fields:
+      name: name
+      enabled: {leaf: enable, codes: {"true": true, "false": false}}
+      action: {leaf: action, codes: {permit: permit, deny: deny}}
+      hit-count: {leaf: hit-count, convert: integer}
+      source-zone: {leaf: source-zone, list: true}
+      destination-zone: {leaf: destination-zone, list: true}
+      source-address-object: {leaf: source-address/address-object, list: true}
+      destination-address-object: {leaf: destination-address/address-object, list: true}
+      service-object: {leaf: service/service-object, list: true}
+
+  security-policy-source:
+    path: secp:security-policy/rules/rule/source-address/address-ipv4s/address-ipv4
+    fields:
+      rule: ../../../name
+      prefix: {format: "{ipv4}/{mask}", convert: prefix}
+
+  security-policy-destination:
+    path: secp:security-policy/rules/rule/destination-address/address-ipv4s/address-ipv4
+    fields:
+      rule: ../../../name
+      prefix: {format: "{ipv4}/{mask}", convert: prefix}
+
+  security-policy-service:
+    path: secp:security-policy/rules/rule/service/service-items/protocol-and-ports/protocol-and-port
+    fields:
+      rule: ../../../../name
+      protocol: protocol
+      source-port: source-port
+      dest-port: dest-port
+
+  security-policy-default:
+    path: secp:security-policy/default-rule
+    fields:
+      action: {leaf: action, codes: {"true": permit, "false": deny}}
+      hit-count: {leaf: hit-count, convert: integer}
+
+  address-set-entry:
+    path: aset:address-set/address-objects/address-object/elements/element
+    ignore: [elem-id]
+    fields:
+      object: ../../name
+      prefix: {format: "{address-ipv4}/{mask}", convert: prefix}
+
+  service-set-item:
+    path: sset:service-set/service-objects/service-object/items/item
+    ignore: [id]
+    fields:
+      object: ../../name
+      protocol: {leaf: proto-id, convert: integer}
+      source-port: source-port
+      dest-port: dest-port
+      icmp-type: {leaf: icmp-type-number, convert: integer}
+      icmp-code: {leaf: icmp-code-number, convert: integer}
+
+  platform-component:  # RFC 8348 fallback (when openconfig-platform omits chassis/version)
+    path: sys:system/system-info
+    fields:
+      name: sys-name
+      class: {leaf: product-name, exists: chassis}
+      mfg-name: {leaf: product-name, exists: Huawei}
+      model-name:
+        - {leaf: hardware-model, when: {leaf: product-name, in: ["USG"]}}
+        - product-name
+      software-rev:
+        - {format: "{platform-name} {product-version}"}
+        - product-version
+      hardware-rev: hardware-model
+      serial-number: {leaf: esn, none: ['\0', "0", ""]}

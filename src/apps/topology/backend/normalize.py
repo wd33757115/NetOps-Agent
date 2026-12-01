@@ -137,13 +137,104 @@ def rfc8345(graph):
     }
 
 
+def _node_label(graph, node_id):
+    for item in graph.get("nodes", []):
+        if item.get("id") == node_id:
+            return item.get("name") or item.get("address") or node_id
+    return node_id
+
+
+def _field_changes(old, new, fields):
+    return [
+        {"field": field, "before": old.get(field), "after": new.get(field)}
+        for field in fields
+        if old.get(field) != new.get(field)
+    ]
+
+
 def diff(before, after):
     result = {}
+    node_fields = ("name", "address", "identity_status", "freshness", "members", "subnets")
+    link_fields = ("label", "state", "available", "freshness", "direction", "link_type", "ends")
+    details = {}
     for kind in ("nodes", "links"):
         old, new = ({x["id"]: x for x in g.get(kind, [])} for g in (before, after))
-        result[kind] = {
-            "added": sorted(new.keys() - old.keys()),
-            "removed": sorted(old.keys() - new.keys()),
-            "changed": sorted(key for key in old.keys() & new.keys() if old[key] != new[key]),
-        }
+        added = sorted(new.keys() - old.keys())
+        removed = sorted(old.keys() - new.keys())
+        changed = sorted(key for key in old.keys() & new.keys() if old[key] != new[key])
+        result[kind] = {"added": added, "removed": removed, "changed": changed}
+        if kind == "nodes":
+            details["node_details"] = {
+                "added": [
+                    {
+                        "id": key,
+                        "name": new[key].get("name"),
+                        "address": new[key].get("address"),
+                        "identity_status": new[key].get("identity_status"),
+                    }
+                    for key in added
+                ],
+                "removed": [
+                    {
+                        "id": key,
+                        "name": old[key].get("name"),
+                        "address": old[key].get("address"),
+                        "identity_status": old[key].get("identity_status"),
+                    }
+                    for key in removed
+                ],
+                "changed": [
+                    {
+                        "id": key,
+                        "name": new[key].get("name") or old[key].get("name"),
+                        "address": new[key].get("address") or old[key].get("address"),
+                        "changes": _field_changes(old[key], new[key], node_fields),
+                    }
+                    for key in changed
+                ],
+            }
+        else:
+            details["link_details"] = {
+                "added": [
+                    {
+                        "id": key,
+                        "source": _node_label(after, new[key].get("source")),
+                        "target": _node_label(after, new[key].get("target")),
+                        "label": new[key].get("label"),
+                        "state": new[key].get("state"),
+                        "available": new[key].get("available"),
+                    }
+                    for key in added
+                ],
+                "removed": [
+                    {
+                        "id": key,
+                        "source": _node_label(before, old[key].get("source")),
+                        "target": _node_label(before, old[key].get("target")),
+                        "label": old[key].get("label"),
+                        "state": old[key].get("state"),
+                        "available": old[key].get("available"),
+                    }
+                    for key in removed
+                ],
+                "changed": [
+                    {
+                        "id": key,
+                        "source": _node_label(after, new[key].get("source")),
+                        "target": _node_label(after, new[key].get("target")),
+                        "label": new[key].get("label") or old[key].get("label"),
+                        "changes": _field_changes(old[key], new[key], link_fields),
+                    }
+                    for key in changed
+                ],
+            }
+    result["summary"] = {
+        "nodes_added": len(result["nodes"]["added"]),
+        "nodes_removed": len(result["nodes"]["removed"]),
+        "nodes_changed": len(result["nodes"]["changed"]),
+        "links_added": len(result["links"]["added"]),
+        "links_removed": len(result["links"]["removed"]),
+        "links_changed": len(result["links"]["changed"]),
+    }
+    result.update(details)
     return result

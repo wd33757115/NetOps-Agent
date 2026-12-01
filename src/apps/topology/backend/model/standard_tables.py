@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .device_state import INTERFACE_TYPES
+from .security_policy import WELL_KNOWN_SERVICES, parse_port_range, parse_protocol
 from .standard_trees import IF, OC_LLDP, device_tree, openconfig_lldp_section
 
 KINDS = {identity: kind for kind, identity in INTERFACE_TYPES.items()}
@@ -43,6 +44,7 @@ def builder_rows(records, platform):
     rows = {}
     device = device_tree(records, platform)["tree"][IF]["interface"]
     if "interface" in records:
+        by_name = {r["name"]: r for r in records["interface"] if r.get("name")}
         rows["interfaces"] = [
             {
                 "ifname": entry["name"],
@@ -54,6 +56,16 @@ def builder_rows(records, platform):
                     else {}
                 ),
                 **({"description": entry["description"]} if "description" in entry else {}),
+                **(
+                    {"parent_interface": by_name[entry["name"]]["parent-interface"]}
+                    if by_name.get(entry["name"], {}).get("parent-interface")
+                    else {}
+                ),
+                **(
+                    {"outer_vlan_id": by_name[entry["name"]]["outer-vlan-id"]}
+                    if by_name.get(entry["name"], {}).get("outer-vlan-id") is not None
+                    else {}
+                ),
             }
             for entry in device
         ]
@@ -376,6 +388,119 @@ def zone_rows(records):
         rows["nat_rules"] = [*pool_rows, *found]
         # Policy rules apply by zone: there is no interface binding to observe.
         rows["nat_bindings"] = []
+    if "security-policy-rule" in records or "security-policy-default" in records:
+        addr_objects, addr_unsupported = defaultdict(list), defaultdict(list)
+        for entry in records.get("address-set-entry", []):
+            obj = entry.get("object")
+            if not obj:
+                continue
+            if entry.get("prefix"):
+                addr_objects[obj].append(entry["prefix"])
+            if flags := _flagged(entry):
+                addr_unsupported[obj].extend(flags)
+        svc_objects, svc_unsupported = defaultdict(list), defaultdict(list)
+        for item in records.get("service-set-item", []):
+            obj = item.get("object")
+            if not obj:
+                continue
+            parsed = {}
+            proto = parse_protocol(item.get("protocol"))
+            if proto is not None:
+                parsed["protocol"] = proto
+            if (sp := parse_port_range(item.get("source-port"))) and sp != [0, 65535]:
+                parsed["src_ports"] = sp
+            if (dp := parse_port_range(item.get("dest-port"))) and dp != [0, 65535]:
+                parsed["dst_ports"] = dp
+            if item.get("icmp-type") is not None:
+                parsed["icmp"] = [item["icmp-type"], item.get("icmp-code")]
+            if parsed:
+                svc_objects[obj].append(parsed)
+            if flags := _flagged(item):
+                svc_unsupported[obj].extend(flags)
+        sp_sources, sp_dests, sp_services = defaultdict(list), defaultdict(list), defaultdict(list)
+        for row in records.get("security-policy-source", []):
+            if "rule" in row and "prefix" in row:
+                sp_sources[row["rule"]].append(row["prefix"])
+        for row in records.get("security-policy-destination", []):
+            if "rule" in row and "prefix" in row:
+                sp_dests[row["rule"]].append(row["prefix"])
+        for row in records.get("security-policy-service", []):
+            if "rule" not in row:
+                continue
+            parsed = {}
+            proto = parse_protocol(row.get("protocol"))
+            if proto is not None:
+                parsed["protocol"] = proto
+            if (sp := parse_port_range(row.get("source-port"))) and sp != [0, 65535]:
+                parsed["src_ports"] = sp
+            if (dp := parse_port_range(row.get("dest-port"))) and dp != [0, 65535]:
+                parsed["dst_ports"] = dp
+            if parsed:
+                sp_services[row["rule"]].append(parsed)
+        policies = []
+        for index, record in enumerate(records.get("security-policy-rule", [])):
+            name = record.get("name")
+            if not name:
+                continue
+            unsupported = _flagged(record)
+            sources = list(sp_sources.get(name, []))
+            for obj in record.get("source-address-object", []):
+                if obj in addr_objects:
+                    sources.extend(addr_objects[obj])
+                    unsupported.extend(addr_unsupported.get(obj, []))
+                else:
+                    unsupported.append(f"address_object:{obj}")
+            dests = list(sp_dests.get(name, []))
+            for obj in record.get("destination-address-object", []):
+                if obj in addr_objects:
+                    dests.extend(addr_objects[obj])
+                    unsupported.extend(addr_unsupported.get(obj, []))
+                else:
+                    unsupported.append(f"address_object:{obj}")
+            services = list(sp_services.get(name, []))
+            has_any_service = False
+            for obj in record.get("service-object", []):
+                key = str(obj).strip().lower()
+                if obj in svc_objects:
+                    services.extend(svc_objects[obj])
+                    unsupported.extend(svc_unsupported.get(obj, []))
+                elif key in WELL_KNOWN_SERVICES:
+                    if not WELL_KNOWN_SERVICES[key]:
+                        has_any_service = True
+                    else:
+                        services.extend(WELL_KNOWN_SERVICES[key])
+                else:
+                    unsupported.append(f"service_object:{obj}")
+            if has_any_service:
+                services = []
+            rule = {
+                "name": name,
+                "order": index,
+                "enabled": record.get("enabled", True),
+                "action": record.get("action"),
+                "source_zones": record.get("source-zone", []),
+                "destination_zones": record.get("destination-zone", []),
+                "sources": sources,
+                "destinations": dests,
+                "services": services,
+                "non_standard": "zone-based security policy: no finalized IETF zone-policy model",
+            }
+            if record.get("hit-count") is not None:
+                rule["hit_count"] = record["hit-count"]
+            if unsupported:
+                rule["unsupported"] = sorted(set(unsupported))
+            policies.append(rule)
+        rows["security_policies"] = policies
+        defaults = records.get("security-policy-default", [])
+        if defaults and defaults[0].get("action") in {"permit", "deny"}:
+            rows["security_policy_default"] = {
+                "action": defaults[0]["action"],
+                **(
+                    {"hit_count": defaults[0]["hit-count"]}
+                    if defaults[0].get("hit-count") is not None
+                    else {}
+                ),
+            }
     return rows
 
 

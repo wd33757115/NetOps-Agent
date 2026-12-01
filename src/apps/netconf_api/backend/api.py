@@ -78,3 +78,95 @@ def trials(
 @router.get("/trials/{trial_id}")
 def read_trial(trial_id: str, actor=Depends(user)):
     return service.read_trial(actor, trial_id)
+
+
+# --- Standard Mappings (Digital Twin) & YANG Schema Explorer ---------------------------
+
+
+@router.get("/standard-mappings/catalog")
+def standard_catalog(actor=Depends(user)):
+    return service.standard_catalog()
+
+
+@router.get("/standard-mappings")
+def list_standard_mappings(actor=Depends(user)):
+    return service.list_standard_mappings(actor)
+
+
+@router.get("/standard-mappings/{mapping_id}")
+def read_standard_mapping(mapping_id: str, actor=Depends(user)):
+    return service.read_standard_mapping(actor, mapping_id)
+
+
+@router.get("/standard-mappings/{mapping_id}/versions/{version}")
+def read_standard_mapping_version(mapping_id: str, version: int, actor=Depends(user)):
+    return service.read_standard_mapping_version(actor, mapping_id, version)
+
+
+@router.put("/standard-mappings/{mapping_id}/draft")
+def save_standard_draft(mapping_id: str, payload: service.StandardDraft, actor=Depends(user)):
+    return service.save_standard_draft(actor, mapping_id, payload)
+
+
+@router.post("/standard-mappings/{mapping_id}/discard")
+def discard_standard_draft(mapping_id: str, payload: service.Discard, actor=Depends(user)):
+    return service.discard_standard_draft(actor, mapping_id, payload)
+
+
+@router.post("/standard-mappings/{mapping_id}/publish")
+def publish_standard_mapping(mapping_id: str, payload: service.Publish, actor=Depends(user)):
+    return service.publish_standard_mapping(actor, mapping_id, payload)
+
+
+@router.post("/standard-mappings/{mapping_id}/trial")
+def trial_standard_mapping(
+    mapping_id: str, payload: service.StandardTrialRequest, actor=Depends(user)
+):
+    return service.trial_standard_mapping(actor, mapping_id, payload)
+
+
+@router.delete("/standard-mappings/{mapping_id}")
+def delete_standard_mapping(mapping_id: str, actor=Depends(user)):
+    return service.delete_standard_mapping(actor, mapping_id)
+
+
+@router.get("/standard-mappings/{mapping_id}/export")
+def export_standard_mapping(
+    mapping_id: str, draft: bool = False, actor=Depends(user)
+):
+    return service.export_standard_mapping(actor, mapping_id, draft=draft)
+
+
+@router.post("/standard-mappings/import")
+def import_standard_mapping(payload: service.StandardImportRequest, actor=Depends(user)):
+    return service.import_standard_mapping(actor, payload)
+
+
+@router.post("/standard-mappings/sample-leaves")
+def sample_leaves(payload: service.SampleLeavesRequest, actor=Depends(user)):
+    return service.sample_leaves(actor, payload)
+
+
+@router.post("/devices/{device_id}/schema")
+def device_schema(device_id: str, payload: service.SchemaRequest, actor=Depends(user)):
+    return service.read_device_schema(actor, device_id, payload)
+
+
+@router.get("/default-login")
+def default_login(actor=Depends(user)):
+    return service.default_login_status(actor)
+
+
+@router.post("/probe")
+def probe(payload: service.ProbeRequest, actor=Depends(user)):
+    return service.probe_address(actor, payload)
+
+
+@router.post("/browse")
+def browse_direct(payload: service.DirectBrowseRequest, actor=Depends(user)):
+    return service.browse_direct(actor, payload)
+
+
+@router.post("/schema")
+def schema_direct(payload: service.DirectSchemaRequest, actor=Depends(user)):
+    return service.read_schema_direct(actor, payload)

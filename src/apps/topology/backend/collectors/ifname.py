@@ -48,18 +48,42 @@ class InterfaceName:
         return self.recognized and self.kind in {"ethernet", "mgmt"} and "." not in self.name
 
 
+@lru_cache(maxsize=1)
+def _compiled_dialects():
+    """{dialect: ((canonical prefix, kind, compiled_regex), ...)}."""
+    compiled = {}
+    for dialect, rows in dialects().items():
+        compiled[dialect] = tuple(
+            (
+                canonical,
+                kind,
+                re.compile(
+                    r"(?:"
+                    + "|".join(re.escape(alias) for alias in aliases)
+                    + r")([0-9]+(?:/[0-9]+)*(?:\.[0-9]+)?)",
+                    re.I | re.ASCII,
+                ),
+            )
+            for canonical, kind, aliases in rows
+        )
+    return compiled
+
+
+@lru_cache(maxsize=65536)
+def _normalize_cached(raw: str, dialect_key: str) -> InterfaceName:
+    text = raw.strip(" ")
+    for canonical, kind, pattern in _compiled_dialects().get(dialect_key, ()):
+        match = pattern.fullmatch(text)
+        if match:
+            # Do not erase leading zeroes or lane identifiers; no evidence they are equivalent.
+            return InterfaceName(raw, canonical + match.group(1), kind, True)
+    return InterfaceName(raw, text, "unknown", False)
+
+
 def normalize_ifname(raw, platform):
     if not isinstance(raw, str) or not raw.strip() or len(raw) > 256:
         raise ValueError("invalid interface name")
     if any(ord(char) < 32 or ord(char) == 127 for char in raw):
         raise ValueError("control character in interface name")
-    text = raw.strip(" ")
-    for canonical, kind, aliases in dialects().get(cli(platform) or platform, ()):
-        for alias in aliases:
-            match = re.fullmatch(
-                re.escape(alias) + r"([0-9]+(?:/[0-9]+)*(?:\.[0-9]+)?)", text, re.I | re.ASCII
-            )
-            if match:
-                # Do not erase leading zeroes or lane identifiers; no evidence they are equivalent.
-                return InterfaceName(raw, canonical + match.group(1), kind, True)
-    return InterfaceName(raw, text, "unknown", False)
+    dialect_key = cli(platform) or (platform or "")
+    return _normalize_cached(raw, dialect_key)

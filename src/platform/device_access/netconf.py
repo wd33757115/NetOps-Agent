@@ -24,6 +24,7 @@ NETCONF_PORT = 830
 BASE = "urn:ietf:params:xml:ns:netconf:base:1.0"
 BASE_1_0 = "urn:ietf:params:netconf:base:1.0"
 BASE_1_1 = "urn:ietf:params:netconf:base:1.1"
+MONITORING = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
 END_OF_MESSAGE = b"]]>]]>"
 MAX_FILTER_BYTES = 64 * 1024
 SOURCES = frozenset({"running", "candidate", "startup"})
@@ -66,7 +67,7 @@ class NetconfSession:
         self.chunked = False
         self.message_id = 0
         self.usable = True
-        self._buffer = b""
+        self._buffer = bytearray()
 
     # --- framing (RFC 6242) -------------------------------------------------------
 
@@ -81,37 +82,44 @@ class NetconfSession:
             raise DeviceAccessError("timeout", "NETCONF reply was not received before timeout") from None
         if not chunk:
             raise DeviceAccessError("connection_closed", "NETCONF channel closed before the reply")
-        self._buffer += chunk
+        self._buffer.extend(chunk)
         if len(self._buffer) > self.profile.max_output_bytes:
             raise DeviceAccessError("output_limit", "NETCONF reply exceeds the byte limit")
 
     def _read_message(self, timeout):
         deadline = time.monotonic() + timeout
         if not self.chunked:
-            while END_OF_MESSAGE not in self._buffer:
+            while True:
+                idx = self._buffer.find(END_OF_MESSAGE)
+                if idx != -1:
+                    message = bytes(self._buffer[:idx])
+                    del self._buffer[: idx + len(END_OF_MESSAGE)]
+                    return message
                 self._recv(deadline)
-            message, _, self._buffer = self._buffer.partition(END_OF_MESSAGE)
-            return message
         # Chunked: "\n#<size>\n<data>" repeated, then "\n##\n" ends the message.
-        message = b""
+        chunks = []
+        total_len = 0
         while True:
-            while not (self._buffer.startswith(b"\n#") and b"\n" in self._buffer[2:]):
-                if len(self._buffer) >= 2 and not self._buffer.startswith(b"\n#"):
+            while True:
+                if len(self._buffer) >= 2 and self._buffer[:2] != b"\n#":
                     raise DeviceAccessError("output_incomplete", "NETCONF chunk framing is invalid")
+                end = self._buffer.find(b"\n", 2) if len(self._buffer) >= 3 else -1
+                if end != -1:
+                    break
                 self._recv(deadline)
-            end = self._buffer.index(b"\n", 2)
-            header = self._buffer[2:end]
+            header = bytes(self._buffer[2:end])
             if header == b"#":
-                self._buffer = self._buffer[end + 1 :]
-                return message
+                del self._buffer[: end + 1]
+                return b"".join(chunks)
             if not header.isdigit() or not 0 < int(header) <= 4294967295:
                 raise DeviceAccessError("output_incomplete", "NETCONF chunk framing is invalid")
             start, size = end + 1, int(header)
             while len(self._buffer) < start + size:
                 self._recv(deadline)
-            message += self._buffer[start : start + size]
-            self._buffer = self._buffer[start + size :]
-            if len(message) > self.profile.max_output_bytes:
+            chunks.append(bytes(self._buffer[start : start + size]))
+            del self._buffer[: start + size]
+            total_len += size
+            if total_len > self.profile.max_output_bytes:
                 raise DeviceAccessError("output_limit", "NETCONF reply exceeds the byte limit")
 
     def _send(self, text):
@@ -157,7 +165,37 @@ class NetconfSession:
         )
         return self._rpc("get-config", body, text, timeout)
 
-    def _rpc(self, name, body, subtree, timeout):
+    def get_schema(self, identifier, *, version=None, format="yang", timeout=60):
+        """RFC 6022 <get-schema> read-only YANG module download; returns schema text."""
+        import re
+
+        if not isinstance(identifier, str) or not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", identifier.strip()
+        ):
+            raise DeviceAccessError("invalid_request", "非法的 YANG 模块标识")
+        ident = identifier.strip()
+        parts = [f"<identifier>{ident}</identifier>"]
+        if version is not None and str(version).strip():
+            ver = str(version).strip()
+            if not re.fullmatch(r"[0-9A-Za-z_.-]{1,32}", ver):
+                raise DeviceAccessError("invalid_request", "非法的 YANG 版本号")
+            parts.append(f"<version>{ver}</version>")
+        if format:
+            fmt = str(format).strip()
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", fmt):
+                raise DeviceAccessError("invalid_request", "非法的 Schema 格式")
+            parts.append(f"<format>{fmt}</format>")
+        body = f'<get-schema xmlns="{MONITORING}">{"".join(parts)}</get-schema>'
+        return self._rpc(
+            "get-schema",
+            body,
+            f"get-schema:{ident}@{version or ''}",
+            timeout,
+            data_tag=f"{{{MONITORING}}}data",
+            extract_text=True,
+        )
+
+    def _rpc(self, name, body, subtree, timeout, *, data_tag=None, extract_text=False):
         if not self.usable:
             raise DeviceAccessError("connection_closed", "NETCONF session is no longer usable")
         self.message_id += 1
@@ -181,8 +219,14 @@ class NetconfSession:
             error = rpc_error(reply)
             if error:
                 raise DeviceAccessError("netconf_rpc_error", error[:500])
-            data = reply.find(f"{{{BASE}}}data")
-            text = ElementTree.tostring(data, encoding="unicode") if data is not None else ""
+            tag = data_tag or f"{{{BASE}}}data"
+            data = reply.find(tag)
+            if data is None and data_tag is not None:
+                data = reply.find(f"{{{BASE}}}data")
+            if extract_text:
+                text = (data.text or "") if data is not None else ""
+            else:
+                text = ElementTree.tostring(data, encoding="unicode") if data is not None else ""
         except Exception as exc:
             if failure_code(exc) != "netconf_rpc_error":
                 self.usable = False  # only a well-framed <rpc-error> leaves the stream in step

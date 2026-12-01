@@ -28,6 +28,7 @@ from src.platform.device_access.drivers.paramiko_driver import ParamikoDriver
 from src.platform.device_access.security import CredentialStore
 
 from . import issues, logins, storage
+from .cache import SNAPSHOT_CACHE, CompiledSnapshot
 from .collectors.collect import collect_node, command_allowlist, scope_base, scoped_command
 from .collectors.families import discovery_families
 from .collectors.identify import TopologyDiscoveryPlan as DiscoveryPlan
@@ -36,15 +37,19 @@ from .logins import DOMAIN
 from .model.builder import build_topology_layers, device_node_ids
 from .model.standard_tables import builder_rows
 from .model.l2_forwarding import analyse as analyse_l2_forwarding
+from .model.manual_overlay import annotate_locate, annotate_trace, overlay_graph
 from .model.path import locate_with_exits as locate_in
 from .model.path import trace as trace_in
 from .model.protocols import adjacencies as protocol_adjacencies
+from .model.route_table import route_tables, standard_records
+from .model.route_table import routes as tree_routes
 from .model.services import project_services
 from .model.snapshot_state import enrich_snapshot_state
 from .model.view import canvas
 from .models import (
     Alias,
     Link,
+    ManualNode,
     Network,
     Node,
     Observation,
@@ -71,6 +76,7 @@ POLICY_FACTS = frozenset(
         "acl_rules",
         "acl_bindings",
         "security_zones",
+        "security_policies",
     }
 )
 TOPOLOGY_FACTS = (
@@ -109,12 +115,75 @@ TOPOLOGY_FACTS = (
     "acl_rules",
     "acl_bindings",
     "security_zones",
+    "security_policies",
     "nat_rules",
 )
 NODE_BUDGET_SECONDS = 240
 # A lease outlives the node budget, so a live collection is never reclaimed mid-way.
 LEASE_SECONDS = NODE_BUDGET_SECONDS + 60
+DEFAULT_DISCOVERY_CONCURRENCY = 16
+DEFAULT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024  # 32 MB for core routing/MAC/ARP/security tables
+DEFAULT_CANVAS_MAX_ENDPOINTS = 200
+LIVE_GRAPH_TARGET_LIMIT = 50
 logger = logging.getLogger(__name__)
+
+
+def _discovery_concurrency() -> int:
+    raw = os.environ.get("NETOPS_TOPOLOGY_CONCURRENCY", str(DEFAULT_DISCOVERY_CONCURRENCY)).strip()
+    try:
+        return max(1, min(64, int(raw)))
+    except ValueError:
+        return DEFAULT_DISCOVERY_CONCURRENCY
+
+
+def _max_output_bytes() -> int:
+    raw = os.environ.get("NETOPS_TOPOLOGY_MAX_OUTPUT_BYTES", str(DEFAULT_MAX_OUTPUT_BYTES)).strip()
+    try:
+        return max(4 * 1024 * 1024, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_OUTPUT_BYTES
+
+
+def _canvas_max_endpoints() -> int:
+    raw = os.environ.get(
+        "NETOPS_TOPOLOGY_CANVAS_MAX_ENDPOINTS", str(DEFAULT_CANVAS_MAX_ENDPOINTS)
+    ).strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_CANVAS_MAX_ENDPOINTS
+
+
+def _canvas_graph(graph: dict) -> dict:
+    """Slim projection for browser canvas views: drops heavy internal SIMAP/state trees and
+    omits massive host endpoint floods (>200 endpoints) so 1,000+ device maps stay fast."""
+    nodes = graph.get("nodes") or []
+    links = graph.get("links") or []
+    limit = _canvas_max_endpoints()
+    endpoints = [n for n in nodes if n.get("identity_status") == "endpoint"]
+    omitted = 0
+    if limit > 0 and len(endpoints) > limit:
+        omitted_ids = {n["id"] for n in endpoints}
+        omitted = len(omitted_ids)
+        nodes = [n for n in nodes if n["id"] not in omitted_ids]
+        links = [
+            l
+            for l in links
+            if l.get("source") not in omitted_ids and l.get("target") not in omitted_ids
+        ]
+    slim = {
+        "network_id": graph.get("network_id"),
+        "model_profile": graph.get("model_profile") or MODEL_PROFILE,
+        "nodes": nodes,
+        "links": links,
+    }
+    if "coverage" in graph:
+        slim["coverage"] = graph["coverage"]
+    if omitted:
+        slim["endpoints_omitted"] = omitted
+    if graph.get("in_progress"):
+        slim["in_progress"] = True
+    return slim
 
 
 def signature(value):
@@ -136,6 +205,23 @@ def dispatch(run_id):
         logger.warning(
             "topology queue unavailable; reconciler will dispatch committed run %s", run_id
         )
+
+
+def dispatch_fanout(run_id):
+    """Dispatch up to per-run concurrency slots so 1,000+ device runs execute in parallel."""
+    with sessions() as session:
+        rows = session.execute(
+            select(Target.status, func.count())
+            .where(Target.run_id == run_id, Target.status.in_(("queued", "running")))
+            .group_by(Target.status)
+        ).all()
+    counts = dict(rows)
+    queued = int(counts.get("queued", 0))
+    running = int(counts.get("running", 0))
+    slots = min(queued, max(0, _discovery_concurrency() - running))
+    for _ in range(slots):
+        dispatch(run_id)
+    return slots
 
 
 def release_credentials(run_id):
@@ -229,7 +315,7 @@ def submit(owner, body):
         if ref:
             CredentialStore().revoke(ref)
         raise
-    dispatch(run_id)
+    dispatch_fanout(run_id)
     return read(owner, run_id)
 
 
@@ -347,8 +433,8 @@ def _graph(session, run):
     base = f"urn:netops:topology:{network.id}:"
     devices = {o["address"]: _facts(o["data"]) for o in observations}
     tree, links_evidence, protocols, overlay_gaps = build_topology_layers(devices, base)
-    l2_forwarding = analyse_l2_forwarding(devices, tree, base)
     ids = device_node_ids(devices, base)
+    l2_forwarding = analyse_l2_forwarding(devices, tree, base, ids=ids)
     collected = {
         ids[o["address"]]: {
             "address": o["address"],
@@ -434,13 +520,96 @@ def _finish(session, run, status=None):
     run.status, run.finished_at = status, now()
 
 
-def read(owner, run_id):
+def _latest_target_meta(session, run_id, target_ids):
+    """Fetch latest observation id & platform for many targets in one query (no N+1)."""
+    if not target_ids:
+        return {}
+    rows = session.execute(
+        select(Observation.target_id, Observation.id, Observation.attempt, Observation.data)
+        .where(Observation.run_id == run_id, Observation.target_id.in_(target_ids))
+        .order_by(Observation.attempt.asc(), Observation.received_at.asc(), Observation.id.asc())
+    ).all()
+    latest = {}
+    for target_id, obs_id, _, data in rows:
+        latest[target_id] = {
+            "evidence_id": obs_id,
+            "platform": (data.get("platform") if isinstance(data, dict) else None),
+        }
+    return latest
+
+
+def _target_summary(targets):
+    counts = {
+        "total": len(targets),
+        "succeeded": 0,
+        "waiting_for_input": 0,
+        "running": 0,
+        "queued": 0,
+        "skipped": 0,
+        "cancelled": 0,
+        "failed": 0,
+    }
+    for t in targets:
+        counts[t.status] = counts.get(t.status, 0) + 1
+    return counts
+
+
+def _serialize_targets(session, run_id, targets):
+    meta = _latest_target_meta(session, run_id, [t.id for t in targets])
+    return [
+        {
+            "id": t.id,
+            "address": t.address,
+            "depth": t.depth,
+            "status": t.status,
+            "reason": t.reason,
+            "version": t.version,
+            "platform": meta.get(t.id, {}).get("platform"),
+            "evidence_id": meta.get(t.id, {}).get("evidence_id"),
+        }
+        for t in targets
+    ]
+
+
+def read(owner, run_id, *, view="full"):
     with sessions() as session:
         run = owned(session, Run, run_id, owner)
         targets = session.scalars(
             select(Target).where(Target.run_id == run_id).order_by(Target.depth, Target.address)
         ).all()
         snap = session.scalar(select(Snapshot).where(Snapshot.run_id == run_id))
+        summary = _target_summary(targets)
+        # Keep the inline payload bounded for 1000+ device runs; full list uses /runs/{id}/targets.
+        inline_limit = 200
+        if len(targets) > inline_limit:
+            waiting = [t for t in targets if t.status == "waiting_for_input"]
+            others = [t for t in targets if t.status != "waiting_for_input"]
+            inline = (waiting + others)[:inline_limit]
+            truncated = True
+        else:
+            inline = targets
+            truncated = False
+        if (
+            view == "canvas"
+            and snap is None
+            and run.status in ("queued", "running")
+            and len(targets) > LIVE_GRAPH_TARGET_LIMIT
+        ):
+            # Avoid recomputing full SIMAP/L2 graphs on every 3-5s poll during large runs.
+            graph = {
+                "network_id": run.network_id,
+                "model_profile": MODEL_PROFILE,
+                "nodes": [],
+                "links": [],
+                "in_progress": True,
+            }
+        else:
+            raw_graph = overlay_graph(
+                snap.graph if snap else _graph(session, run),
+                _manual_nodes_for_network(session, run.network_id),
+                f"urn:netops:topology:{run.network_id}:",
+            )
+            graph = _canvas_graph(raw_graph) if view == "canvas" else raw_graph
         return {
             "id": run.id,
             "network_id": run.network_id,
@@ -449,26 +618,99 @@ def read(owner, run_id):
             "mode": run.settings["mode"],
             "port": run.settings.get("port"),
             "snapshot_id": snap.id if snap else None,
-            "targets": [
-                {
-                    "id": t.id,
-                    "address": t.address,
-                    "depth": t.depth,
-                    "status": t.status,
-                    "reason": t.reason,
-                    "version": t.version,
-                    "platform": target_platform(session, t),
-                    "evidence_id": session.scalar(
-                        select(Observation.id)
-                        .where(Observation.target_id == t.id)
-                        .order_by(Observation.attempt.desc())
-                        .limit(1)
-                    ),
-                }
-                for t in targets
-            ],
-            "graph": snap.graph if snap else _graph(session, run),
+            "targets_total": len(targets),
+            "targets_truncated": truncated,
+            "target_summary": summary,
+            "targets": _serialize_targets(session, run_id, inline),
+            "graph": graph,
         }
+
+
+def run_targets(owner, run_id, *, status=None, q=None, depth=None, offset=0, limit=50):
+    """Server-side filtered & paginated targets for 1000+ device runs."""
+    with sessions() as session:
+        owned(session, Run, run_id, owner)
+        all_targets = session.scalars(
+            select(Target).where(Target.run_id == run_id).order_by(Target.depth, Target.address)
+        ).all()
+        summary = _target_summary(all_targets)
+        filtered = all_targets
+        if status and status != "all":
+            filtered = [t for t in filtered if t.status == status]
+        if depth is not None:
+            filtered = [t for t in filtered if t.depth == depth]
+        if q and q.strip():
+            needle = q.strip().casefold()
+            filtered = [
+                t
+                for t in filtered
+                if needle in (t.address or "").casefold()
+                or needle in (t.reason or "").casefold()
+                or needle in (t.status or "").casefold()
+            ]
+        total = len(filtered)
+        page = filtered[offset : offset + limit]
+        return {
+            "run_id": run_id,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "summary": summary,
+            "items": _serialize_targets(session, run_id, page),
+        }
+
+
+def batch_resolve(owner, run_id, body):
+    """Batch retry or skip waiting targets so 1000-node runs never require one-by-one modals."""
+    ref = None
+    try:
+        with sessions() as session:
+            run = session.scalar(
+                select(Run).where(Run.id == run_id, Run.owner_id == owner).with_for_update()
+            )
+            if not run:
+                raise HTTPException(404, "任务不存在")
+            if run.status not in ACTIVE:
+                raise HTTPException(409, "任务已结束，无法批量处理")
+            waiting = session.scalars(
+                select(Target).where(Target.run_id == run_id, Target.status == "waiting_for_input")
+            ).all()
+            if body.target_ids is not None:
+                wanted = set(body.target_ids)
+                selected = [t for t in waiting if t.id in wanted]
+            elif body.reason:
+                selected = [t for t in waiting if t.reason == body.reason]
+            else:
+                selected = waiting
+            if not selected:
+                return {"resolved": 0, "run": read(owner, run_id)}
+            if body.action == "retry" and body.credentials:
+                ref = logins.put(owner, [t.address for t in selected], body.credentials)
+            for target in selected:
+                if body.action == "retry":
+                    if ref:
+                        target.credential_ref = ref
+                    if body.profile_id is not None:
+                        run.settings = {
+                            **run.settings,
+                            "target_profiles": {
+                                **run.settings.get("target_profiles", {}),
+                                target.id: body.profile_id,
+                            },
+                        }
+                    target.status, target.reason = "queued", None
+                else:
+                    target.status, target.reason = "skipped", "human_skipped"
+                target.version += 1
+            _finish(session, run)
+            resolved = len(selected)
+    except Exception:
+        if ref:
+            CredentialStore().revoke(ref)
+        raise
+    dispatch_fanout(run_id)
+    release_credentials(run_id)
+    return {"resolved": resolved, "run": read(owner, run_id)}
 
 
 def target_platform(session, target):
@@ -519,13 +761,133 @@ def runs(owner, network_id):
         ]
 
 
-def snapshot(owner, snapshot_id):
+def _serialize_manual_node(row: ManualNode) -> dict:
+    return {
+        "id": row.id,
+        "network_id": row.network_id,
+        "name": row.name,
+        "role": row.role,
+        "vendor": row.vendor,
+        "model": row.model,
+        "access_mode": row.access_mode,
+        "deploy_mode": row.deploy_mode,
+        "management_ip": row.management_ip,
+        "mgmt_url": row.mgmt_url,
+        "addresses": list(row.addresses or []),
+        "vips": list(row.vips or []),
+        "connections": list(row.connections or []),
+        "notes": row.notes,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _manual_nodes_for_network(session, network_id: str) -> list[dict]:
+    rows = session.scalars(
+        select(ManualNode)
+        .where(ManualNode.network_id == network_id)
+        .order_by(ManualNode.created_at.asc(), ManualNode.id.asc())
+    ).all()
+    return [_serialize_manual_node(r) for r in rows]
+
+
+def list_manual_nodes(owner, network_id):
+    with sessions() as session:
+        owned(session, Network, network_id, owner)
+        return _manual_nodes_for_network(session, network_id)
+
+
+def create_manual_node(owner, network_id, body):
+    ts = now()
+    with sessions() as session:
+        owned(session, Network, network_id, owner)
+        row = ManualNode(
+            id=uuid4().hex,
+            network_id=network_id,
+            owner_id=owner,
+            name=body.name,
+            role=body.role,
+            vendor=body.vendor or None,
+            model=body.model or None,
+            access_mode=body.access_mode,
+            deploy_mode=body.deploy_mode,
+            management_ip=body.management_ip,
+            mgmt_url=body.mgmt_url,
+            addresses=list(body.addresses),
+            vips=[v.model_dump() for v in body.vips],
+            connections=[c.model_dump() for c in body.connections],
+            notes=body.notes or None,
+            created_at=ts,
+            updated_at=ts,
+        )
+        session.add(row)
+        session.flush()
+        result = _serialize_manual_node(row)
+    SNAPSHOT_CACHE.invalidate_network(network_id)
+    return result
+
+
+def update_manual_node(owner, network_id, manual_id, body):
+    with sessions() as session:
+        owned(session, Network, network_id, owner)
+        row = session.scalar(
+            select(ManualNode).where(
+                ManualNode.id == manual_id,
+                ManualNode.network_id == network_id,
+                ManualNode.owner_id == owner,
+            )
+        )
+        if not row:
+            raise HTTPException(404, "人工节点不存在")
+        row.name = body.name
+        row.role = body.role
+        row.vendor = body.vendor or None
+        row.model = body.model or None
+        row.access_mode = body.access_mode
+        row.deploy_mode = body.deploy_mode
+        row.management_ip = body.management_ip
+        row.mgmt_url = body.mgmt_url
+        row.addresses = list(body.addresses)
+        row.vips = [v.model_dump() for v in body.vips]
+        row.connections = [c.model_dump() for c in body.connections]
+        row.notes = body.notes or None
+        row.updated_at = now()
+        session.flush()
+        result = _serialize_manual_node(row)
+    SNAPSHOT_CACHE.invalidate_network(network_id)
+    return result
+
+
+def delete_manual_node(owner, network_id, manual_id):
+    with sessions() as session:
+        owned(session, Network, network_id, owner)
+        row = session.scalar(
+            select(ManualNode).where(
+                ManualNode.id == manual_id,
+                ManualNode.network_id == network_id,
+                ManualNode.owner_id == owner,
+            )
+        )
+        if not row:
+            raise HTTPException(404, "人工节点不存在")
+        session.delete(row)
+        session.flush()
+    SNAPSHOT_CACHE.invalidate_network(network_id)
+    return {"deleted": True, "id": manual_id}
+
+
+def snapshot(owner, snapshot_id, *, view="full"):
     with sessions() as session:
         row = session.get(Snapshot, snapshot_id)
         if not row:
             raise HTTPException(404, "快照不存在")
         owned(session, Network, row.network_id, owner)
-        return row.graph
+        graph = overlay_graph(
+            row.graph,
+            _manual_nodes_for_network(session, row.network_id),
+            f"urn:netops:topology:{row.network_id}:",
+        )
+        return _canvas_graph(graph) if view == "canvas" else graph
 
 
 def snapshot_state(owner, snapshot_id):
@@ -573,30 +935,110 @@ def _hidden_facts():
     return frozenset(name.strip() for name in names.split(",") if name.strip())
 
 
-def _analyse(session, snap, question, *args, **options):
-    """Rebuild the snapshot's facts and answer one read-only question over them."""
-    network = session.get(Network, snap.network_id)
-    if "simap" not in snap.graph:
+def snapshot_cache_stats():
+    """Diagnostics for the in-memory LRU cache of compiled snapshot analysis models."""
+    return SNAPSHOT_CACHE.stats()
+
+
+def clear_snapshot_cache(snapshot_id=None):
+    """Drop cached compiled snapshots (all when ``snapshot_id`` is None)."""
+    if snapshot_id is None:
+        SNAPSHOT_CACHE.clear()
+        return None
+    return SNAPSHOT_CACHE.invalidate(snapshot_id)
+
+
+def _compiled_snapshot(session, snap, *, require_simap=True):
+    """Load or reuse the immutable snapshot's parsed facts and compiled analysis indexes."""
+    if require_simap and "simap" not in snap.graph:
         raise HTTPException(422, "该快照格式较旧，不支持定位与路径计算，请重新发现")
-    observations = _observations(session, snap.run_id)
     hidden = _hidden_facts()
-    devices = {
-        o["address"]: {name: value for name, value in _facts(o["data"]).items() if name not in hidden}
-        for o in observations
-    }
-    observed = {
-        o["address"]: {"evidence_id": o["id"], "observed_at": o["observed_at"]}
-        for o in observations
-    }
+    key = (snap.id, snap.run_id, hidden)
+
+    def _load():
+        network = session.get(Network, snap.network_id)
+        observations = _observations(session, snap.run_id)
+        devices = {
+            o["address"]: {
+                name: value for name, value in _facts(o["data"]).items() if name not in hidden
+            }
+            for o in observations
+        }
+        observed = {
+            o["address"]: {"evidence_id": o["id"], "observed_at": o["observed_at"]}
+            for o in observations
+        }
+        device_meta = {}
+        for o in observations:
+            platform = o["data"].get("platform") or {}
+            identity = platform.get("identity") or {}
+            device_meta[o["address"]] = {
+                "evidence_id": o["id"],
+                "observed_at": o["observed_at"],
+                "platform": {
+                    "profile_id": platform.get("profile_id"),
+                    "vendor": identity.get("vendor"),
+                    "model": identity.get("model"),
+                    "os_family": identity.get("os_family"),
+                    "software_version": identity.get("software_version"),
+                },
+                "capabilities": o["data"].get("capabilities") or {},
+            }
+        return CompiledSnapshot(
+            snapshot_id=snap.id,
+            run_id=snap.run_id,
+            network_id=snap.network_id,
+            network_name=network.name if network else "",
+            base=f"urn:netops:topology:{snap.network_id}:",
+            snapshot_model_profile=snap.graph.get("model_profile"),
+            hidden=hidden,
+            devices=devices,
+            observed=observed,
+            device_meta=device_meta,
+            manual_nodes=_manual_nodes_for_network(session, snap.network_id),
+        )
+
+    return SNAPSHOT_CACHE.get_or_load(key, _load)
+
+
+def _analyse(session, snap, question, *args, **options):
+    """Answer one read-only question over the snapshot's cached compiled models."""
+    compiled = _compiled_snapshot(session, snap, require_simap=True)
     try:
-        result = question(devices, f"urn:netops:topology:{network.id}:", *args, observed, **options)
+        if question is locate_in:
+            result = locate_in(
+                compiled.devices,
+                compiled.base,
+                *args,
+                compiled.observed,
+                locator=compiled.get_locator(),
+                tracer=compiled.get_tracer(),
+                **options,
+            )
+            result = annotate_locate(result, compiled.manual_nodes, compiled.base)
+        elif question is trace_in:
+            result = trace_in(
+                compiled.devices,
+                compiled.base,
+                *args,
+                compiled.observed,
+                tracer=compiled.get_tracer(),
+                **options,
+            )
+            result = annotate_trace(result, compiled.manual_nodes, compiled.base)
+        elif question is _services:
+            result = compiled.get_services()
+        else:
+            result = question(
+                compiled.devices, compiled.base, *args, compiled.observed, **options
+            )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     return {
-        "network_id": network.id,
-        "network": network.name,
-        "snapshot_id": snap.id,
-        "snapshot_model_profile": snap.graph.get("model_profile"),
+        "network_id": compiled.network_id,
+        "network": compiled.network_name,
+        "snapshot_id": compiled.snapshot_id,
+        "snapshot_model_profile": compiled.snapshot_model_profile,
         "analysis_profile": MODEL_PROFILE,
         **result,
     }
@@ -672,7 +1114,12 @@ def locate_current(owner, query):
         # An endpoint the snapshot never saw is still worth an answer when its
         # subnet's gateway devices are known: they are the evidence for the next
         # step (and the model's login context), so they are not thrown away.
-        if result["status"] == "not_found" and not result.get("router_interfaces"):
+        if (
+            result["status"] == "not_found"
+            and not result.get("router_interfaces")
+            and not result.get("manual_nodes")
+            and not result.get("behind_manual_services")
+        ):
             return []
         return [result]
 
@@ -688,12 +1135,12 @@ def _unanswered(network, snap):
 
 
 PATH_MEANING = (
-    "这是根据 {when} 的路由、接口、邻居、ACL 和 NAT 观测推导的候选路径，用于确定后续查证的设备和接口。"
-    "complete 仅表示当前推导所需的观测齐备，blocked 表示每条路径都被 ACL 拒绝，"
-    "partial 表示存在缺口；三层设备接口上的 IPv4 ACL 和 NAT 已按设备自己的规则计算"
-    "（没采到这些表的设备记 policy_not_computed，不在其列），"
-    "策略路由只标出可能改变走向的位置；没有验证二层设备上的 ACL、安全策略、"
-    "其余二层转发规则或数据面流量，也不等于物理接线。"
+    "这是根据 {when} 的路由、接口、邻居、安全策略、ACL、NAT 与二层 VLAN 观测推导的候选路径，用于确定后续查证的设备和接口。"
+    "complete 仅表示当前推导所需的观测齐备，blocked 表示每条路径都被防火墙安全策略或 ACL 拒绝，"
+    "partial 表示存在缺口；三层设备接口上的防火墙域间安全策略、IPv4 ACL 和 NAT 已按设备自己的规则计算"
+    "（没采到这些表的设备记 policy_not_computed 或 security_policy_not_evaluated，不在其列），"
+    "跨 VLAN 链路若已观测到二层放行表则同步交叉核对 VLAN 放行状态（未放行记 l2_vlan_not_forwarded）；"
+    "策略路由未完整采集时只标出可能改变走向的位置；没有验证未采集的二层规则或数据面实测流量，也不等于物理接线。"
     "与现场不同可能来自网络变化、采集覆盖或推导限制，不能单凭差异断定发生了变更。"
 )
 
@@ -786,11 +1233,477 @@ def services_current(owner):
         return [result] if result["l3nm"]["tree"] or result["l2nm"]["tree"] else []
 
 
+DEVICE_TABLE_KEYS = (
+    "interfaces",
+    "ip",
+    "routes",
+    "arp",
+    "mac",
+    "lldp",
+    "vlan",
+    "acl_rules",
+    "acl_bindings",
+    "nat_rules",
+    "nat_bindings",
+    "security_zones",
+    "security_policies",
+    "pbr_bindings",
+    "pbr_rules",
+)
+
+
+def _device_table_rows(facts, table):
+    if table == "routes":
+        records = standard_records(facts)
+        if records and "route" in records:
+            from_tree = tree_routes(route_tables(facts))
+            return from_tree if from_tree else list(records["route"])
+        if isinstance(facts.get("routes"), list):
+            return facts["routes"]
+        return []
+    rows = facts.get(table)
+    return rows if isinstance(rows, list) else []
+
+
+def _route_signature(row):
+    hops = sorted(
+        (
+            str(h.get("ip") or ""),
+            str(h.get("ifname") or ""),
+            str(h.get("tunnel") or ""),
+        )
+        for h in (row.get("next_hops") or [])
+        if isinstance(h, dict)
+    )
+    return (row.get("protocol") or "", row.get("preference"), row.get("metric"), tuple(hops))
+
+
+def _device_diff_entry(address, old_obs, new_obs):
+    old_facts = _facts(old_obs["data"]) if old_obs else {}
+    new_facts = _facts(new_obs["data"]) if new_obs else {}
+    old_if = {
+        row["ifname"]: row
+        for row in _device_table_rows(old_facts, "interfaces")
+        if isinstance(row, dict) and row.get("ifname")
+    }
+    new_if = {
+        row["ifname"]: row
+        for row in _device_table_rows(new_facts, "interfaces")
+        if isinstance(row, dict) and row.get("ifname")
+    }
+    interface_changes = []
+    for name in sorted(old_if.keys() | new_if.keys()):
+        before_row, after_row = old_if.get(name), new_if.get(name)
+        if before_row is None:
+            interface_changes.append(
+                {
+                    "interface": name,
+                    "change": "added",
+                    "after": {
+                        "oper_status": after_row.get("oper_status"),
+                        "admin_status": after_row.get("admin_status"),
+                    },
+                }
+            )
+        elif after_row is None:
+            interface_changes.append(
+                {
+                    "interface": name,
+                    "change": "removed",
+                    "before": {
+                        "oper_status": before_row.get("oper_status"),
+                        "admin_status": before_row.get("admin_status"),
+                    },
+                }
+            )
+        elif (
+            before_row.get("oper_status") != after_row.get("oper_status")
+            or before_row.get("admin_status") != after_row.get("admin_status")
+        ):
+            interface_changes.append(
+                {
+                    "interface": name,
+                    "change": "status_changed",
+                    "before": {
+                        "oper_status": before_row.get("oper_status"),
+                        "admin_status": before_row.get("admin_status"),
+                    },
+                    "after": {
+                        "oper_status": after_row.get("oper_status"),
+                        "admin_status": after_row.get("admin_status"),
+                    },
+                }
+            )
+
+    old_routes = {
+        (row.get("vrf", "default"), row["prefix"]): _route_signature(row)
+        for row in _device_table_rows(old_facts, "routes")
+        if isinstance(row, dict) and row.get("prefix")
+    }
+    new_routes = {
+        (row.get("vrf", "default"), row["prefix"]): _route_signature(row)
+        for row in _device_table_rows(new_facts, "routes")
+        if isinstance(row, dict) and row.get("prefix")
+    }
+    routes_added = [
+        {"vrf": vrf, "prefix": prefix}
+        for vrf, prefix in sorted(new_routes.keys() - old_routes.keys())
+    ]
+    routes_removed = [
+        {"vrf": vrf, "prefix": prefix}
+        for vrf, prefix in sorted(old_routes.keys() - new_routes.keys())
+    ]
+    routes_changed = [
+        {"vrf": vrf, "prefix": prefix}
+        for vrf, prefix in sorted(old_routes.keys() & new_routes.keys())
+        if old_routes[(vrf, prefix)] != new_routes[(vrf, prefix)]
+    ]
+
+    counts = {}
+    for key in ("arp", "mac", "acl_rules", "nat_rules", "security_zones", "security_policies"):
+        before_n = len(_device_table_rows(old_facts, key))
+        after_n = len(_device_table_rows(new_facts, key))
+        if before_n != after_n:
+            counts[key] = {"before": before_n, "after": after_n}
+
+    if not (
+        interface_changes
+        or routes_added
+        or routes_removed
+        or routes_changed
+        or counts
+        or (old_obs is None) != (new_obs is None)
+    ):
+        return None
+    name = None
+    for obs in (new_obs, old_obs):
+        if not obs:
+            continue
+        obs_facts = obs["data"].get("facts") or {}
+        for block in (obs_facts.get("lldp_local"), obs_facts.get("version")):
+            if isinstance(block, dict) and block.get("hostname"):
+                name = block["hostname"]
+                break
+        if name:
+            break
+    return {
+        "address": address,
+        "name": name or address,
+        "presence": (
+            "added" if old_obs is None else "removed" if new_obs is None else "both"
+        ),
+        "before_observed_at": old_obs["observed_at"] if old_obs else None,
+        "after_observed_at": new_obs["observed_at"] if new_obs else None,
+        "interfaces": interface_changes[:50],
+        "interfaces_total_changes": len(interface_changes),
+        "routes": {
+            "added": routes_added[:50],
+            "removed": routes_removed[:50],
+            "changed": routes_changed[:50],
+            "added_count": len(routes_added),
+            "removed_count": len(routes_removed),
+            "changed_count": len(routes_changed),
+        },
+        "counts": counts,
+    }
+
+
+def device_tables(owner, snapshot_id, address, table="summary", q=None, offset=0, limit=100):
+    """Structured slice of one device's normalized tables in a snapshot."""
+    if table != "summary" and table not in DEVICE_TABLE_KEYS:
+        raise HTTPException(
+            422, f"不支持的表名：{table}；可选：{', '.join(('summary', *DEVICE_TABLE_KEYS))}"
+        )
+    with sessions() as session:
+        snap = session.get(Snapshot, snapshot_id)
+        if not snap:
+            raise HTTPException(404, "快照不存在")
+        owned(session, Network, snap.network_id, owner)
+        compiled = _compiled_snapshot(session, snap, require_simap=False)
+    facts = compiled.devices.get(address)
+    meta = compiled.device_meta.get(address)
+    if facts is None or meta is None:
+        raise HTTPException(404, "该快照没有此设备的观测")
+    counts = {key: len(_device_table_rows(facts, key)) for key in DEVICE_TABLE_KEYS}
+    base_info = {
+        "snapshot_id": snapshot_id,
+        "address": address,
+        "evidence_id": meta["evidence_id"],
+        "observed_at": meta["observed_at"],
+        "platform": meta["platform"],
+        "capabilities": meta["capabilities"],
+        "counts": counts,
+    }
+    if table == "summary":
+        return {"table": "summary", **base_info}
+    rows = _device_table_rows(facts, table)
+    if q:
+        needle = q.strip().casefold()
+        if needle:
+            rows = [
+                row
+                for row in rows
+                if needle in json.dumps(row, ensure_ascii=False, sort_keys=True).casefold()
+            ]
+    total = len(rows)
+    sliced = rows[offset : offset + limit]
+    return {
+        "table": table,
+        **base_info,
+        "query": q,
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "rows": sliced,
+    }
+
+
+def _summarize_rule(rule_raw) -> str:
+    """Human-readable one-line summary of a standard mapping field rule."""
+    if isinstance(rule_raw, list):
+        return " | ".join(_summarize_rule(item) for item in rule_raw)
+    if isinstance(rule_raw, str):
+        return rule_raw
+    if not isinstance(rule_raw, dict):
+        return str(rule_raw)
+    parts = []
+    if "leaf" in rule_raw:
+        leaf = rule_raw["leaf"]
+        parts.append(",".join(leaf) if isinstance(leaf, list) else str(leaf))
+    if "format" in rule_raw:
+        parts.append(f"format({rule_raw['format']})")
+    if "exists" in rule_raw:
+        parts.append(f"exists→{rule_raw['exists']}")
+    if "convert" in rule_raw:
+        parts.append(f"convert:{rule_raw['convert']}")
+    if "lookup" in rule_raw and isinstance(rule_raw["lookup"], dict):
+        lk = rule_raw["lookup"]
+        parts.append(f"lookup({lk.get('table')}.{lk.get('match')}→{lk.get('take')})")
+    if "codes" in rule_raw and isinstance(rule_raw["codes"], dict):
+        parts.append(f"codes[{len(rule_raw['codes'])}]")
+    if "when" in rule_raw and isinstance(rule_raw["when"], dict):
+        parts.append(f"when {rule_raw['when'].get('leaf')}∈{rule_raw['when'].get('in')}")
+    if "default" in rule_raw:
+        parts.append(f"default={rule_raw['default']}")
+    return " · ".join(parts) or json.dumps(rule_raw, ensure_ascii=False)
+
+
+def device_collection_trace(owner, snapshot_id, address, table=None):
+    """White-box provenance of how one device was collected and mapped into standard records."""
+    with sessions() as session:
+        snap = session.get(Snapshot, snapshot_id)
+        if not snap:
+            raise HTTPException(404, "快照不存在")
+        owned(session, Network, snap.network_id, owner)
+        obs_list = _observations(session, snap.run_id)
+        obs = next((o for o in obs_list if o["address"] == address), None)
+        if obs is None:
+            raise HTTPException(404, "该快照没有此设备的观测")
+        obs_row = session.get(Observation, obs["id"])
+        evidence_key = obs_row.evidence_key if obs_row else None
+
+    data = obs.get("data") or {}
+    platform_info = data.get("platform") or {}
+    identity = platform_info.get("identity") or {}
+    standard_data = data.get("standard") if isinstance(data.get("standard"), dict) else None
+
+    raw_evidence = None
+    if evidence_key:
+        try:
+            raw_evidence = storage.get(evidence_key)
+        except Exception:
+            raw_evidence = None
+
+    # Index raw NETCONF replies and CLI commands from stored evidence
+    netconf_replies: dict[str, dict[str, Any]] = {}
+    cli_commands: list[dict[str, Any]] = []
+    if isinstance(raw_evidence, dict):
+        outputs = raw_evidence.get("outputs") or {}
+        for cmd in raw_evidence.get("commands") or []:
+            if not isinstance(cmd, dict):
+                continue
+            cid = cmd.get("command_id") or ""
+            raw_text = outputs.get(cid, "") if isinstance(outputs, dict) else ""
+            raw_str = raw_text if isinstance(raw_text, str) else json.dumps(raw_text, ensure_ascii=False)
+            if cmd.get("driver") == "netconf":
+                drv_ver = str(cmd.get("driver_version") or "")
+                tname = drv_ver.rpartition(":")[2] if ":" in drv_ver else cid
+                netconf_replies[tname] = {
+                    "command_id": cid,
+                    "definition": drv_ver,
+                    "reply": raw_str,
+                    "reply_bytes": len(raw_str.encode("utf-8")),
+                    "finished_at": cmd.get("finished_at"),
+                }
+            else:
+                cli_commands.append(
+                    {
+                        "command_id": cid,
+                        "driver": cmd.get("driver"),
+                        "status": cmd.get("execution_status"),
+                        "output_complete": cmd.get("output_complete"),
+                        "failure_code": cmd.get("failure_code"),
+                        "output_bytes": len(raw_str.encode("utf-8")),
+                        "output_preview": raw_str[:4000] if table == cid else None,
+                    }
+                )
+
+    mapping_ref = standard_data.get("mapping") if standard_data else None
+    mapping_id = mapping_ref.partition("@")[0] if isinstance(mapping_ref, str) and mapping_ref else None
+    records_map = (standard_data.get("records") or {}) if standard_data else {}
+    failed_map = (standard_data.get("failed") or {}) if standard_data else {}
+    all_problems = (standard_data.get("problems") or []) if standard_data else []
+    problems_by_table: dict[str, list[dict[str, Any]]] = {}
+    for p in all_problems:
+        if isinstance(p, dict) and p.get("table"):
+            problems_by_table.setdefault(p["table"], []).append(p)
+    problem_counts = (standard_data.get("problem_count_by_table") or {}) if standard_data else {}
+
+    # Load mapping metadata from netconf-api so we can show paths, filter XML, and field rules
+    table_defs: dict[str, dict[str, Any]] = {}
+    table_order: list[str] = []
+    try:
+        from src.apps.netconf_api.backend import schema_explorer, standard as nc_standard
+        from src.apps.netconf_api.runtime import StandardReader
+
+        reader = StandardReader()
+        sel = reader.get(mapping_id) if mapping_id else None
+        raw_body = None
+        if mapping_id:
+            try:
+                from src.apps.netconf_api.backend import service as nc_service
+
+                with nc_service.sessions() as nc_sess:
+                    pub = nc_service._published_standard_bodies(nc_sess).get(mapping_id)
+                    if pub is not None:
+                        raw_body = pub.body
+            except Exception:
+                raw_body = None
+        if raw_body is None and mapping_id:
+            raw_body = (nc_standard.shipped_raw().get(mapping_id) or (None, None))[0]
+        if sel is not None:
+            for t in sel.mapping.tables:
+                table_order.append(t.name)
+                try:
+                    flt = nc_standard.subtree_filter(sel.mapping, t)
+                except Exception:
+                    flt = ""
+                raw_t = ((raw_body or {}).get("tables") or {}).get(t.name) or {}
+                raw_fields = raw_t.get("fields") or {}
+                table_defs[t.name] = {
+                    **schema_explorer.table_meta(t.name),
+                    "paths": ["/".join(p) for p in t.paths],
+                    "filter_xml": flt,
+                    "fields": [
+                        {"standard_field": fname, "rule": _summarize_rule(fspec), "raw": fspec}
+                        for fname, fspec in raw_fields.items()
+                    ],
+                }
+    except Exception:
+        schema_explorer = None  # type: ignore[assignment]
+
+    # Include any extra tables present in records/failed/replies (e.g. openconfig-lldp, platform-component)
+    for extra in (*records_map.keys(), *failed_map.keys(), *netconf_replies.keys()):
+        if extra not in table_order and extra != "components":
+            table_order.append(extra)
+
+    tables_out = []
+    for tname in table_order:
+        tdef = table_defs.get(tname) or (
+            schema_explorer.table_meta(tname) if schema_explorer else {"table": tname, "title": tname, "domain": "other", "domain_label": "其他", "rfc": ""}
+        )
+        recs = records_map.get(tname)
+        err = failed_map.get(tname)
+        tprobs = problems_by_table.get(tname, [])
+        pcount = problem_counts.get(tname, len(tprobs))
+        reply_info = netconf_replies.get(tname)
+        if tname == "platform-component" and reply_info is None:
+            reply_info = netconf_replies.get("components")
+        if err:
+            status = "failed"
+        elif recs is None:
+            status = "not_collected" if reply_info is None else "empty"
+        elif pcount > 0:
+            status = "problems"
+        elif len(recs) == 0:
+            status = "empty"
+        else:
+            status = "succeeded"
+        entry: dict[str, Any] = {
+            "table": tname,
+            "title": tdef.get("title", tname),
+            "domain": tdef.get("domain", "other"),
+            "domain_label": tdef.get("domain_label", "扩展表"),
+            "rfc": tdef.get("rfc", ""),
+            "paths": tdef.get("paths", []),
+            "filter_xml": tdef.get("filter_xml", ""),
+            "fields": tdef.get("fields", []),
+            "status": status,
+            "record_count": len(recs) if isinstance(recs, list) else 0,
+            "problem_count": pcount,
+            "problems": tprobs,
+            "error": err,
+            "source_definition": reply_info["definition"] if reply_info else None,
+            "reply_bytes": reply_info["reply_bytes"] if reply_info else 0,
+        }
+        if table == tname:
+            raw_xml = reply_info["reply"] if reply_info else ""
+            entry["raw_xml"] = raw_xml[:40_000]
+            entry["raw_truncated"] = len(raw_xml) > 40_000
+            entry["records"] = (recs or [])[:100] if isinstance(recs, list) else []
+        tables_out.append(entry)
+
+    return {
+        "snapshot_id": snapshot_id,
+        "address": address,
+        "observation_id": obs["id"],
+        "observed_at": obs["observed_at"],
+        "channel": "netconf_standard" if standard_data else "cli",
+        "mapping_ref": mapping_ref,
+        "mapping_id": mapping_id,
+        "platform": {
+            "profile_id": platform_info.get("profile_id"),
+            "vendor": identity.get("vendor"),
+            "model": identity.get("model"),
+            "os_family": identity.get("os_family"),
+            "software_version": identity.get("software_version"),
+        },
+        "source_attempts": (standard_data.get("source_attempts") or {}) if standard_data else {},
+        "capabilities": data.get("capabilities") or {},
+        "total_tables": len(tables_out),
+        "succeeded_tables": sum(1 for t in tables_out if t["status"] == "succeeded"),
+        "empty_tables": sum(1 for t in tables_out if t["status"] == "empty"),
+        "problem_tables": sum(1 for t in tables_out if t["status"] == "problems"),
+        "failed_tables": sum(1 for t in tables_out if t["status"] == "failed"),
+        "tables": tables_out,
+        "cli_commands": cli_commands,
+    }
+
+
 def compare(owner, before_id, after_id):
-    before, after = snapshot(owner, before_id), snapshot(owner, after_id)
-    if before["network_id"] != after["network_id"]:
-        raise HTTPException(422, "只能比较同一网络的快照")
-    return diff(before, after)
+    with sessions() as session:
+        before_row = session.get(Snapshot, before_id)
+        after_row = session.get(Snapshot, after_id)
+        if not before_row or not after_row:
+            raise HTTPException(404, "快照不存在")
+        owned(session, Network, before_row.network_id, owner)
+        owned(session, Network, after_row.network_id, owner)
+        if before_row.network_id != after_row.network_id:
+            raise HTTPException(422, "只能比较同一网络的快照")
+        result = diff(before_row.graph, after_row.graph)
+        old_by_addr = {o["address"]: o for o in _observations(session, before_row.run_id)}
+        new_by_addr = {o["address"]: o for o in _observations(session, after_row.run_id)}
+        device_changes = []
+        for address in sorted(old_by_addr.keys() | new_by_addr.keys()):
+            entry = _device_diff_entry(address, old_by_addr.get(address), new_by_addr.get(address))
+            if entry is not None:
+                device_changes.append(entry)
+        result["before_snapshot_id"] = before_row.id
+        result["after_snapshot_id"] = after_row.id
+        result["before_created_at"] = before_row.created_at.isoformat()
+        result["after_created_at"] = after_row.created_at.isoformat()
+        result["device_changes"] = device_changes
+        return result
 
 
 def export(owner, snapshot_id):
@@ -809,14 +1722,85 @@ def collection_issues(owner, network_id=None, include_cleared=False):
         )
 
 
-def evidence(owner, observation_id):
+def reconcile_issues(owner, network_id):
+    """Clear stale issues already superseded by the network's current snapshot."""
+    with sessions() as session:
+        owned(session, Network, network_id, owner)
+        return issues.reconcile_from_snapshot(session, owner=owner, network_id=network_id)
+
+
+def dismiss_issue(owner, issue_id):
+    with sessions() as session:
+        item = issues.dismiss(session, owner=owner, issue_id=issue_id)
+        if item is None:
+            raise HTTPException(404, "采集缺口记录不存在")
+        return item
+
+
+def _evidence_slice(payload, section=None, max_chars=None):
+    if section is None and max_chars is None:
+        return payload
+    if not isinstance(payload, dict):
+        return payload
+    outputs = payload.get("outputs") if isinstance(payload.get("outputs"), dict) else {}
+    if section == "index":
+        sections = []
+        for key, value in outputs.items():
+            raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            sections.append(
+                {
+                    "key": f"outputs.{key}",
+                    "name": key,
+                    "kind": "output",
+                    "chars": len(raw),
+                }
+            )
+        for key, value in payload.items():
+            if key == "outputs":
+                continue
+            raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            sections.append({"key": key, "name": key, "kind": "meta", "chars": len(raw)})
+        return {
+            "mode": "index",
+            "sections": sorted(sections, key=lambda item: (item["kind"] != "output", item["name"])),
+        }
+    target = payload
+    if section:
+        if section.startswith("outputs."):
+            subkey = section.split(".", 1)[1]
+            if subkey not in outputs:
+                raise HTTPException(404, f"证据切片不存在：{section}")
+            target = outputs[subkey]
+        elif section in outputs:
+            target = outputs[section]
+        elif section in payload:
+            target = payload[section]
+        else:
+            raise HTTPException(404, f"证据切片不存在：{section}")
+    if max_chars is None:
+        return {"section": section, "content": target}
+    text = (
+        target
+        if isinstance(target, str)
+        else json.dumps(target, ensure_ascii=False, indent=2)
+    )
+    truncated = len(text) > max_chars
+    return {
+        "section": section or "full",
+        "total_chars": len(text),
+        "truncated": truncated,
+        "content": text[:max_chars],
+    }
+
+
+def evidence(owner, observation_id, section=None, max_chars=None):
     with sessions() as session:
         row = session.get(Observation, observation_id)
         if not row:
             raise HTTPException(404, "证据不存在")
         owned(session, Run, row.run_id, owner)
         key = row.evidence_key
-    return storage.get(key)
+    return _evidence_slice(storage.get(key), section=section, max_chars=max_chars)
 
 
 def resolve(owner, run_id, target_id, body):
@@ -873,7 +1857,7 @@ def resolve(owner, run_id, target_id, body):
             CredentialStore().revoke(stale)
         except Exception:
             logger.warning("topology credential revocation deferred to TTL for run %s", run_id)
-    dispatch(run_id)
+    dispatch_fanout(run_id)
     release_credentials(run_id)
     return read(owner, run_id)
 
@@ -949,7 +1933,11 @@ def _access(job):
     )
     trust = HostKeyStore()
     profile = ConnectionProfile(
-        profile_id=job.target_id, username=username, password=password, port=job.settings["port"]
+        profile_id=job.target_id,
+        username=username,
+        password=password,
+        port=job.settings["port"],
+        max_output_bytes=_max_output_bytes(),
     )
     return DeviceAccessService(
         target_resolver=lambda _: AccessTarget(
@@ -1158,8 +2146,8 @@ def execute_run(run_id, authority):
                 _finish(session, run)
         return
     with sessions() as session:
-        run = session.scalar(select(Run).where(Run.id == run_id).with_for_update())
-        if run.status not in ACTIVE:
+        run = session.get(Run, run_id)
+        if not run or run.status not in ACTIVE:
             return
         target = session.scalar(
             select(Target)
@@ -1176,7 +2164,10 @@ def execute_run(run_id, authority):
             token,
             now() + timedelta(seconds=LEASE_SECONDS),
         )
-        run.status = "running"
+        if run.status == "queued":
+            session.execute(
+                update(Run).where(Run.id == run_id, Run.status == "queued").values(status="running")
+            )
         target_id, address, attempt, depth, ref = (
             target.id,
             target.address,
@@ -1248,9 +2239,15 @@ def execute_run(run_id, authority):
     except Exception:
         key, reason, data = None, "evidence_unavailable", {"complete": False}
     with sessions() as session:
-        run = session.scalar(select(Run).where(Run.id == run_id).with_for_update())
-        target = session.get(Target, target_id)
-        if run.status not in ACTIVE or target.lease_token != token or target.status != "running":
+        run = session.get(Run, run_id)
+        target = session.scalar(select(Target).where(Target.id == target_id).with_for_update())
+        if (
+            not run
+            or run.status not in ACTIVE
+            or not target
+            or target.lease_token != token
+            or target.status != "running"
+        ):
             return
         expiry = (
             target.lease_until.replace(tzinfo=timezone.utc)
@@ -1305,23 +2302,39 @@ def execute_run(run_id, authority):
                         )
                     ):
                         continue
-                    # New neighbours use the run's login, like the seeds.
-                    session.add(
-                        Target(
-                            id=uuid4().hex,
-                            run_id=run_id,
-                            target_key=target_key,
-                            address=candidate,
-                            depth=depth + 1,
-                            status="queued",
-                        )
-                    )
-                    session.flush()
-                    count += 1
+                    # Concurrent workers may discover the same neighbor simultaneously; a
+                    # savepoint cleanly ignores duplicate (run_id, target_key) inserts.
+                    try:
+                        with session.begin_nested():
+                            session.add(
+                                Target(
+                                    id=uuid4().hex,
+                                    run_id=run_id,
+                                    target_key=target_key,
+                                    address=candidate,
+                                    depth=depth + 1,
+                                    status="queued",
+                                )
+                            )
+                            session.flush()
+                        count += 1
+                    except IntegrityError:
+                        pass
         session.flush()
-        _finish(session, run)
+        has_pending = (
+            session.scalar(
+                select(Target.id)
+                .where(Target.run_id == run_id, Target.status.in_(("queued", "running")))
+                .limit(1)
+            )
+            is not None
+        )
+        if not has_pending:
+            locked_run = session.scalar(select(Run).where(Run.id == run_id).with_for_update())
+            if locked_run and locked_run.status in ACTIVE:
+                _finish(session, locked_run)
     release_credentials(run_id)
-    dispatch(run_id)
+    dispatch_fanout(run_id)
 
 
 def import_captures(owner, body):
@@ -1395,7 +2408,7 @@ def reconcile():
             if run.status == "running":
                 ids.append(run.id)
     for run_id in ids:
-        dispatch(run_id)
+        dispatch_fanout(run_id)
     return len(ids)
 
 

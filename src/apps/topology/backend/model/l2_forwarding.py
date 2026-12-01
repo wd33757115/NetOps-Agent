@@ -46,65 +46,85 @@ def _lag_parents(facts):
     return parent, bundled
 
 
-def _port_mode(facts, port):
-    """{'mode': access|trunk, ...} or None when the port's L2 role is not observed."""
+def _device_l2_index(facts):
+    """Precompute per-device LAG, switchport/trunk, interface and STP maps once in O(N)."""
+    parents, bundled = _lag_parents(facts)
     switchports = _ports(facts.get("switchport")) or {}
     trunks = _ports(facts.get("trunk")) or {}
-    sp, tr = switchports.get(port), trunks.get(port)
-    iface = next(
-        (
-            r
-            for r in facts.get("interfaces") or []
-            if isinstance(r, dict) and r.get("ifname") == port
-        ),
-        {},
-    )
+    ifaces = {
+        r["ifname"]: r
+        for r in facts.get("interfaces") or []
+        if isinstance(r, dict) and isinstance(r.get("ifname"), str)
+    }
+    stp = {}
+    for r in facts.get("stp") or []:
+        if isinstance(r, dict):
+            key = (r.get("vlan"), r.get("ifname"))
+            if key not in stp:
+                stp[key] = (r["state"], r.get("role"))
+    return {
+        "parents": parents,
+        "bundled": bundled,
+        "switchports": switchports,
+        "trunks": trunks,
+        "ifaces": ifaces,
+        "stp": stp,
+        "modes": {},
+    }
+
+
+def _port_mode_indexed(idx, port):
+    """Cached port mode lookup using precomputed per-device index."""
+    if port in idx["modes"]:
+        return idx["modes"][port]
+    sp, tr = idx["switchports"].get(port), idx["trunks"].get(port)
+    iface = idx["ifaces"].get(port, {})
+    mode = None
     if (tr and _operational_trunk(tr) and tr.get("l2_mode") == "trunk") or (
         sp and sp.get("l2_mode") == "trunk" and _operational_trunk(sp)
     ):
         source = tr or sp
         allowed = _vlan_ids(source.get("trunk_vlans"))
-        if not allowed:
-            return None
-        active = _vlan_ids(tr.get("active_vlans")) if tr and tr.get("active_vlans") else None
-        native = source.get("native_vlan")
-        mode = {
-            "mode": "trunk",
-            "allowed": allowed & active if active is not None else allowed,
-            "native": native if type(native) is int else None,
-        }
-        if tr and tr.get("forwarding_vlans") is not None:
-            mode["forwarding"] = _vlan_ids(tr["forwarding_vlans"]) or set()
-        return mode
-    vlan = (sp or {}).get("access_vlan") if (sp or {}).get("l2_mode") == "access" else None
-    if vlan is None and iface.get("l2_mode") == "access":
-        vlan = iface.get("access_vlan")
-    if type(vlan) is int:
-        return {"mode": "access", "allowed": {vlan}, "native": vlan}
-    return None
+        if allowed:
+            active = _vlan_ids(tr.get("active_vlans")) if tr and tr.get("active_vlans") else None
+            native = source.get("native_vlan")
+            mode = {
+                "mode": "trunk",
+                "allowed": allowed & active if active is not None else allowed,
+                "native": native if type(native) is int else None,
+            }
+            if tr and tr.get("forwarding_vlans") is not None:
+                mode["forwarding"] = _vlan_ids(tr["forwarding_vlans"]) or set()
+    else:
+        vlan = (sp or {}).get("access_vlan") if (sp or {}).get("l2_mode") == "access" else None
+        if vlan is None and iface.get("l2_mode") == "access":
+            vlan = iface.get("access_vlan")
+        if type(vlan) is int:
+            mode = {"mode": "access", "allowed": {vlan}, "native": vlan}
+    idx["modes"][port] = mode
+    return mode
 
 
-def _stp_state(facts, port, vid, mode):
-    rows = [r for r in facts.get("stp") or [] if isinstance(r, dict)]
-    match = [r for r in rows if r.get("vlan") == vid and r.get("ifname") == port]
-    if match:
-        return match[0]["state"], match[0].get("role")
+def _stp_state_indexed(idx, port, vid, mode):
+    found = idx["stp"].get((vid, port))
+    if found is not None:
+        return found
     if "forwarding" in mode:
         return ("forwarding" if vid in mode["forwarding"] else "blocking"), None
     return None, None
 
 
-def _end(devices, address, ifname):
+def _end(devices, address, ifname, dev_index=None):
     facts = devices[address]
-    parents, bundled = _lag_parents(facts)
-    port = parents.get(ifname, ifname)
+    idx = dev_index if dev_index is not None else _device_l2_index(facts)
+    port = idx["parents"].get(ifname, ifname)
     return {
         "device": address,
         "ifname": ifname,
         "port": port,
-        "member_bundled": bundled.get(ifname),
-        "mode": _port_mode(facts, port),
-        "facts": facts,
+        "member_bundled": idx["bundled"].get(ifname),
+        "mode": _port_mode_indexed(idx, port),
+        "idx": idx,
     }
 
 
@@ -124,7 +144,7 @@ def _vlan_status(ends, vid):
             return {"status": "member-not-bundled", "at": end["device"], "port": end["ifname"]}
     unknown = None
     for end in ends:
-        state, role = _stp_state(end["facts"], end["port"], vid, end["mode"])
+        state, role = _stp_state_indexed(end["idx"], end["port"], vid, end["mode"])
         if state in BLOCKING:
             blocked = {
                 "status": "blocked",
@@ -160,9 +180,9 @@ def _issues(ends):
     return issues
 
 
-def analyse(devices, tree, base):
+def analyse(devices, tree, base, *, ids=None):
     """{links: {link-id: {...}}, bridge_domains: {vid: [[devices]]}} for the L2 network."""
-    ids = device_node_ids(devices, base)
+    ids = device_node_ids(devices, base) if ids is None else ids
     owner = {node: address for address, node in ids.items()}
     networks = tree.get("ietf-network:networks", {}).get("network", [])
     l2 = next((n for n in networks if L2T + "l2-topology" in n.get("network-types", {})), None)
@@ -176,12 +196,24 @@ def analyse(devices, tree, base):
         for node in l2.get("node", [])
         for tp in node.get(NT + "termination-point", [])
     }
+    dev_indexes = {}
+
+    def _idx_for(addr):
+        cached = dev_indexes.get(addr)
+        if cached is None:
+            cached = _device_l2_index(devices[addr])
+            dev_indexes[addr] = cached
+        return cached
+
     edges = {}
     for link in l2.get(NT + "link", []):
         refs = [(e["node-ref"], e["tp-ref"]) for e in link.get(ST + "tp", [])]
         if len(refs) != 2 or not all(node in owner and names.get((node, tp)) for node, tp in refs):
             continue  # hosts, shared segments and unmanaged ends are not judged here
-        ends = [_end(devices, owner[node], names[(node, tp)]) for node, tp in refs]
+        ends = [
+            _end(devices, owner[node], names[(node, tp)], _idx_for(owner[node]))
+            for node, tp in refs
+        ]
         if not any(end["mode"] for end in ends):
             continue  # routed or otherwise non-switching ports on both ends
         vlans = set().union(*(end["mode"]["allowed"] for end in ends if end["mode"]))
@@ -215,10 +247,19 @@ def analyse(devices, tree, base):
             if status["status"] == "forwarding":
                 edges.setdefault(vid, []).append(tuple(end["device"] for end in ends))
     for vid, pairs in sorted(edges.items()):
-        groups = []
+        parent = {}
+
+        def _find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
         for a, b in pairs:
-            joined = [g for g in groups if a in g or b in g]
-            merged = {a, b}.union(*joined)
-            groups = [g for g in groups if g not in joined] + [merged]
-        result["bridge_domains"][str(vid)] = sorted(sorted(g) for g in groups)
+            parent[_find(a)] = _find(b)
+        groups = {}
+        for member in parent:
+            groups.setdefault(_find(member), []).append(member)
+        result["bridge_domains"][str(vid)] = sorted(sorted(g) for g in groups.values())
     return result

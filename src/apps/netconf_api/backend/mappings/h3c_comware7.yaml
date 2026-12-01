@@ -3,6 +3,8 @@
 # configuration; any other code is reported with the device's text, not guessed.
 vendor: H3C
 platforms: [comware]
+match:
+  module_pattern: '^hh3c-|^comware'
 namespace: http://www.h3c.com/netconf/data:1.0
 tables:
   interface:  # ietf-interfaces (RFC 8343)

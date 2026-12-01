@@ -70,3 +70,31 @@ class Trial(Base):
     filters = Column(JSON, nullable=False, default=list)  # [{definition, filter}]
     started_at = Column(DateTime(timezone=True), nullable=False, default=now)
     finished_at = Column(DateTime(timezone=True))
+
+
+class StandardMappingRecord(Base):
+    """One vendor/platform standard NETCONF mapping used by digital-twin topology."""
+
+    __tablename__ = "app_netconf_standard_mappings"
+    id = Column(String(120), primary_key=True)
+    draft = Column(JSON)
+    draft_by = Column(String(64))
+    draft_at = Column(DateTime(timezone=True))
+    published_version = Column(Integer)
+    revision = Column(Integer, nullable=False, default=1)
+
+
+class StandardMappingVersion(Base):
+    """Immutable published version of a standard NETCONF mapping."""
+
+    __tablename__ = "app_netconf_standard_mapping_versions"
+    mapping_id = Column(String(120), primary_key=True)
+    version = Column(Integer, primary_key=True)
+    body = Column(JSON, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    vendor = Column(String(80), nullable=False)
+    platforms = Column(JSON, nullable=False, default=list)
+    table_count = Column(Integer, nullable=False, default=0)
+    published_by = Column(String(64), nullable=False)
+    published_at = Column(DateTime(timezone=True), nullable=False, default=now)
+    note = Column(String(500))

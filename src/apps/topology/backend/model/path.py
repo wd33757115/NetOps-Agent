@@ -89,13 +89,16 @@ device sequences are reported as asymmetric.
 from __future__ import annotations
 
 import ipaddress
+import re
+import threading
 
 from .acl import ICMP, TCP, UDP, evaluate
 from .acl_table import acl_tables
 from .acl_table import entries as acl_entries
-from .builder import NT, ST
+from .builder import NT, ST, _vlan_ids
 from .device_pbr import project_device_pbr
 from .device_state import project_interfaces, read_interface_state
+from .l2_forwarding import analyse as analyse_l2_forwarding
 from .locate import _Locator, answer, locate
 from .nat import destination as nat_destination
 from .nat import source as nat_source
@@ -105,7 +108,11 @@ from .pbr import query_table as pbr_table
 from .retained_links import UNAVAILABLE_OPER_STATUSES
 from .route_table import route_tables, standard_records, uncovered
 from .route_table import routes as tree_routes
+from .security_policy import evaluate as sp_evaluate
 from .standard_trees import device_tree
+
+SVI_PATTERN = re.compile(r"^(?:vlanif|vlan|irb\.?|bdi)(\d+)$", re.IGNORECASE)
+SUBIF_VLAN_PATTERN = re.compile(r"\.(\d+)$")
 
 MAX_PATHS = 8
 MAX_HOPS = 32
@@ -159,10 +166,18 @@ class _Tracer:
             from_tree[key] = facts
         devices = prepare(from_tree)
         self.devices = devices
+        self._lock = threading.RLock()  # protects lazy _acl/_pbr compilation across cached queries
         self._pbr = {}  # device key -> policy-routing query table (None: content not read)
         self._acl = {}  # device key -> ACL query table
-        self.loc = _Locator(devices, base, observed)
+        self.loc = _Locator(devices, base, observed, prepared=True)
         self.topo = self.loc.topo
+        ids = {key: self.topo.device_node(chassis) for key, chassis in self.topo.chassis.items()}
+        self.l2_forwarding = analyse_l2_forwarding(devices, self.loc.tree, base, ids=ids)
+        self._l2_links_by_pair = {}
+        for info in (self.l2_forwarding.get("links") or {}).values():
+            pair = frozenset(end.get("device") for end in info.get("ends") or [] if end.get("device"))
+            if len(pair) == 2:
+                self._l2_links_by_pair.setdefault(pair, []).append(info)
         self.interface_trees = {
             key: (
                 device_tree(standard_records(facts), facts.get("platform", ""))
@@ -171,13 +186,231 @@ class _Tracer:
             )
             for key, facts in devices.items()
         }
+        self._interface_state_map = {
+            key: {
+                entry["name"]: entry
+                for entry in tree.get("tree", {})
+                .get("ietf-interfaces:interfaces", {})
+                .get("interface", [])
+                if isinstance(entry, dict) and entry.get("name")
+            }
+            for key, tree in self.interface_trees.items()
+        }
+        self._interfaces_by_name = {
+            key: {
+                row["ifname"]: row
+                for row in (facts.get("interfaces") or [])
+                if isinstance(row, dict) and row.get("ifname")
+            }
+            for key, facts in self.devices.items()
+        }
         self.observed = observed
+        # Pre-compiled O(<=33) prefix-length masked-int lookup indexes (constant-time LPM
+        # whether a core router holds 10 routes or 100,000 BGP routes).
+        self._route_trie = {}
+        self._connected_trie = {}
+        self._arp_index = {}
+        for key, facts in self.devices.items():
+            # Group routes by (vrf, version, prefixlen) -> {network_int: (rank, route)}
+            route_buckets = {}
+            for route in facts.get("routes", []):
+                vrf = route.get("vrf", "default")
+                network = ipaddress.ip_network(route["prefix"])
+                rank = (route.get("preference") or 0, route.get("metric") or 0)
+                bucket = route_buckets.setdefault((vrf, network.version), {}).setdefault(
+                    network.prefixlen, {}
+                )
+                net_int = int(network.network_address)
+                existing = bucket.get(net_int)
+                if existing is None or rank < existing[0]:
+                    bucket[net_int] = (rank, route)
+            for (vrf, version), by_plen in route_buckets.items():
+                max_bits = 32 if version == 4 else 128
+                full = (1 << max_bits) - 1
+                self._route_trie[(key, vrf, version)] = tuple(
+                    (
+                        full ^ ((1 << (max_bits - plen)) - 1),
+                        {net_int: item[1] for net_int, item in bucket.items()},
+                    )
+                    for plen, bucket in sorted(by_plen.items(), reverse=True)
+                )
+            conn_buckets = {}
+            for rec in facts.get("ip", []):
+                vrf = rec.get("vrf", "default")
+                network = ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}").network
+                if network.prefixlen < network.max_prefixlen:
+                    conn_buckets.setdefault((vrf, network.version), {}).setdefault(
+                        network.prefixlen, {}
+                    ).setdefault(int(network.network_address), []).append(rec["ifname"])
+            for (vrf, version), by_plen in conn_buckets.items():
+                max_bits = 32 if version == 4 else 128
+                full = (1 << max_bits) - 1
+                self._connected_trie[(key, vrf, version)] = tuple(
+                    (full ^ ((1 << (max_bits - plen)) - 1), bucket)
+                    for plen, bucket in sorted(by_plen.items(), reverse=True)
+                )
+            for row in facts.get("arp", []):
+                vrf = row.get("vrf", "default")
+                ip = row.get("ip")
+                if ip is not None:
+                    self._arp_index.setdefault((key, vrf, ip), []).append(row)
+        self._link_index = {}
+        for link in self.loc.l2.get(NT + "link", []):
+            ends = [(t["node-ref"], t["tp-ref"]) for t in link[ST + "tp"]]
+            link_id = link["link-id"]
+            for i in range(len(ends)):
+                for j in range(i + 1, len(ends)):
+                    self._link_index.setdefault((ends[i], ends[j]), link_id)
+                    self._link_index.setdefault((ends[j], ends[i]), link_id)
+
+    def _vlan_of_interface(self, key, ifname):
+        if not ifname or key not in self.devices:
+            return None
+        row = self._interfaces_by_name.get(key, {}).get(ifname)
+        if row is not None and row.get("outer_vlan_id") is not None:
+            return int(row["outer_vlan_id"])
+        if match := SVI_PATTERN.match(ifname):
+            return int(match.group(1))
+        if match := SUBIF_VLAN_PATTERN.search(ifname):
+            return int(match.group(1))
+        return None
+
+    def _svi_no_active_members(self, key, ifname):
+        """For a down SVI, check if its VLAN has zero UP member ports (F5 diagnostic hint)."""
+        if not ifname or not SVI_PATTERN.match(ifname):
+            return None
+        vid = int(SVI_PATTERN.match(ifname).group(1))
+        facts = self.devices.get(key) or {}
+        vlan_members = facts.get("vlan_members")
+        if isinstance(vlan_members, list):
+            entry = next(
+                (row for row in vlan_members if isinstance(row, dict) and row.get("vlan_id") == vid),
+                None,
+            )
+            ports = list(entry.get("ports") or []) if entry else []
+        elif isinstance(facts.get("vlan"), list):
+            # Fallback when vlan_members was not separately assembled: collect observed
+            # access ports and trunks admitting this VLAN.
+            ports = [
+                row["ifname"]
+                for row in facts.get("interfaces") or []
+                if isinstance(row, dict) and row.get("access_vlan") == vid and row.get("ifname")
+            ]
+            for tr in (facts.get("trunk") or {}).get("ports") or []:
+                if isinstance(tr, dict) and tr.get("ifname") and vid in _vlan_ids(tr.get("trunk_vlans")):
+                    if tr["ifname"] not in ports:
+                        ports.append(tr["ifname"])
+        else:
+            return None
+        oper_by_if = {
+            row.get("ifname"): row.get("oper_status")
+            for row in facts.get("interfaces") or []
+            if isinstance(row, dict)
+        }
+        active_ports = [p for p in ports if oper_by_if.get(p) == "up"]
+        if not active_ports:
+            return {"vlan_diag": "no_active_vlan_members", "vlan": vid, "member_ports": ports}
+        return None
+
+    def _down_connected_hint(self, key, vrf, dst):
+        """When a device loops or lacks a route for dst, check if it owns a DOWN connected
+        interface covering dst (e.g., F5: down SVI withdrew its connected route)."""
+        for ifname in sorted(self.connected(key, vrf, dst)):
+            entry = read_interface_state(self.interface_trees[key], ifname)
+            status = entry.get("oper-status", "unknown") if entry else "unknown"
+            admin_down = bool(entry and entry.get("enabled") is False)
+            if status in UNAVAILABLE_OPER_STATUSES or admin_down:
+                hint = {"interface": ifname, "oper_status": status}
+                if admin_down:
+                    hint["admin_status"] = "down"
+                if diag := self._svi_no_active_members(key, ifname):
+                    hint.update(diag)
+                return {"down_connected_interface": hint}
+        return {}
+
+    def l2_vlan_crosscheck(self, key, out_if, neighbour_key, neighbour_if, link_id):
+        """Cross-check L3 hop VLAN against observed L2 trunk/VLAN admission (config vs state).
+
+        Never invents a gap when L2 tables were not collected; only flags an explicit
+        admission/tagging/bundling/STP block proven by collected L2 facts.
+        """
+        vid = self._vlan_of_interface(key, out_if) or self._vlan_of_interface(
+            neighbour_key, neighbour_if
+        )
+        if vid is None:
+            return None
+        vid_key = str(vid)
+        # 1. Direct L2 link check via l2_forwarding analysis when link_id is present.
+        l2_links = self.l2_forwarding.get("links") or {}
+        if link_id and link_id in l2_links:
+            vlans_map = l2_links[link_id].get("vlans") or {}
+            status = vlans_map.get(vid_key) or vlans_map.get(vid)
+            if isinstance(status, dict) and status.get("status") in {
+                "not-admitted",
+                "tagging-mismatch",
+                "member-not-bundled",
+                "blocked",
+            }:
+                return {
+                    "status": "l2_vlan_not_forwarded",
+                    "vlan": vid,
+                    "reason": status["status"],
+                    "at_device": status.get("at"),
+                    "port": status.get("port"),
+                    "basis": "config_state_crosscheck",
+                }
+            if isinstance(status, dict) and status.get("status") == "forwarding":
+                return None
+
+        # 2. SVI/sub-interface hop across physical/aggregate links between key and neighbour_key:
+        # inspect all L2 links joining these two devices; if observed L2 trunks/VLAN members
+        # cover them and none admits ``vid``, report the config-state mismatch.
+        connecting = self._l2_links_by_pair.get(frozenset((key, neighbour_key)), ())
+        if connecting:
+            blocked_sample = None
+            for info in connecting:
+                vlans_map = info.get("vlans") or {}
+                vstatus = vlans_map.get(vid_key) or vlans_map.get(vid)
+                if isinstance(vstatus, dict) and vstatus.get("status") == "forwarding":
+                    return None
+                if isinstance(vstatus, dict) and vstatus.get("status") in {
+                    "not-admitted",
+                    "tagging-mismatch",
+                    "member-not-bundled",
+                    "blocked",
+                }:
+                    blocked_sample = vstatus
+                elif vstatus is None:
+                    # Check if a switch end on this link has an observed trunk/access port
+                    # that does not admit vid (so vid wasn't even in the union of ends).
+                    for end in info.get("ends") or []:
+                        if end.get("mode") in {"trunk", "access"} and end.get("vlans") is not None:
+                            allowed = _vlan_ids(end.get("vlans"))
+                            if vid not in allowed:
+                                blocked_sample = {
+                                    "status": "not-admitted",
+                                    "at": end.get("device"),
+                                    "port": end.get("aggregate") or end.get("interface"),
+                                }
+                                break
+            if blocked_sample is not None:
+                return {
+                    "status": "l2_vlan_not_forwarded",
+                    "vlan": vid,
+                    "reason": blocked_sample["status"],
+                    "at_device": blocked_sample.get("at"),
+                    "port": blocked_sample.get("port"),
+                    "basis": "config_state_crosscheck",
+                }
+        return None
 
     def interface_state(self, key, role, ifname, hop):
         """Check a real ingress/egress without inventing UP for missing facts."""
         if role == "in" and ifname is None:
             return None  # Device-originated traffic has no observed ingress port.
-        entry = read_interface_state(self.interface_trees[key], ifname)
+        entry = self._interface_state_map.get(key, {}).get(ifname)
+        if entry is None:
+            entry = read_interface_state(self.interface_trees[key], ifname)
         status = entry.get("oper-status", "unknown") if entry else "unknown"
         state = {"interface": ifname, "interface_role": role, "oper_status": status}
         if entry and entry.get("enabled") is False:  # RFC 8343: shut down
@@ -187,6 +420,8 @@ class _Tracer:
                 state[name] = self.observed[key][name]
         hop.setdefault("interface_states", {})[role] = state
         if status in UNAVAILABLE_OPER_STATUSES or state.get("admin_status") == "down":
+            if diag := self._svi_no_active_members(key, ifname):
+                state.update(diag)
             return state
         if status != "up":
             hop.setdefault("gaps", []).append({"status": "interface_state_unknown", **state})
@@ -198,17 +433,12 @@ class _Tracer:
     def lookup(self, key, vrf, dst):
         """Longest prefix, then lowest preference and metric, as the device would pick."""
         address = ipaddress.ip_address(dst)
-        best = None
-        for route in self.devices[key].get("routes", []):
-            if route.get("vrf", "default") != vrf:
-                continue
-            network = ipaddress.ip_network(route["prefix"])
-            if network.version != address.version or address not in network:
-                continue
-            rank = (-network.prefixlen, route.get("preference") or 0, route.get("metric") or 0)
-            if best is None or rank < best[0]:
-                best = (rank, route)
-        return best and best[1]
+        addr_int = int(address)
+        for mask, bucket in self._route_trie.get((key, vrf, address.version), ()):
+            route = bucket.get(addr_int & mask)
+            if route is not None:
+                return route
+        return None
 
     def not_in_tree(self, key, vrf, dst, route):
         """Routes the device's tree could not hold that could win this lookup."""
@@ -221,13 +451,13 @@ class _Tracer:
     def connected(self, key, vrf, ip):
         """All local interfaces covering the address; overlap never picks the first row."""
         address = ipaddress.ip_address(ip)
-        interfaces = set()
-        for rec in self.devices[key].get("ip", []):
-            network = ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}").network
-            if rec.get("vrf", "default") == vrf and network.prefixlen < network.max_prefixlen:
-                if address in network:
-                    interfaces.add(rec["ifname"])
-        return sorted(interfaces)
+        addr_int = int(address)
+        found = set()
+        for mask, bucket in self._connected_trie.get((key, vrf, address.version), ()):
+            ifnames = bucket.get(addr_int & mask)
+            if ifnames:
+                found.update(ifnames)
+        return sorted(found)
 
     def resolve(self, key, vrf, ip, depth=0, egress=None):
         """Directly connected next hops behind a next-hop address: [(ip, out, chain)].
@@ -289,33 +519,21 @@ class _Tracer:
         """The L2 link joining the two routed ports, when LLDP observed one."""
         a = (self.topo.device_node(self.topo.chassis[a_key]), self.topo.port_tp(a_if))
         b = (self.topo.device_node(self.topo.chassis[b_key]), self.topo.port_tp(b_if))
-        for link in self.loc.l2.get(NT + "link", []):
-            ends = {(t["node-ref"], t["tp-ref"]) for t in link[ST + "tp"]}
-            if a in ends and b in ends:
-                return link["link-id"]
-        return None
+        return self._link_index.get((a, b))
 
     def endpoint_evidence(self, key, vrf, ifname, ip):
         """Only a neighbour observation in this device's NI and interface closes a host hop."""
         facts = self.devices[key]
         vlan = self.topo.interface_vlan(facts, ifname)
         evidence = []
-        for row in facts.get("arp", []):
-            if row.get("vrf", "default") != vrf or row["ip"] != ip:
-                continue
+        for row in self._arp_index.get((key, vrf, ip), ()):
             if row["ifname"] != ifname:
                 # Comware may report the physical learning port and explicit VID
                 # instead of the SVI. Require both that VID and the local SVI scope;
                 # prefix membership by itself is not a neighbour observation.
                 if vlan is None or str(row.get("vlan")) != str(vlan):
                     continue
-                if not any(
-                    rec["ifname"] == ifname
-                    and rec.get("vrf", "default") == vrf
-                    and ipaddress.ip_address(ip)
-                    in ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}").network
-                    for rec in facts.get("ip", [])
-                ):
+                if ifname not in self.connected(key, vrf, ip):
                     continue
             evidence.append(
                 {
@@ -379,7 +597,7 @@ class _Tracer:
         zones = sorted(
             {row["zone"] for row in facts.get("security_zones") or [] if row["ifname"] == ifname}
         )
-        if zones:
+        if zones and "security_policies" not in facts:
             hop.setdefault("gaps", []).append(
                 {"status": "security_policy_not_evaluated", "interface": ifname, "zones": zones}
             )
@@ -420,19 +638,50 @@ class _Tracer:
                 )
         return None
 
+    def security_policy(self, key, in_if, out_if, packet, hop, permitted_firewalls=()):
+        """Evaluate zone-based firewall security policy when the device's table was collected."""
+        facts = self.devices[key]
+        if "security_policies" not in facts or "src" not in packet:
+            return None
+        outcome = sp_evaluate(
+            facts,
+            in_if,
+            out_if,
+            packet,
+            session_permitted=(key in permitted_firewalls),
+        )
+        if outcome is None:
+            return None
+        hop["security_policy"] = outcome
+        if outcome["result"] == "deny":
+            return outcome
+        if outcome["result"] == "undetermined":
+            hop.setdefault("gaps", []).append(
+                {"status": "security_policy_undetermined", **outcome}
+            )
+        return None
+
     def acl_rows(self, key):
         """The device's ACL query table, from its RFC 8519 / RFC 9899 tree (acl_table)."""
-        if key not in self._acl:
-            self._acl[key] = acl_tables(self.devices[key])
-        return self._acl[key]
+        rows = self._acl.get(key)
+        if rows is None:
+            with self._lock:
+                rows = self._acl.get(key)
+                if rows is None:
+                    rows = self._acl[key] = acl_tables(self.devices[key])
+        return rows
 
     def pbr_rows(self, key):
         """The device's policy-routing query table, from its standard tree (device_pbr)."""
         if key not in self._pbr:
-            facts = self.devices[key]
-            self._pbr[key] = (
-                pbr_table(project_device_pbr({"facts": facts})) if "pbr_rules" in facts else None
-            )
+            with self._lock:
+                if key not in self._pbr:
+                    facts = self.devices[key]
+                    self._pbr[key] = (
+                        pbr_table(project_device_pbr({"facts": facts}))
+                        if "pbr_rules" in facts
+                        else None
+                    )
         return self._pbr[key]
 
     def policy_route(self, key, vrf, in_if, packet, hop):
@@ -557,6 +806,7 @@ class _Tracer:
         source_interface=None,
         packet=None,
         sessions=(),
+        permitted_firewalls=(),
     ):
         paths, truncated = [], False
         packet = packet or {"dst": dst}
@@ -651,7 +901,8 @@ class _Tracer:
                 return
             target = tunnel["endpoint"] if tunnel else dst
             if (key, vrf, target) in visited or len(trail) >= MAX_HOPS:
-                end([*trail, hop], "loop")
+                hint = self._down_connected_hint(key, vrf, dst) if tunnel is None else {}
+                end([*trail, hop], "loop", **hint)
                 return
             if "routes" not in self.devices[key]:
                 end([*trail, hop], "routes_missing")
@@ -677,7 +928,8 @@ class _Tracer:
                     # A route the device has but its tree could not hold covers dst.
                     end([*trail, hop], "route_not_in_tree", prefixes=hidden)
                 else:
-                    end([*trail, hop], "no_route")
+                    hint = self._down_connected_hint(key, vrf, dst) if tunnel is None else {}
+                    end([*trail, hop], "no_route", **hint)
                 return
             matched = {k: route.get(k) for k in ("prefix", "protocol", "preference", "metric")}
             special = route.get("special_next_hop")
@@ -759,6 +1011,13 @@ class _Tracer:
                         continue
                     if egress := self.policy_gaps(key, out, "out"):
                         current.setdefault("gaps", []).extend(egress)
+                    if not originated and (
+                        sp_denied := self.security_policy(
+                            key, in_if, out, packet, current, permitted_firewalls
+                        )
+                    ):
+                        end(here, "denied_by_security_policy", **sp_denied)
+                        continue
                     leaving = (
                         packet
                         if originated
@@ -814,6 +1073,13 @@ class _Tracer:
                     if unavailable:
                         end(here, "interface_unavailable", **unavailable)
                         continue
+                    if not carried and not originated and (
+                        sp_denied := self.security_policy(
+                            key, in_if, neighbour_out, packet, current, permitted_firewalls
+                        )
+                    ):
+                        end(here, "denied_by_security_policy", **sp_denied)
+                        continue
                     leaving = (
                         packet
                         if carried or originated
@@ -840,6 +1106,10 @@ class _Tracer:
                         branch["link_id"] = self.link_between(
                             key, neighbour_out, neighbour_key, neighbour_if
                         )
+                        if l2_gap := self.l2_vlan_crosscheck(
+                            key, neighbour_out, neighbour_key, neighbour_if, branch["link_id"]
+                        ):
+                            branch["gaps"].append(l2_gap)
                         if not proven or len(neighbours) > 1:
                             branch["gaps"].append(
                                 {
@@ -862,7 +1132,9 @@ class _Tracer:
         step(start, start_vrf, first_in, [], frozenset())
         return paths, truncated
 
-    def direction(self, source, dst, vrf=None, dst_vrf=None, packet=None, sessions=()):
+    def direction(
+        self, source, dst, vrf=None, dst_vrf=None, packet=None, sessions=(), permitted_firewalls=()
+    ):
         """source is the locate answer for the start address; ``vrf`` keeps only starts in
         that network instance of their first-hop device (device-local name); ``dst_vrf`` is
         the instance the destination is named in; ``packet`` the flow ACLs are checked with."""
@@ -955,7 +1227,15 @@ class _Tracer:
                     }
                 )
             paths, truncated = self.walk(
-                key, first_in, dst, vrf, initial_gaps, source_interface, packet, sessions
+                key,
+                first_in,
+                dst,
+                vrf,
+                initial_gaps,
+                source_interface,
+                packet,
+                sessions,
+                permitted_firewalls,
             )
             room = MAX_PATHS - len(result["paths"])
             result["paths"].extend(paths[:room])
@@ -974,7 +1254,7 @@ class _Tracer:
         settled = bool(result["paths"]) and not result["truncated"] and not state_gaps
         if settled and ends == {"delivered"}:
             result["status"] = "complete"
-        elif settled and ends <= {"denied_in", "denied_out"}:
+        elif settled and ends <= {"denied_in", "denied_out", "denied_by_security_policy"}:
             result["status"] = "blocked"
         else:
             result["status"] = "partial"
@@ -1059,10 +1339,23 @@ def _undo(key, step):
     return {"key": key, "interface": step["interface"], "stage": stage, "match": match, "set": undone}
 
 
+def _permitted_firewalls(forward):
+    """Firewalls that explicitly permitted the forward flow (stateful reply session)."""
+    return frozenset(
+        hop["device"]["address"]
+        for path in forward.get("paths") or []
+        if path["end"]["status"] not in {"denied_in", "denied_out", "denied_by_security_policy"}
+        for hop in path["hops"]
+        if (hop.get("security_policy") or {}).get("result") == "permit"
+        and hop["device"].get("address")
+    )
+
+
 def _reverse(tracer, forward, destination, src, dst_vrf, src_vrf, request, reply):
     """The reply's paths. Where the forward direction translated, the reply goes from its
     translated destination to its translated source and each translation is undone where
     it was made; otherwise it is the reply between the original addresses."""
+    permitted_fw = _permitted_firewalls(forward)
     plans = []
     for path in forward["paths"]:
         steps = _translations(path)
@@ -1073,7 +1366,9 @@ def _reverse(tracer, forward, destination, src, dst_vrf, src_vrf, request, reply
     parts = []
     for steps in plans:
         if not steps:
-            part = tracer.direction(destination, src, dst_vrf, src_vrf, reply)
+            part = tracer.direction(
+                destination, src, dst_vrf, src_vrf, reply, permitted_firewalls=permitted_fw
+            )
             part["from"] = reply["src"]
             parts.append(part)
             continue
@@ -1102,7 +1397,13 @@ def _reverse(tracer, forward, destination, src, dst_vrf, src_vrf, request, reply
         }
         sessions = [_undo(key, step) for key, step in steps]
         part = tracer.direction(
-            answer(tracer.loc, "ip", back["src"]), back["dst"], dst_vrf, src_vrf, back, sessions
+            answer(tracer.loc, "ip", back["src"]),
+            back["dst"],
+            dst_vrf,
+            src_vrf,
+            back,
+            sessions,
+            permitted_firewalls=permitted_fw,
         )
         part["from"] = back["src"]
         part["translated"] = {"src": back["src"], "dst": back["dst"]}
@@ -1148,14 +1449,19 @@ EXTERNAL_NOTE = (
 )
 
 
-def locate_with_exits(devices, base, query, observed=None):
+def compile_tracer(devices, base, observed=None):
+    """Build a reusable, read-only path/locate tracer for one immutable snapshot."""
+    return _Tracer(devices, base, observed or {})
+
+
+def locate_with_exits(devices, base, query, observed=None, *, locator=None, tracer=None):
     """Where an IP or MAC attaches (model/locate.py). An IP no collected device or subnet
     has (an internet address) is placed where the collected devices send to it instead:
     ``external``, with each exit's device, interface, next hop and route."""
-    result = locate(devices, base, query, observed)
+    result = locate(devices, base, query, observed, locator=locator)
     if result["kind"] != "ip" or result["status"] != "not_found" or result["router_interfaces"]:
         return result
-    tracer = _Tracer(devices, base, observed or {})
+    tracer = tracer or _Tracer(devices, base, observed or {})
     exits = []
     for key, ifname, next_hop in tracer.entries(result["query"], result["query"]):
         route = tracer.lookup(key, "default", result["query"]) or {}
@@ -1183,6 +1489,8 @@ def trace(
     protocol=None,
     src_port=None,
     dst_port=None,
+    *,
+    tracer=None,
 ):
     """devices: builder input keyed by collected address; observed: {address: evidence}.
 
@@ -1199,7 +1507,7 @@ def trace(
         for name, value in (("protocol", number), ("src_port", sport), ("dst_port", dport))
         if value is not None
     }
-    tracer = _Tracer(devices, base, observed or {})
+    tracer = tracer or _Tracer(devices, base, observed or {})
     source, destination = answer(tracer.loc, "ip", src), answer(tracer.loc, "ip", dst)
     request = {"src": src, "dst": dst, "protocol": number, "src_port": sport, "dst_port": dport}
     reply = {"src": dst, "dst": src, "protocol": number, "src_port": dport, "dst_port": sport}

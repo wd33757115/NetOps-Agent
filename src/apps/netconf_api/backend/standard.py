@@ -140,6 +140,9 @@ class Table:
     where: tuple[str, frozenset[str]] | None = None  # rows of this table (others are not)
 
 
+MATCH_KEYS = frozenset({"vendor_pattern", "model_pattern", "software_pattern", "module_pattern"})
+
+
 @dataclass(frozen=True)
 class StandardMapping:
     vendor: str
@@ -149,6 +152,7 @@ class StandardMapping:
     id: str = ""
     sha256: str = ""
     namespaces: Mapping[str, str] = field(default_factory=dict)  # {prefix: URI}
+    match: Mapping[str, str] = field(default_factory=dict)  # optional regex auto-match rules
 
 
 def _split(step):
@@ -250,6 +254,8 @@ def load(raw: Mapping[str, Any], id: str = "", sha256: str = "") -> StandardMapp
     """A mapping from its data; an unusable one raises MappingError when loaded."""
     if not isinstance(raw, dict) or not isinstance(raw.get("tables"), dict):
         raise MappingError("a mapping has vendor, namespace and tables")
+    if not isinstance(raw.get("namespace"), str) or not raw["namespace"].strip():
+        raise MappingError("mapping namespace must be a non-empty string")
     tables, seen = [], set()
     for name, spec in raw["tables"].items():
         if not FIELD.fullmatch(name) or not isinstance(spec, dict):
@@ -300,6 +306,22 @@ def load(raw: Mapping[str, Any], id: str = "", sha256: str = "") -> StandardMapp
         steps += table.where[0].split("/") if table.where else []
         if unknown := sorted({_split(s)[0] for s in steps} - {""} - set(namespaces)):
             raise MappingError(f"{table.name}: undeclared namespace prefix {unknown[0]!r}")
+    match_raw = raw.get("match") or {}
+    if not isinstance(match_raw, dict) or not set(match_raw) <= MATCH_KEYS:
+        raise MappingError(
+            f"match only accepts {', '.join(sorted(MATCH_KEYS))}"
+        )
+    match_rules: dict[str, str] = {}
+    for mk, mv in match_raw.items():
+        if mv is None or mv == "":
+            continue
+        if not isinstance(mv, str):
+            raise MappingError(f"match.{mk} must be a regular expression string")
+        try:
+            re.compile(mv, re.I)
+        except re.error as exc:
+            raise MappingError(f"match.{mk} is not a valid regex: {exc}") from None
+        match_rules[mk] = mv
     return StandardMapping(
         str(raw.get("vendor", "")),
         str(raw["namespace"]),
@@ -308,18 +330,141 @@ def load(raw: Mapping[str, Any], id: str = "", sha256: str = "") -> StandardMapp
         id,
         sha256,
         dict(namespaces),
+        match_rules,
     )
+
+
+def shipped_raw() -> dict[str, tuple[dict[str, Any], str]]:
+    """{id: (raw_dict, sha256)} of the shipped mappings (``mappings/<id>.yaml``)."""
+    found = {}
+    for path in sorted(MAPPINGS.glob("*.yaml")):
+        text = path.read_bytes()
+        body = yaml.safe_load(text.decode("utf-8"))
+        sha = hashlib.sha256(text).hexdigest()
+        load(body, path.stem, sha)  # validate on load
+        found[path.stem] = (body, sha)
+    return found
 
 
 def shipped() -> dict[str, StandardMapping]:
     """{id: mapping} of the mappings shipped with the app (``mappings/<id>.yaml``)."""
-    found = {}
-    for path in sorted(MAPPINGS.glob("*.yaml")):
-        text = path.read_bytes()
-        found[path.stem] = load(
-            yaml.safe_load(text.decode("utf-8")), path.stem, hashlib.sha256(text).hexdigest()
+    return {
+        name: load(body, name, sha) for name, (body, sha) in shipped_raw().items()
+    }
+
+
+def table_dependencies(mapping: StandardMapping, table_names: Iterable[str]) -> list[str]:
+    """Return requested tables plus any earlier tables they reference via lookup, in mapping order."""
+    by_name = {table.name: table for table in mapping.tables}
+    needed: set[str] = set()
+    stack = [name for name in table_names if name in by_name]
+    while stack:
+        current = stack.pop()
+        if current in needed:
+            continue
+        needed.add(current)
+        table = by_name[current]
+        for rules in table.fields.values():
+            for rule in rules:
+                if rule.lookup is not None and rule.lookup[0] in by_name:
+                    stack.append(rule.lookup[0])
+    return [table.name for table in mapping.tables if table.name in needed]
+
+
+def read_subset(
+    mapping: StandardMapping,
+    fetch: Callable[[str], str],
+    table_names: Iterable[str] | None = None,
+    refused=(),
+) -> dict[str, Any]:
+    """Read selected tables (plus lookup dependencies) and return rich per-table diagnostics."""
+    import time
+
+    requested = list(table_names) if table_names is not None else [t.name for t in mapping.tables]
+    selected_order = table_dependencies(mapping, requested)
+    selected_set = set(selected_order)
+    requested_set = set(requested)
+    sub_mapping = StandardMapping(
+        mapping.vendor,
+        mapping.namespace,
+        tuple(t for t in mapping.tables if t.name in selected_set),
+        mapping.platforms,
+        mapping.id,
+        mapping.sha256,
+        mapping.namespaces,
+    )
+    replies_by_table: dict[str, list[str]] = {}
+    meta_by_table: dict[str, dict[str, Any]] = {}
+    for table in sub_mapping.tables:
+        subtree = subtree_filter(sub_mapping, table)
+        t0 = time.perf_counter()
+        try:
+            reply = fetch(subtree)
+        except tuple(refused) as exc:
+            meta_by_table[table.name] = {
+                "table": table.name,
+                "requested": table.name in requested_set,
+                "status": "failed",
+                "filter_xml": subtree,
+                "reply_xml": "",
+                "reply_bytes": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "error": str(exc)[:400],
+            }
+            continue
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        replies_by_table[table.name] = [reply]
+        meta_by_table[table.name] = {
+            "table": table.name,
+            "requested": table.name in requested_set,
+            "status": "succeeded",
+            "filter_xml": subtree,
+            "reply_xml": reply,
+            "reply_bytes": len(reply.encode("utf-8")),
+            "elapsed_ms": elapsed_ms,
+            "error": None,
+        }
+    records, problems = convert(sub_mapping, replies_by_table)
+    problems_by_table: dict[str, list[dict[str, Any]]] = {}
+    for prob in problems:
+        problems_by_table.setdefault(prob["table"], []).append(prob)
+    table_results = []
+    for table in sub_mapping.tables:
+        meta = meta_by_table[table.name]
+        recs = records.get(table.name)
+        tprobs = problems_by_table.get(table.name, [])
+        if meta["status"] == "failed":
+            final_status = "failed"
+        elif recs is None:
+            final_status = "empty"
+        elif tprobs:
+            final_status = "problems"
+        elif len(recs) == 0:
+            final_status = "empty"
+        else:
+            final_status = "succeeded"
+        table_results.append(
+            {
+                **meta,
+                "status": final_status,
+                "record_count": len(recs) if recs is not None else 0,
+                "records": recs or [],
+                "problem_count": len(tprobs),
+                "problems": tprobs,
+            }
         )
-    return found
+    return {
+        "tables": table_results,
+        "records": records,
+        "problems": problems,
+        "failed": {
+            item["table"]: item["error"]
+            for item in table_results
+            if item["status"] == "failed" and item["error"]
+        },
+        "requested_tables": requested,
+        "executed_tables": selected_order,
+    }
 
 
 def _ancestor_leaves(table):
@@ -524,6 +669,18 @@ def _parse(texts):
     return roots
 
 
+def _table_needs_parents(table: Table) -> bool:
+    if table.where is not None and table.where[0].startswith(".."):
+        return True
+    for rules in table.fields.values():
+        for rule in rules:
+            if rule.when is not None and rule.when[0].startswith(".."):
+                return True
+            if any(leaf.startswith("..") for leaf in rule.leaves):
+                return True
+    return False
+
+
 def convert(mapping: StandardMapping, replies: Iterable[str] | Mapping[str, list[str]]):
     """({table: [record]}, [problem]) from the device's replies (rpc-reply or <data>).
 
@@ -531,72 +688,101 @@ def convert(mapping: StandardMapping, replies: Iterable[str] | Mapping[str, list
     list every table is read from. A table whose rows are in none of its replies is
     absent from the result (not collected), not an empty table.
     """
-    if isinstance(replies, Mapping):
-        roots_of = {name: _parse(texts) for name, texts in replies.items()}
-    else:
-        shared = _parse(replies)
-        roots_of = {table.name: shared for table in mapping.tables}
-    parents = {
-        child: parent
-        for roots in roots_of.values()
-        for root in roots
-        for parent in root.iter()
-        for child in parent
-    }
+    per_table_mode = isinstance(replies, Mapping)
+    shared_roots = None if per_table_mode else _parse(replies)
+    shared_parents = None
     found, problems, indexes = {}, [], {}
     for table in mapping.tables:
-        roots = roots_of.get(table.name, [])
-        if not _collected(roots, table, mapping):
-            continue
-        for rule in (rule for rules in table.fields.values() for rule in rules):
-            if rule.lookup is not None and rule.lookup not in indexes:
-                source, match, take = rule.lookup
-                index = {}
-                for record in found.get(source, []):
-                    key, value = record.get(match), record.get(take)
-                    if key is None or value is None:
-                        continue
-                    index[key] = value if index.get(key, value) == value else None
-                indexes[rule.lookup] = index
-        records = []
-        rows = _rows(roots, table, mapping)
-        if table.where is not None:
-            rows = [
-                row for row in rows if _text(row, table.where[0], mapping, parents) in table.where[1]
-            ]
-        for number, element in enumerate(rows):
-            record = {}
-            for leaf, rules in table.fields.items():
-                value, problem = None, None
-                for rule in rules:
-                    value, problem = _value(rule, element, mapping, indexes, parents)
-                    if value is not None or problem is not None:
-                        break
-                if problem is not None:
-                    # The record says which fields the device gave but the mapping could
-                    # not read: a consumer never takes such a record as if they were absent.
-                    record.setdefault("problem_fields", []).append(leaf)
-                    kind, text = problem
-                    problems.append(
-                        {
-                            "table": table.name,
-                            "row": number,
-                            "field": leaf,
-                            "problem": kind,
-                            "device_value": text,
+        if per_table_mode:
+            texts = replies.get(table.name)
+            if not texts:
+                continue
+            roots = _parse(texts)
+        else:
+            roots = shared_roots
+        try:
+            if not _collected(roots, table, mapping):
+                continue
+            needs_parents = _table_needs_parents(table)
+            if needs_parents:
+                if per_table_mode:
+                    parents = {
+                        child: parent
+                        for root in roots
+                        for parent in root.iter()
+                        for child in parent
+                    }
+                else:
+                    if shared_parents is None:
+                        shared_parents = {
+                            child: parent
+                            for root in shared_roots
+                            for parent in root.iter()
+                            for child in parent
                         }
-                    )
-                elif value is not None:
-                    record[leaf] = value
-            if table.ignore is not None:
-                read = {leaf for rules in table.fields.values() for r in rules for leaf in r.leaves}
-                read |= {r.when[0] for rules in table.fields.values() for r in rules if r.when}
-                if table.where is not None:
-                    read.add(table.where[0])
-                leaves = _leaves(element, mapping)
-                unread = sorted(set(leaves) - read - table.ignore)
-                if unread:
-                    record["unread"] = [f"{leaf}={leaves[leaf]}" for leaf in unread]
-            records.append(record)
-        found[table.name] = records
+                    parents = shared_parents
+            else:
+                parents = {}
+            for rule in (rule for rules in table.fields.values() for rule in rules):
+                if rule.lookup is not None and rule.lookup not in indexes:
+                    source, match, take = rule.lookup
+                    index = {}
+                    for record in found.get(source, []):
+                        key, value = record.get(match), record.get(take)
+                        if key is None or value is None:
+                            continue
+                        index[key] = value if index.get(key, value) == value else None
+                    indexes[rule.lookup] = index
+            records = []
+            rows = _rows(roots, table, mapping)
+            if table.where is not None:
+                rows = [
+                    row
+                    for row in rows
+                    if _text(row, table.where[0], mapping, parents) in table.where[1]
+                ]
+            for number, element in enumerate(rows):
+                record = {}
+                for leaf, rules in table.fields.items():
+                    value, problem = None, None
+                    for rule in rules:
+                        value, problem = _value(rule, element, mapping, indexes, parents)
+                        if value is not None or problem is not None:
+                            break
+                    if problem is not None:
+                        # The record says which fields the device gave but the mapping could
+                        # not read: a consumer never takes such a record as if they were absent.
+                        record.setdefault("problem_fields", []).append(leaf)
+                        kind, text = problem
+                        problems.append(
+                            {
+                                "table": table.name,
+                                "row": number,
+                                "field": leaf,
+                                "problem": kind,
+                                "device_value": text,
+                            }
+                        )
+                    elif value is not None:
+                        record[leaf] = value
+                if table.ignore is not None:
+                    read = {
+                        leaf for rules in table.fields.values() for r in rules for leaf in r.leaves
+                    }
+                    read |= {
+                        r.when[0] for rules in table.fields.values() for r in rules if r.when
+                    }
+                    if table.where is not None:
+                        read.add(table.where[0])
+                    leaves = _leaves(element, mapping)
+                    unread = sorted(set(leaves) - read - table.ignore)
+                    if unread:
+                        record["unread"] = [f"{leaf}={leaves[leaf]}" for leaf in unread]
+                records.append(record)
+            found[table.name] = records
+        finally:
+            if per_table_mode:
+                # Release each table's XML DOM immediately to cap peak memory on huge tables.
+                for root in roots:
+                    root.clear()
     return found, problems

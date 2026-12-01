@@ -202,3 +202,31 @@ class CollectionIssue(Base):
     __table_args__ = (
         UniqueConstraint("owner_id", "network_id", "address", "capability", "transport", "kind"),
     )
+
+
+class ManualNode(Base):
+    """Operator-declared non-collectable network appliance (WAF, LB, IPS, Web-only box).
+
+    Stored per Network so manual declarations survive future discovery runs and are
+    overlaid cleanly onto snapshots, locate answers and path traces without ever
+    masquerading as device-observed facts.
+    """
+
+    __tablename__ = "app_topology_manual_nodes"
+    id = Column(String(32), primary_key=True)
+    network_id = Column(String(32), ForeignKey(Network.id), nullable=False, index=True)
+    owner_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(128), nullable=False)
+    role = Column(String(32), nullable=False, default="waf")
+    vendor = Column(String(64))
+    model = Column(String(64))
+    access_mode = Column(String(32), nullable=False, default="web_only")
+    deploy_mode = Column(String(32), nullable=False, default="attached")
+    management_ip = Column(String(64))
+    mgmt_url = Column(String(256))
+    addresses = Column(JSON, nullable=False, default=list)
+    vips = Column(JSON, nullable=False, default=list)
+    connections = Column(JSON, nullable=False, default=list)
+    notes = Column(Text)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now)

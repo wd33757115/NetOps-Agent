@@ -91,10 +91,11 @@ def canvas(tree, evidence, collected, base, state=None):
                 item["collection_status"] = known[node_id]["collection_status"]
         nodes.append(item)
     by_id = {n["id"]: n for n in nodes}
+    tp_names = {n["id"]: {tp["id"]: tp["name"] for tp in n["tps"]} for n in nodes}
 
     def end(ref):
         node = by_id[ref["node-ref"]]
-        port = next((tp["name"] for tp in node["tps"] if tp["id"] == ref["tp-ref"]), "")
+        port = tp_names.get(ref["node-ref"], {}).get(ref["tp-ref"], "")
         host = node.get("address") or node["name"]
         return {"node": node["name"], "address": host, "port": port}
 

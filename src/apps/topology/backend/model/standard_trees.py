@@ -63,6 +63,42 @@ def _section(standard, tree):
     }
 
 
+_GENERIC_IF_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"^(?:ge-|xe-|et-|fc-|gigabit|tengig|twentyfivegig|fortygig|hundredgig|fastethernet|ethernet|eth|ens|enp|swp)\d", "ethernet"),
+    (r"^(?:ae|bond|po|port-channel|lag|eth-trunk|bridge-aggregation|route-aggregation|agg)\d", "lag"),
+    (r"^(?:vlanif|vlan-interface|vlan|irb|bdi|svi)[\d.]", "vlanif"),
+    (r"^(?:loopback|lo)\d", "loopback"),
+    (r"^(?:tunnel|tun|gre|ipsec|vti)\d", "tunnel"),
+)
+
+
+def _infer_interface_type(record, name, platform):
+    """Resolve RFC 8343 IANA interface type: explicit mapped type -> ifnames.yaml -> generic fallback."""
+    import re
+
+    explicit = record.get("type")
+    if isinstance(explicit, str) and explicit.strip():
+        val = explicit.strip()
+        if val in INTERFACE_TYPES:
+            return INTERFACE_TYPES[val]
+        if val.startswith("iana-if-type:"):
+            return val
+    try:
+        kind = normalize_ifname(name, platform).kind
+    except ValueError:
+        kind = None
+    if kind in INTERFACE_TYPES:
+        return INTERFACE_TYPES[kind]
+    if kind and kind != "unknown":
+        # Explicitly recognized non-IANA types (e.g. mgmt/null) stay excluded from RFC 8343 tree
+        return None
+    low = str(name).strip().lower()
+    for pat, inferred in _GENERIC_IF_PATTERNS:
+        if re.match(pat, low):
+            return INTERFACE_TYPES[inferred]
+    return None
+
+
 def _interface_rows(records, platform, gaps):
     """{name: RFC 8343 entry} of the interface records, a duplicate name left out."""
     rows, duplicates = {}, set()
@@ -75,15 +111,12 @@ def _interface_rows(records, platform, gaps):
             duplicates.add(name)
             continue
         entry = {"name": name}
-        try:
-            kind = normalize_ifname(name, platform).kind
-        except ValueError:
-            kind = None
-        if kind not in INTERFACE_TYPES:
+        iana_type = _infer_interface_type(record, name, platform)
+        if not iana_type:
             # type is mandatory (RFC 8343): an interface without one is not exported.
             _gap(gaps, "interface_type_unmapped", interface=name, field="type")
             continue
-        entry["type"] = INTERFACE_TYPES[kind]
+        entry["type"] = iana_type
         for leaf in ("description", "enabled", "oper-status"):
             if leaf in record:
                 entry[leaf] = record[leaf]

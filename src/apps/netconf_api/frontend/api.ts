@@ -35,7 +35,23 @@ export interface DefinitionDetail extends DefinitionSummary {
   versions: VersionView[]
 }
 
-export interface Module { name: string; revision: string | null; namespace: string }
+export interface Module {
+  name: string
+  revision: string | null
+  namespace: string
+  category?: string
+  category_label?: string
+  is_standard?: boolean
+  twin_relevant?: boolean
+}
+
+export interface StandardMappingRef {
+  id: string
+  version: number
+  vendor: string
+  platforms: string[]
+  table_count: number
+}
 
 export interface CapabilityView {
   device_id: string
@@ -46,6 +62,8 @@ export interface CapabilityView {
   module_count: number
   definitions: string[]
   modules?: Module[]
+  supports_get_schema?: boolean
+  standard_mappings?: StandardMappingRef[]
   unavailable?: { id: string; module: string }[]
 }
 
@@ -56,6 +74,7 @@ export interface Device {
   vendor: string | null
   platform: string | null
   model: string | null
+  standard_mappings?: StandardMappingRef[]
   capability: CapabilityView | null
 }
 
@@ -126,11 +145,11 @@ export function asRefusal(error: unknown): Refusal {
 }
 
 // Requests whose 4xx answer the page shows itself (validation, conflicts, coverage).
-async function send<T>(method: 'get' | 'post' | 'put', url: string, body?: unknown): Promise<T> {
+async function send<T>(method: 'get' | 'post' | 'put' | 'delete', url: string, body?: unknown): Promise<T> {
   const config = { validateStatus: (status: number) => status < 500 }
   try {
-    const response = method === 'get'
-      ? await api.get<T>(`${BASE}${url}`, config)
+    const response = method === 'get' || method === 'delete'
+      ? await api[method]<T>(`${BASE}${url}`, config)
       : await api[method]<T>(`${BASE}${url}`, body, config)
     const status = response?.status ?? 200
     if (status >= 400) throw refusal(status, response.data)
@@ -174,6 +193,303 @@ export const runTrial = (deviceId: string, definitionId: string, draft: boolean)
 export const listTrials = (definitionId?: string) =>
   send<TrialView[]>('get', `/trials?limit=50${definitionId ? `&definition_id=${encodeURIComponent(definitionId)}` : ''}`)
 export const readTrial = (id: string) => send<TrialView>('get', `/trials/${encodeURIComponent(id)}`)
+
+// --- Standard Mappings (Digital Twin) & YANG Schema Explorer ---
+
+export interface CatalogField {
+  name: string
+  label: string
+  required: boolean
+  example: string
+}
+
+export interface CatalogTable {
+  table: string
+  title: string
+  domain: string
+  rfc: string
+  required: boolean
+  description: string
+  fields: CatalogField[]
+}
+
+export interface StandardCatalog {
+  domains: { key: string; label: string }[]
+  tables: CatalogTable[]
+  converters: string[]
+}
+
+export interface StandardMappingSummary {
+  id: string
+  vendor: string
+  platforms: string[]
+  namespace: string
+  table_count: number
+  domains: Record<string, number>
+  published_version: number | null
+  has_draft: boolean
+  revision: number
+}
+
+export interface StandardMappingVersionView {
+  version: number
+  sha256: string
+  vendor: string
+  platforms: string[]
+  table_count: number
+  published_by: string | null
+  published_at: string | null
+  note: string
+}
+
+export interface StandardTablePreview {
+  table: string
+  title: string
+  domain: string
+  domain_label: string
+  rfc: string
+  required: boolean
+  description: string
+  paths: string[]
+  filter_xml: string
+  field_count: number
+  fields: Record<string, unknown>
+  ignore: string[]
+  where: unknown
+  dependencies: string[]
+}
+
+export interface StandardMappingDetail extends StandardMappingSummary {
+  draft: Body | null
+  draft_yaml: string | null
+  draft_by: string | null
+  draft_at: string | null
+  published: (StandardMappingVersionView & { body: Body; yaml: string }) | null
+  versions: StandardMappingVersionView[]
+  table_previews: StandardTablePreview[]
+}
+
+export interface StandardTrialTableResult {
+  table: string
+  title: string
+  domain: string
+  domain_label: string
+  rfc: string
+  requested: boolean
+  status: 'succeeded' | 'empty' | 'problems' | 'failed'
+  filter_xml: string
+  reply_xml: string
+  reply_truncated: boolean
+  reply_bytes: number
+  elapsed_ms: number
+  record_count: number
+  records: Record<string, unknown>[]
+  problem_count: number
+  problems: { table: string; row: number; field: string; problem: string; device_value: string }[]
+  error: string | null
+}
+
+export interface StandardTrialResult {
+  status: 'succeeded' | 'failed'
+  mapping_id: string
+  version: number | null
+  draft?: boolean
+  device_id: string
+  device_name: string | null
+  device_ip: string | null
+  failure_code?: string
+  message?: string
+  requested_tables?: string[]
+  executed_tables?: string[]
+  total_records?: number
+  total_problems?: number
+  failed_count?: number
+  elapsed_ms?: number
+  tables: StandardTrialTableResult[]
+}
+
+export interface YangTreeNode {
+  kind: string
+  name: string
+  path: string
+  description?: string
+  config?: boolean
+  keys?: string[]
+  type?: string
+  enums?: string[]
+  children?: YangTreeNode[]
+}
+
+export interface YangSuggestedPath {
+  kind: 'list' | 'container'
+  name: string
+  path: string
+  namespace: string
+  keys: string[]
+  leaf_count: number
+  leaves: { name: string; type?: string; enums?: string[] }[]
+  description: string
+}
+
+export interface SchemaExploreResult {
+  status: 'succeeded' | 'failed'
+  module: string
+  revision?: string | null
+  failure_code?: string
+  message?: string
+  namespace?: string
+  prefix?: string
+  description?: string
+  tree?: YangTreeNode[]
+  suggested_paths?: YangSuggestedPath[]
+  raw_yang?: string
+  raw_truncated?: boolean
+  raw_length?: number
+  elapsed_ms?: number
+}
+
+export interface DefaultLoginStatus {
+  configured: boolean
+  username: string | null
+  source: string | null
+}
+
+export interface ProbeIdentity {
+  source: string
+  vendor: string | null
+  model: string | null
+  software: string | null
+  serial: string | null
+  components: {
+    name: string | null
+    class: string | null
+    vendor: string | null
+    model: string | null
+    software: string | null
+    serial: string | null
+  }[]
+  attempts: { source: string; status: string; component_count?: number; detail?: string }[]
+}
+
+export interface ProbeResult {
+  status: 'succeeded' | 'failed'
+  address: string
+  port: number
+  elapsed_ms?: number
+  failure_code?: string
+  message?: string
+  identity?: ProbeIdentity
+  supports_get_schema?: boolean
+  module_count?: number
+  modules?: Module[]
+  matched_mapping?: (StandardMappingRef & { ref: string }) | null
+  suggested_mapping_id?: string
+  suggested_yaml?: string
+}
+
+export const getDefaultLogin = () => send<DefaultLoginStatus>('get', '/default-login')
+export const probeAddress = (payload: {
+  address: string
+  port?: number
+  username?: string
+  password?: string
+}) => send<ProbeResult>('post', '/probe', payload)
+export const browseDirect = (payload: {
+  device_id?: string
+  address?: string
+  port?: number
+  username?: string
+  password?: string
+  namespace: string
+  path: string[]
+  datastore: 'state' | 'running'
+}) => send<BrowseResult>('post', '/browse', payload)
+export const readSchemaDirect = (payload: {
+  device_id?: string
+  address?: string
+  port?: number
+  username?: string
+  password?: string
+  module: string
+  revision?: string | null
+}) => send<SchemaExploreResult>('post', '/schema', payload)
+export const getStandardCatalog = () => send<StandardCatalog>('get', '/standard-mappings/catalog')
+export const listStandardMappings = () => send<StandardMappingSummary[]>('get', '/standard-mappings')
+export const readStandardMapping = (id: string) =>
+  send<StandardMappingDetail>('get', `/standard-mappings/${encodeURIComponent(id)}`)
+export const saveStandardDraft = (id: string, payload: { body?: Body; yaml_text?: string; revision: number }) =>
+  send<{ id: string; revision: number }>('put', `/standard-mappings/${encodeURIComponent(id)}/draft`, payload)
+export const discardStandardDraft = (id: string, revision: number) =>
+  send<{ id: string; revision: number }>('post', `/standard-mappings/${encodeURIComponent(id)}/discard`, { revision })
+export const publishStandardMapping = (id: string, revision: number, note: string) =>
+  send<StandardMappingVersionView & { id: string; revision: number }>(
+    'post',
+    `/standard-mappings/${encodeURIComponent(id)}/publish`,
+    { revision, note },
+  )
+export const runStandardTrial = (
+  id: string,
+  payload: {
+    device_id?: string
+    address?: string
+    port?: number
+    username?: string
+    password?: string
+    tables?: string[]
+    draft?: boolean
+  },
+) => send<StandardTrialResult>('post', `/standard-mappings/${encodeURIComponent(id)}/trial`, payload)
+export interface SampleLeaf {
+  leaf: string
+  count: number
+  samples: string[]
+}
+
+export interface SampleLeavesResult {
+  status: 'succeeded' | 'failed'
+  failure_code?: string
+  message?: string
+  filter_xml?: string
+  reply_bytes?: number
+  elapsed_ms?: number
+  row_count: number
+  leaves: SampleLeaf[]
+}
+
+export const deleteStandardMapping = (id: string) =>
+  send<{ id: string; deleted: boolean }>('delete', `/standard-mappings/${encodeURIComponent(id)}`)
+export const exportStandardMapping = (id: string, draft = false) =>
+  send<{ id: string; version: number | null; filename: string; yaml_text: string }>(
+    'get',
+    `/standard-mappings/${encodeURIComponent(id)}/export?draft=${draft ? 'true' : 'false'}`,
+  )
+export const importStandardMapping = (payload: {
+  id: string
+  yaml_text: string
+  overwrite?: boolean
+  publish?: boolean
+  note?: string
+}) =>
+  send<{ id: string; revision: number; published_version: number | null; table_count: number }>(
+    'post',
+    '/standard-mappings/import',
+    payload,
+  )
+export const fetchSampleLeaves = (payload: {
+  device_id?: string
+  address?: string
+  port?: number
+  username?: string
+  password?: string
+  namespace: string
+  namespaces?: Record<string, string>
+  path: string
+}) => send<SampleLeavesResult>('post', '/standard-mappings/sample-leaves', payload)
+export const readDeviceSchema = (deviceId: string, module: string, revision?: string | null) =>
+  send<SchemaExploreResult>('post', `/devices/${encodeURIComponent(deviceId)}/schema`, {
+    module,
+    revision: revision || null,
+  })
 
 // Device access failure codes (platform contracts) in the words the page shows.
 // A code not listed here is shown as it is.

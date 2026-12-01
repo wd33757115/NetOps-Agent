@@ -473,6 +473,45 @@ def _netconf_first(
         ) as (session, guard):
             evidence, modules = read_netconf_identity(session, guard)
             identity = evidence.identity
+            selection = None
+            if identity is not None:
+                selection = nc.standard_selection(identity, evidence.model)
+            if selection is None:
+                # Dynamic matching against published DB standard mappings (zero backend YAML edits
+                # needed for new vendors/OS versions once a mapping is published in netconf-api).
+                try:
+                    selection = nc.standard_reader().match_device(
+                        vendor=evidence.vendor or (identity.vendor if identity else None),
+                        model=evidence.model or (identity.model if identity else None),
+                        software=evidence.software,
+                        modules=modules,
+                    )
+                except Exception:
+                    selection = None
+            if identity is None and selection is not None:
+                platform_name = (
+                    selection.mapping.platforms[0]
+                    if selection.mapping.platforms
+                    else selection.mapping.id
+                )
+                identity = Identity(
+                    vendor=evidence.vendor or selection.mapping.vendor,
+                    model=evidence.model,
+                    os_family=platform_name,
+                    profile_id=selection.mapping.id,
+                    command_style="unknown",
+                    confidence="high" if evidence.vendor else "medium",
+                    status="identified",
+                    evidence=(
+                        {
+                            "source": evidence.source,
+                            "vendor": evidence.vendor,
+                            "model": evidence.model,
+                            "software": evidence.software,
+                            "mapping": selection.ref,
+                        },
+                    ),
+                )
             if identity is None:
                 return None, {
                     "reason": evidence.reason or "netconf_identity_unavailable",
@@ -484,13 +523,14 @@ def _netconf_first(
                     "fallback": "ssh_cli",
                 }
             family_profile = select_profile(identity, profiles)
-            selection = nc.standard_selection(identity, evidence.model)
             if selection is None:
                 return None, {
                     "reason": "standard_mapping_unavailable",
                     "identity_source": evidence.source,
                     "vendor": identity.vendor,
                     "model": evidence.model,
+                    "software": evidence.software,
+                    "modules": sorted(modules),
                     "fallback": "ssh_cli",
                 }
             standard = nc.read_standard(session, guard, selection, on_result)
@@ -528,12 +568,22 @@ def _netconf_first(
             records.setdefault("lldp-neighbor", [])
             records.setdefault("lldp-management-address", [])
             rows = builder_rows(records, identity.os_family)
+            plat_rows = records.get("platform-component") or []
+            best_plat = next(
+                (r for r in plat_rows if isinstance(r, dict) and (r.get("model-name") or r.get("software-rev"))),
+                {},
+            )
+            resolved_vendor = evidence.vendor or best_plat.get("mfg-name") or identity.vendor
+            resolved_model = evidence.model or best_plat.get("model-name") or identity.model
+            resolved_software = evidence.software or best_plat.get("software-rev")
+            if resolved_model and not identity.model:
+                identity = replace(identity, model=resolved_model)
             version_summary = {
                 key: value
                 for key, value in (
-                    ("vendor", evidence.vendor or identity.vendor),
-                    ("model", evidence.model),
-                    ("os_version", evidence.software),
+                    ("vendor", resolved_vendor),
+                    ("model", resolved_model),
+                    ("os_version", resolved_software),
                 )
                 if value
             }

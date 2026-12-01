@@ -77,8 +77,19 @@ def _identifier(value):
     return _text(value) and value == value.strip() and not any(ord(c) < 32 for c in value)
 
 
+def _gap_key(gap):
+    return tuple(sorted(gap.items()))
+
+
 def _gap(result, code, **fields):
     gap = {"code": code, **fields}
+    seen = result.get("_gap_seen")
+    if seen is not None:
+        key = _gap_key(gap)
+        if key not in seen:
+            seen.add(key)
+            result["gaps"].append(gap)
+        return
     if gap not in result["gaps"]:
         result["gaps"].append(gap)
 
@@ -305,10 +316,11 @@ def _next_hop(record, version, scope, interfaces, result, index, used, outside=N
 def _routing(observation, data, facts):
     base = _section(observation, "RFC 8349", {"ietf-routing:routing": {}})
     records = facts.get("routes")
-    base["metadata"]["records"] = deepcopy(records) if isinstance(records, list) else []
     if not _capability(data, "routes", base):
+        base["metadata"]["records"] = deepcopy(records) if isinstance(records, list) else []
         return [{"vrf": None, **base}]
     if not isinstance(records, list):
+        base["metadata"]["records"] = []
         _gap(base, "routes_not_observed" if records is None else "invalid_routes")
         return [{"vrf": None, **base}]
     scopes = defaultdict(list)
@@ -317,12 +329,16 @@ def _routing(observation, data, facts):
         scope = scope if _identifier(scope) else None
         scopes[scope].append((index, record))
     if not scopes:
+        base["metadata"]["records"] = []
         return [{"vrf": None, **base}]
+    owners = _owners(facts)
     results = []
     for scope in sorted(scopes, key=lambda s: (s is not None, s or "")):
         result = deepcopy(base)
+        result["_gap_seen"] = {_gap_key(g) for g in result["gaps"]}
         result["vrf"] = scope
-        result["metadata"]["records"] = [deepcopy(row) for _, row in scopes[scope]]
+        scope_rows = scopes[scope]
+        result["metadata"]["records"] = [row for _, row in scope_rows]
         needs_references = any(
             isinstance(record, dict)
             and isinstance(record.get("next_hops"), list)
@@ -330,22 +346,21 @@ def _routing(observation, data, facts):
                 isinstance(hop, dict) and hop.get("ifname") is not None
                 for hop in record["next_hops"]
             )
-            for _, record in scopes[scope]
+            for _, record in scope_rows
         )
         interfaces, interface_gaps = (
             _scoped_interfaces(observation, data, facts, scope, result)
             if needs_references
             else ({}, [])
         )
-        owners = _owners(facts)
         outside = {
             name: next(iter(found))
             for name, found in owners.items()
             if len(found) == 1 and next(iter(found)) not in {scope, None}
         }
-        result["metadata"]["record_indexes"] = [index for index, _ in scopes[scope]]
+        result["metadata"]["record_indexes"] = [index for index, _ in scope_rows]
         ribs, versions, conflicts, used, derived = {}, {}, set(), set(), set()
-        for index, record in scopes[scope]:
+        for index, record in scope_rows:
             if not isinstance(record, dict):
                 _gap(result, "invalid_route_record", record_index=index)
                 continue
@@ -442,6 +457,7 @@ def _routing(observation, data, facts):
             result["gaps"].extend(
                 deepcopy([gap for gap in interface_gaps if gap.get("interface") in used])
             )
+        result.pop("_gap_seen", None)
         results.append(result)
     return results
 

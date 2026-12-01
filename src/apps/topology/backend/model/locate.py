@@ -46,16 +46,68 @@ def _query(value):
 
 
 class _Locator:
-    def __init__(self, devices, base, observed):
+    def __init__(self, devices, base, observed, *, prepared=False):
         self.devices, self.base, self.observed = devices, base, observed
-        self.topo = _Topology(devices, base)
-        tree, self.evidence = self.topo.build()
+        self.topo = _Topology(devices, base, prepared=prepared, include_ospf=False)
+        tree, self.evidence = self.topo.build(l2_only=True)
+        self.tree = tree
         networks = tree["ietf-network:networks"]["network"]
         self.l2 = next(n for n in networks if n["network-id"] == base + "l2")
         self.nodes = {n["node-id"]: n for n in self.l2["node"]}
         self.collected = {
             self.topo.device_node(chassis): key for key, chassis in self.topo.chassis.items()
         }
+        # Pre-compiled read-only lookup indexes so cached locators answer queries in O(1)/O(<=33).
+        self._vrrp_rows = []
+        self._vrrp_by_ip = {}
+        self._subnets = []
+        subnet_buckets = {4: {}, 6: {}}
+        self._arp_by_ip = {}
+        self._arp_by_mac = {}
+        self._mac_by_dev_mac_port = {}
+        for key, facts in sorted(self.devices.items()):
+            for rec in facts.get("vrrp", []):
+                self._vrrp_rows.append((key, rec))
+                for vip in rec.get("virtual_addresses", ()):
+                    self._vrrp_by_ip.setdefault(vip, []).append((key, rec))
+            for rec in facts.get("ip", []):
+                network = ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}").network
+                if network.prefixlen < network.max_prefixlen:
+                    entry = (network, key, rec)
+                    self._subnets.append(entry)
+                    subnet_buckets[network.version].setdefault(network.prefixlen, {}).setdefault(
+                        int(network.network_address), []
+                    ).append(entry)
+            for rec in facts.get("arp", []):
+                row = {"device": key, **rec}
+                if "ip" in rec:
+                    self._arp_by_ip.setdefault(rec["ip"], []).append(row)
+                if "mac" in rec:
+                    self._arp_by_mac.setdefault(rec["mac"], []).append(row)
+            mac_map = {}
+            for rec in facts.get("mac", []):
+                mac_map[(rec["mac"], rec["port"])] = rec.get("vlan_or_bd")
+            self._mac_by_dev_mac_port[key] = mac_map
+        self._subnet_trie = {}
+        for version, max_bits in ((4, 32), (6, 128)):
+            full = (1 << max_bits) - 1
+            self._subnet_trie[version] = tuple(
+                (full ^ ((1 << (max_bits - plen)) - 1), bucket)
+                for plen, bucket in sorted(subnet_buckets[version].items(), reverse=True)
+            )
+        self._tp_names = {
+            node_id: {
+                tp["tp-id"]: tp.get(L2T + "l2-termination-point-attributes", {}).get(
+                    "interface-name"
+                )
+                for tp in node.get(NT + "termination-point", [])
+            }
+            for node_id, node in self.nodes.items()
+        }
+        self._host_links = {}
+        for link in self.l2.get(NT + "link", []):
+            for tp in link[ST + "tp"]:
+                self._host_links.setdefault((tp["node-ref"], tp["tp-ref"]), link)
 
     def device(self, node_id):
         node = self.nodes.get(node_id, {})
@@ -73,11 +125,7 @@ class _Locator:
 
     def vrrp(self):
         """VRRP instances (RFC 8347 state) on collected devices: [(device key, record)]."""
-        return [
-            (key, rec)
-            for key, facts in sorted(self.devices.items())
-            for rec in facts.get("vrrp", [])
-        ]
+        return list(self._vrrp_rows)
 
     def virtual_router(self, ip):
         """Every collected member of the VRRP groups that hold this virtual address."""
@@ -90,26 +138,24 @@ class _Locator:
                 "priority": rec.get("priority"),
                 "last_adv_source": rec.get("last_adv_source"),
             }
-            for key, rec in self.vrrp()
-            if ip in rec["virtual_addresses"]
+            for key, rec in self._vrrp_by_ip.get(ip, ())
         ]
 
     def router_interfaces(self, ip):
         found = []
         address = ipaddress.ip_address(ip)
-        for key, facts in sorted(self.devices.items()):
-            for rec in facts.get("ip", []):
-                network = ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}").network
-                if network.prefixlen < network.max_prefixlen and address in network:
-                    found.append(
-                        {
-                            **self.device(self.topo.device_node(self.topo.chassis[key])),
-                            "interface": rec["ifname"],
-                            "interface_ip": rec["address"],
-                            "subnet": str(network),
-                            "vrf": rec.get("vrf", "default"),
-                        }
-                    )
+        addr_int = int(address)
+        for mask, bucket in self._subnet_trie.get(address.version, ()):
+            for network, key, rec in bucket.get(addr_int & mask, ()):
+                found.append(
+                    {
+                        **self.device(self.topo.device_node(self.topo.chassis[key])),
+                        "interface": rec["ifname"],
+                        "interface_ip": rec["address"],
+                        "subnet": str(network),
+                        "vrf": rec.get("vrf", "default"),
+                    }
+                )
         return found
 
     def own(self, kind, value):
@@ -125,11 +171,10 @@ class _Locator:
                 return []
             candidates = {
                 candidate
-                for key, facts in self.devices.items()
-                for rec in facts.get("arp", [])
-                if rec["mac"] == value
+                for row in self._arp_by_mac.get(value, ())
+                if row.get("ip")
                 for candidate in self.topo.neighbour_candidates(
-                    key, rec.get("vrf", "default"), rec["ip"], rec["ifname"]
+                    row["device"], row.get("vrf", "default"), row["ip"], row["ifname"]
                 )
             }
         return [
@@ -143,6 +188,10 @@ class _Locator:
         ]
 
     def arp(self, ip=None, mac=None):
+        if ip and not mac:
+            return list(self._arp_by_ip.get(ip, ()))
+        if mac and not ip:
+            return list(self._arp_by_mac.get(mac, ()))
         rows = []
         for key, facts in sorted(self.devices.items()):
             for rec in facts.get("arp", []):
@@ -153,14 +202,7 @@ class _Locator:
     def attachment(self, mac):
         host = self.topo.host_node(mac)
         nic = self.topo.nic_tp(mac)
-        link = next(
-            (
-                link
-                for link in self.l2.get(NT + "link", [])
-                if any(t["node-ref"] == host and t["tp-ref"] == nic for t in link[ST + "tp"])
-            ),
-            None,
-        )
+        link = self._host_links.get((host, nic))
         if link is None:
             return None
         ports = []
@@ -168,17 +210,11 @@ class _Locator:
             if end["node-ref"].startswith(self.base + "host:"):
                 continue
             device = self.device(end["node-ref"])
-            tp = next(
-                t
-                for t in self.nodes[end["node-ref"]][NT + "termination-point"]
-                if t["tp-id"] == end["tp-ref"]
-            )
-            port = tp[L2T + "l2-termination-point-attributes"]["interface-name"]
+            port = self._tp_names.get(end["node-ref"], {}).get(end["tp-ref"])
             basis, vlan = "arp", None
-            facts = self.devices.get(device["address"]) or {}
-            for rec in facts.get("mac", []):
-                if rec["mac"] == mac and rec["port"] == port:
-                    basis, vlan = "mac", rec.get("vlan_or_bd")
+            mac_map = self._mac_by_dev_mac_port.get(device["address"], {})
+            if (mac, port) in mac_map:
+                basis, vlan = "mac", mac_map[(mac, port)]
             ports.append(
                 {**device, "port": port, "tp_id": end["tp-ref"], "basis": basis, "vlan": vlan}
             )
@@ -230,7 +266,7 @@ def chassis_identity(inventory):
     }
 
 
-def locate(devices, base, query, observed=None):
+def locate(devices, base, query, observed=None, *, locator=None):
     """devices: builder input keyed by collected address; observed: {address: evidence}.
 
     Returns the router interfaces in an IP's subnet and one location per MAC seen for it
@@ -238,7 +274,7 @@ def locate(devices, base, query, observed=None):
     several MACs for one IP are reported, never resolved by choosing one).
     """
     kind, value = _query(query)
-    return answer(_Locator(devices, base, observed or {}), kind, value)
+    return answer(locator or _Locator(devices, base, observed or {}), kind, value)
 
 
 def answer(locator, kind, value):

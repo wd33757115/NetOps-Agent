@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import re
+from collections import Counter
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -196,11 +197,15 @@ def _outer_tag(trunk, switchport=None):
 
 
 class _Topology:
-    def __init__(self, devices, base):
+    def __init__(self, devices, base, *, chassis_only=False, prepared=False, include_ospf=True):
         # Read the facts as the path engine does: instance bindings made explicit
         # (e.g. Comware ARP rows in the instance of their interface or VSI).
-        self.devices = prepare(devices)
-        self.protocol = {**project_ospf(devices), "links": {}}
+        self.devices = devices if (chassis_only or prepared) else prepare(devices)
+        self.protocol = (
+            {}
+            if (chassis_only or not include_ospf)
+            else {**project_ospf(devices), "links": {}}
+        )
         self.base = base
         self.l2_net = base + "l2"
         self.l3_net = base + "l3"
@@ -217,29 +222,72 @@ class _Topology:
                     (key, rec["ifname"], rec.get("vrf", "default"))
                 )
         self.address_owners = {ip: tuple(sorted(rows)) for ip, rows in sorted(owners.items())}
-        reported = list(self.chassis.values())
-        self.conflicting_chassis = {chassis for chassis in reported if reported.count(chassis) > 1}
-        for key, chassis in self.chassis.items():
-            if reported.count(chassis) > 1:
+        chassis_counts = Counter(self.chassis.values())
+        self.conflicting_chassis = {c for c, n in chassis_counts.items() if n > 1}
+        for key, chassis in list(self.chassis.items()):
+            if chassis_counts[chassis] > 1:
                 self.chassis[key] = _TargetChassis(key)
         self.advertised_identity()
         self.by_chassis = {c: k for k, c in self.chassis.items()}
+        if chassis_only:
+            return
         self.l2_nodes = {}
+        self._l2_tps = {}  # (node_id, tp_id) -> tp dict for O(1) lookup
         # 邻居看到的本机描述（LLDP system_description）携带型号族（USG/CE6800/AR6700）：
         # 展示层按它选设备图标，比按 hostname 猜可靠。
         self.advertised_models = {}
         self.management = {}  # chassis -> addresses it is managed or advertised by
         self.host_ips = {}
+        # Precomputed per-device O(1) lookup indexes so 1,000+ devices / 50k ARP+MAC stay O(N).
+        self._ifnames = {}
+        self._mac_ports_by_vid = {}
+        self._ip_by_vrf = {}
+        self._ip_ifs_by_vrf = {}
+        self._lldp_by_local_if = {}
+        self._arp_by_vrf_ip = {}
+        self._arp_by_vrf = {}
+        self._arp_by_vrf_if_ip_mac = {}
         scopes = {}
-        for facts in self.devices.values():
+        for key, facts in self.devices.items():
+            self._ifnames[key] = frozenset(
+                row["ifname"]
+                for row in facts.get("interfaces", [])
+                if isinstance(row, dict) and "ifname" in row
+            )
+            mac_vid_map = {}
             for row in facts.get("mac", []):
                 vid = self.mac_vlan(row)
                 if vid is not None:
                     scopes.setdefault(row["mac"], set()).add(vid)
+                    mac_vid_map.setdefault((row["mac"], vid), set()).add(row["port"])
+            self._mac_ports_by_vid[key] = mac_vid_map
+            ip_by_vrf = {}
+            ip_ifs_by_vrf = {}
+            for rec in facts.get("ip", []):
+                vrf = rec.get("vrf", "default")
+                iface_obj = ipaddress.ip_interface(f"{rec['address']}/{rec['prefix_len']}")
+                ip_by_vrf.setdefault(vrf, []).append((iface_obj, rec))
+                ip_ifs_by_vrf.setdefault(vrf, set()).add(rec["ifname"])
+            self._ip_by_vrf[key] = ip_by_vrf
+            self._ip_ifs_by_vrf[key] = ip_ifs_by_vrf
+            lldp_by_if = {}
+            for rec in facts.get("lldp", []):
+                lldp_by_if.setdefault(rec["local_if"], []).append(rec)
+            self._lldp_by_local_if[key] = lldp_by_if
+            arp_by_vrf_ip = {}
+            arp_by_vrf = {}
+            arp_exact = {}
             for row in facts.get("arp", []):
+                vrf = row.get("vrf", "default")
+                arp_by_vrf.setdefault(vrf, []).append(row)
+                arp_by_vrf_ip.setdefault((vrf, row["ip"]), []).append(row)
+                arp_exact.setdefault((vrf, row["ifname"], row["ip"], row["mac"]), []).append(row)
                 for vid in (self.interface_vlan(facts, row["ifname"]), self.arp_vlan(row)):
                     if vid is not None:
                         scopes.setdefault(row["mac"], set()).add(vid)
+            self._arp_by_vrf[key] = arp_by_vrf
+            self._arp_by_vrf_ip[key] = arp_by_vrf_ip
+            self._arp_by_vrf_if_ip_mac[key] = arp_exact
         # Until bridge/FDB instances are projected, a global MAC node cannot
         # represent independent VLAN attachments. Keep the raw observations and
         # let locate report their conflict instead of joining the VLANs.
@@ -264,15 +312,19 @@ class _Topology:
         between duplicate owners using their independently named local NIs.
         """
         candidates = tuple(row for row in self.ip_candidates(ip) if row[0] != device)
+        if not candidates:
+            return ()
         if self.ip_candidates(ip, device=device, vrf=vrf):
             return ()
         facts = self.devices[device]
-        local_ifs = {
-            row["ifname"]
-            for row in facts.get("ip", [])
-            if row.get("vrf", "default") == vrf and (ifname is None or row["ifname"] == ifname)
-        }
-        if not local_ifs:
+        vrf_ifs = self._ip_ifs_by_vrf.get(device, {}).get(vrf)
+        if not vrf_ifs:
+            return ()
+        if ifname is None:
+            local_ifs = vrf_ifs
+        elif ifname in vrf_ifs:
+            local_ifs = (ifname,)
+        else:
             return ()
         # The device must still be attached to the address's subnet: an LLDP link to
         # the owner proves the cable, not the reachability (F1: when the VLAN left
@@ -282,47 +334,40 @@ class _Topology:
             target = ipaddress.ip_address(ip)
         except ValueError:
             return ()
-        attached = any(
-            target in ipaddress.ip_interface(f"{row['address']}/{row['prefix_len']}").network
-            for row in facts.get("ip", [])
-            if row.get("vrf", "default") == vrf
-        )
+        vrf_ip_entries = self._ip_by_vrf.get(device, {}).get(vrf, ())
+        attached = any(target in iface_obj.network for iface_obj, _ in vrf_ip_entries)
         if not attached:
             return ()
         direct = set()
-        for row in facts.get("lldp", []):
-            if row["local_if"] not in local_ifs:
-                continue
-            peer = _chassis(row["remote_chassis_id"])
-            port = self.remote_port(peer, row["remote_port_id"], row.get("remote_port_subtype"))
-            for candidate in candidates:
-                if self.chassis[candidate[0]] == peer and candidate[1] == port:
-                    direct.add(candidate)
+        lldp_by_if = self._lldp_by_local_if.get(device, {})
+        for local_if in local_ifs:
+            for row in lldp_by_if.get(local_if, ()):
+                peer = _chassis(row["remote_chassis_id"])
+                port = self.remote_port(peer, row["remote_port_id"], row.get("remote_port_subtype"))
+                for candidate in candidates:
+                    if self.chassis[candidate[0]] == peer and candidate[1] == port:
+                        direct.add(candidate)
         if direct:
             return tuple(sorted(direct))
         arp = [
             row
-            for row in facts.get("arp", [])
-            if row.get("vrf", "default") == vrf
-            and row["ip"] == ip
-            and any(self.arp_interface(facts, row, name) for name in local_ifs)
-            and self.attachment(facts, row)
+            for row in self._arp_by_vrf_ip.get(device, {}).get((vrf, ip), ())
+            if any(self.arp_interface(facts, row, name) for name in local_ifs)
+            and self.attachment(facts, row, device_key=device)
         ]
         if len(candidates) == 1 and len({row["mac"] for row in arp}) == 1:
             # The address must be on the observed remote interface's subnet;
             # a route to a loopback or a different subnet is not adjacency.
             remote, remote_if, remote_vrf = candidates[0]
             remote_networks = {
-                ipaddress.ip_interface(f"{row['address']}/{row['prefix_len']}").network
-                for row in self.devices[remote].get("ip", [])
-                if row["ifname"] == remote_if
-                and row.get("vrf", "default") == remote_vrf
-                and row["address"] == ip
+                iface_obj.network
+                for iface_obj, row in self._ip_by_vrf.get(remote, {}).get(remote_vrf, ())
+                if row["ifname"] == remote_if and row["address"] == ip
             }
             if any(
-                ipaddress.ip_address(row["address"]) in network
-                for row in facts.get("ip", [])
-                if row["ifname"] in local_ifs and row.get("vrf", "default") == vrf
+                iface_obj.ip in network
+                for iface_obj, row in vrf_ip_entries
+                if row["ifname"] in local_ifs
                 for network in remote_networks
             ):
                 return candidates
@@ -353,9 +398,9 @@ class _Topology:
             for key, chassis in claims.items()
             if isinstance(self.chassis[key], _TargetChassis) and len(chassis) == 1
         }
-        wanted = list(unresolved.values())
+        wanted_counts = Counter(unresolved.values())
         for key, chassis in unresolved.items():
-            if chassis not in reported and wanted.count(chassis) == 1:
+            if chassis not in reported and wanted_counts[chassis] == 1:
                 self.chassis[key] = chassis
 
     # identifiers -------------------------------------------------------------
@@ -396,7 +441,7 @@ class _Topology:
             # interfaces (YunShan inventory says GE1/0/1; the dialect's canonical form
             # says GigabitEthernet1/0/1), or the same port becomes two TPs and every
             # shared link duplicates.
-            if port_id in {row["ifname"] for row in self.devices[key].get("interfaces", [])}:
+            if port_id in self._ifnames.get(key, ()):
                 return port_id
             name = normalize_ifname(port_id, self.devices[key].get("platform", ""))
             if name.recognized or subtype is not None:
@@ -458,9 +503,9 @@ class _Topology:
                     )
                 )
             for rec in facts.get("arp", []):
-                vrf, port = rec.get("vrf", "default"), self.attachment(facts, rec)
-                owners = self.neighbour_candidates(key, vrf, rec["ip"], rec["ifname"])
+                vrf, port = rec.get("vrf", "default"), self.attachment(facts, rec, device_key=key)
                 if self.ip_candidates(rec["ip"]):
+                    owners = self.neighbour_candidates(key, vrf, rec["ip"], rec["ifname"])
                     managed_macs.add(rec["mac"])
                     if len(owners) != 1:
                         continue  # ambiguous ownership is not an observed endpoint identity
@@ -520,7 +565,7 @@ class _Topology:
                 found.append((member, ("nic", mac), why))
         return found
 
-    def attachment(self, facts, arp):
+    def attachment(self, facts, arp, *, device_key=None):
         """Own port, or a unique MAC/FDB observation in the SVI's exact VLAN.
 
         An unknown logical interface, mismatched VID or several same-VID ports
@@ -533,7 +578,11 @@ class _Topology:
             # dialect's canonical form says GigabitEthernet1/0/1 where YunShan says
             # GE1/0/1), or the same port becomes two TPs: the LLDP row's raw spelling
             # and this one, and their shared link turns into a 4-end shared segment.
-            own = {row["ifname"] for row in facts.get("interfaces", [])}
+            own = (
+                self._ifnames.get(device_key, ())
+                if device_key is not None
+                else {row["ifname"] for row in facts.get("interfaces", [])}
+            )
             if arp["ifname"] in own:
                 return arp["ifname"]
             return name.name
@@ -542,11 +591,14 @@ class _Topology:
             return None
         if self.arp_vlan(arp) is not None and self.arp_vlan(arp) != vid:
             return None
-        ports = {
-            rec["port"]
-            for rec in facts.get("mac", [])
-            if rec["mac"] == arp["mac"] and self.mac_vlan(rec) == vid
-        }
+        if device_key is not None:
+            ports = self._mac_ports_by_vid.get(device_key, {}).get((arp["mac"], vid), ())
+        else:
+            ports = {
+                rec["port"]
+                for rec in facts.get("mac", [])
+                if rec["mac"] == arp["mac"] and self.mac_vlan(rec) == vid
+            }
         return next(iter(ports)) if len(ports) == 1 else None
 
     @staticmethod
@@ -589,13 +641,18 @@ class _Topology:
 
     def l2_port(self, chassis, ifname):
         node = self.l2_node(chassis)
+        node_id = node["node-id"]
         tp_id = self.port_tp(ifname)
-        tps = node[NT + "termination-point"]
-        if not any(tp["tp-id"] == tp_id for tp in tps):
+        key = (node_id, tp_id)
+        tp = self._l2_tps.get(key)
+        if tp is None:
             attrs = {"interface-name": ifname}
             if normalize_ifname(ifname, self.platform_of(chassis)).kind in L2_PORT_TYPES:
                 attrs["encapsulation-type"] = L2T + "ethernet"
-            tps.append({"tp-id": tp_id, L2T + "l2-termination-point-attributes": attrs})
+            tp = {"tp-id": tp_id, L2T + "l2-termination-point-attributes": attrs}
+            node[NT + "termination-point"].append(tp)
+            self._l2_tps[key] = tp
+        return tp
 
     def management_attributes(self):
         """RFC 8944 l2-node-attributes: management-address is the address a device was
@@ -619,9 +676,7 @@ class _Topology:
         """RFC 8944: the aggregate's TP is a lag whose member-link-tp are its member ports."""
         for member in members:
             self.l2_port(chassis, member)
-        self.l2_port(chassis, ifname)
-        tp_id = self.port_tp(ifname)
-        tp = next(t for t in self.l2_node(chassis)[NT + "termination-point"] if t["tp-id"] == tp_id)
+        tp = self.l2_port(chassis, ifname)
         attrs = tp[L2T + "l2-termination-point-attributes"]
         attrs["lag"] = True
         attrs["member-link-tp"] = [self.port_tp(member) for member in members]
@@ -646,16 +701,13 @@ class _Topology:
                 outer = _outer_tag(trunk, switchports.get(ifname))
                 if outer is None:
                     continue
-                self.l2_port(chassis, ifname)
-                tp_id = self.port_tp(ifname)
-                tps = self.l2_node(chassis)[NT + "termination-point"]
-                tp = next(t for t in tps if t["tp-id"] == tp_id)
+                tp = self.l2_port(chassis, ifname)
                 attrs = tp[L2T + "l2-termination-point-attributes"]
                 attrs["encapsulation-type"] = L2T + "vlan"
                 attrs["outer-tag"] = outer
 
     # assembly ------------------------------------------------------------------
-    def build(self):
+    def build(self, *, l2_only=False):
         for key, facts in self.devices.items():
             me = self.chassis[key]
             self.l2_node(me, (facts.get("lldp_local") or {}).get("hostname"), collected=True)
@@ -664,19 +716,38 @@ class _Topology:
                     self.l2_port(me, rec["ifname"])
             for rec in facts.get("lag", []):
                 self.l2_lag(me, rec["ifname"], rec["members"])
-        segments = []
+        # Union-Find grouped by VLAN id: O(E * alpha(E)) instead of O(E^2) list scanning.
+        uf_parent = {}
+
+        def _uf_find(item):
+            uf_parent.setdefault(item, item)
+            while uf_parent[item] != item:
+                uf_parent[item] = uf_parent[uf_parent[item]]
+                item = uf_parent[item]
+            return item
+
+        obs_edges = []
         for a, b, why in self.observations():
             for member in (a, b):
                 if member[0] == "port":
                     self.l2_port(member[1], member[2])
-            nic = next((m for m in (a, b) if m[0] == "nic"), None)
+            nic = a if a[0] == "nic" else (b if b[0] == "nic" else None)
             vid = self.host_vlans.get(nic[1]) if nic else None
-            merged = ({a, b}, {why}, vid)
-            for seg in [s for s in segments if s[2] == vid and (a in s[0] or b in s[0])]:
-                segments.remove(seg)
-                merged[0].update(seg[0])
-                merged[1].update(seg[1])
-            segments.append(merged)
+            ka, kb = (vid, a), (vid, b)
+            uf_parent[_uf_find(ka)] = _uf_find(kb)
+            obs_edges.append((vid, a, b, why))
+        seg_buckets = {}
+        for vid, a, b, why in obs_edges:
+            root = _uf_find((vid, a))
+            bucket = seg_buckets.get(root)
+            if bucket is None:
+                bucket = ({a, b}, {why}, vid)
+                seg_buckets[root] = bucket
+            else:
+                bucket[0].add(a)
+                bucket[0].add(b)
+                bucket[1].add(why)
+        segments = list(seg_buckets.values())
         for mac in sorted({m[1] for s in segments for m in s[0] if m[0] == "nic"}):
             self.l2_nodes[self.host_node(mac)] = {
                 "node-id": self.host_node(mac),
@@ -710,6 +781,10 @@ class _Topology:
         self.management_attributes()
         self.vlan_attributes()
         l2_nodes = dict(sorted(self.l2_nodes.items()))
+        if l2_only:
+            networks = [self.network(self.l2_net, L2T + "l2-topology", l2_nodes, l2_links)]
+            self.overlay_gaps = []
+            return {"ietf-network:networks": {"network": networks}}, evidence
         self.navigation(self.l2_net, l2_nodes, l2_links)
         networks = [self.network(self.l2_net, L2T + "l2-topology", l2_nodes, l2_links)]
         nodes, links = self.layer3(link_of, evidence)
@@ -742,10 +817,13 @@ class _Topology:
         Only scoped ARP or exact LLDP endpoints join a prefix's components.
         """
         nodes, subnets, endpoints = {}, {}, []
+        endpoints_by_network = {}
+        endpoints_by_dev_vrf = {}
         for key, facts in sorted(self.devices.items()):
             me = self.chassis[key]
             platform = facts.get("platform", "")
             tps, prefixes = {"default": {}}, {"default": set()}
+            arp_by_vrf = self._arp_by_vrf.get(key, {})
             for rec in sorted(
                 facts.get("ip", []),
                 key=lambda r: (r["ifname"], r["address"], r.get("vrf", "default")),
@@ -759,13 +837,11 @@ class _Topology:
                 else:
                     # Match the device-local NI and explicit ARP interface/VID;
                     # another SVI using the same prefix is not this interface.
-                    for arp in facts.get("arp", []):
-                        if (
-                            arp.get("vrf", "default") == vrf
-                            and self.arp_interface(facts, arp, rec["ifname"])
-                            and (ipaddress.ip_address(arp["ip"]) in address.network)
+                    for arp in arp_by_vrf.get(vrf, ()):
+                        if self.arp_interface(facts, arp, rec["ifname"]) and (
+                            ipaddress.ip_address(arp["ip"]) in address.network
                         ):
-                            port = self.attachment(facts, arp)
+                            port = self.attachment(facts, arp, device_key=key)
                             if port and ("port", me, port) in link_of:
                                 carriers.add(("port", me, port))
                 tp = tps.setdefault(vrf, {}).setdefault(
@@ -798,6 +874,8 @@ class _Topology:
                         "vid": self.interface_vlan(facts, rec["ifname"]),
                     }
                     endpoints.append(entry)
+                    endpoints_by_network.setdefault(address.network, []).append(entry)
+                    endpoints_by_dev_vrf.setdefault((key, vrf), []).append(entry)
                     subnets.setdefault(address.network, {})[ref] = entry
             for vrf in tps:
                 node_id = self.l3_node(key, vrf)
@@ -815,26 +893,31 @@ class _Topology:
                     NT + "termination-point": list(tps[vrf].values()),
                 }
         pairs, reasons = {}, {}
-        for endpoint in endpoints:
-            network, ref = endpoint["network"], endpoint["ref"]
-            for other in endpoints:
-                if other["network"] != network or other["ref"] == ref:
-                    continue
-                candidate = (other["key"], other["ifname"], other["vrf"])
-                if candidate in self.neighbour_candidates(
-                    endpoint["key"], endpoint["vrf"], other["ip"], endpoint["ifname"]
-                ):
-                    pair = tuple(sorted((ref, other["ref"])))
-                    pairs.setdefault(network, set()).add(pair)
-                    reasons.setdefault((network, pair), set()).add(
-                        f"{endpoint['key']} NI {endpoint['vrf']} {endpoint['ifname']} "
-                        f"observed neighbour {other['ip']}"
-                    )
+        for network, net_endpoints in endpoints_by_network.items():
+            if len(net_endpoints) < 2:
+                continue
+            for endpoint in net_endpoints:
+                ref = endpoint["ref"]
+                for other in net_endpoints:
+                    if other["ref"] == ref:
+                        continue
+                    candidate = (other["key"], other["ifname"], other["vrf"])
+                    if candidate in self.neighbour_candidates(
+                        endpoint["key"], endpoint["vrf"], other["ip"], endpoint["ifname"]
+                    ):
+                        pair = tuple(sorted((ref, other["ref"])))
+                        pairs.setdefault(network, set()).add(pair)
+                        reasons.setdefault((network, pair), set()).add(
+                            f"{endpoint['key']} NI {endpoint['vrf']} {endpoint['ifname']} "
+                            f"observed neighbour {other['ip']}"
+                        )
+        host_tp_seen = {}
         for mac, addresses in sorted(self.host_ips.items()):
             nic = ("nic", mac)
             if nic not in link_of:
                 continue  # no L2 attachment evidence for this host
             node_id = self.host_node(mac)
+            seen_tps = host_tp_seen.setdefault(node_id, set())
             for key, vrf, observed_if, ip in sorted(addresses):
                 tp_id = self.base + "ip:" + ip
                 node = nodes.setdefault(
@@ -845,7 +928,8 @@ class _Topology:
                         NT + "termination-point": [],
                     },
                 )
-                if not any(tp["tp-id"] == tp_id for tp in node[NT + "termination-point"]):
+                if tp_id not in seen_tps:
+                    seen_tps.add(tp_id)
                     node[NT + "termination-point"].append(
                         {
                             "tp-id": tp_id,
@@ -859,21 +943,13 @@ class _Topology:
                             ],
                         }
                     )
-                rows = [
-                    row
-                    for row in self.devices[key].get("arp", [])
-                    if row["ifname"] == observed_if
-                    and row["ip"] == ip
-                    and row["mac"] == mac
-                    and row.get("vrf", "default") == vrf
-                ]
-                for endpoint in endpoints:
+                rows = self._arp_by_vrf_if_ip_mac.get(key, {}).get(
+                    (vrf, observed_if, ip, mac), ()
+                )
+                ip_obj = ipaddress.ip_address(ip)
+                for endpoint in endpoints_by_dev_vrf.get((key, vrf), ()):
                     network = endpoint["network"]
-                    if (
-                        endpoint["key"] != key
-                        or endpoint["vrf"] != vrf
-                        or ipaddress.ip_address(ip) not in network
-                    ):
+                    if ip_obj not in network:
                         continue
                     if not any(
                         self.arp_interface(self.devices[key], row, endpoint["ifname"])
@@ -931,10 +1007,11 @@ class _Topology:
                         {"network-ref": self.l2_net, "link-ref": ref} for ref in supporting
                     ]
                 links.append(link)
+                refs_set = set(refs)
                 why = {
                     reason
                     for pair in edges
-                    if set(pair) <= set(refs)
+                    if pair[0] in refs_set and pair[1] in refs_set
                     for reason in reasons[(network, pair)]
                 }
                 evidence[link_id] = [f"observed subnet {network}", *sorted(why)]
@@ -960,21 +1037,29 @@ class _Topology:
     @staticmethod
     def navigation(network, nodes, links):
         """SIMAP read-only navigation: each TP/node lists what its links reach."""
+        tp_index = {
+            node_id: {tp["tp-id"]: tp for tp in node[NT + "termination-point"]}
+            for node_id, node in nodes.items()
+        }
+        linked_seen = {node_id: set() for node_id in nodes}
         for link in links:
             ends = [(t["node-ref"], t["tp-ref"]) for t in link[ST + "tp"]]
             for node_ref, tp_ref in ends:
                 node = nodes[node_ref]
-                tp = next(t for t in node[NT + "termination-point"] if t["tp-id"] == tp_ref)
+                tp = tp_index[node_ref][tp_ref]
+                tp_links = tp.setdefault(ST + "linked-termination-point", [])
+                seen = linked_seen[node_ref]
                 for other_node, other_tp in ends:
                     if (other_node, other_tp) == (node_ref, tp_ref):
                         continue
-                    tp.setdefault(ST + "linked-termination-point", []).append(
+                    tp_links.append(
                         {"network-ref": network, "node-ref": other_node, "tp-ref": other_tp}
                     )
-                    linked = node.setdefault(ST + "linked-node", [])
-                    entry = {"network-ref": network, "node-ref": other_node}
-                    if other_node != node_ref and entry not in linked:
-                        linked.append(entry)
+                    if other_node != node_ref and other_node not in seen:
+                        seen.add(other_node)
+                        node.setdefault(ST + "linked-node", []).append(
+                            {"network-ref": network, "node-ref": other_node}
+                        )
 
     @staticmethod
     def network(network_id, network_type, nodes, links, extra=None):
@@ -990,7 +1075,7 @@ class _Topology:
 
 def device_node_ids(devices, base):
     """{target_key: node-id} for collected devices, using the builder's identity rule."""
-    topology = _Topology(devices, base)
+    topology = _Topology(devices, base, chassis_only=True)
     return {key: topology.device_node(chassis) for key, chassis in topology.chassis.items()}
 
 

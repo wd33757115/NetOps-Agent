@@ -1,0 +1,16 @@
+<ns0:data xmlns:ns0="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:ns1="urn:huawei:yang:huawei-address-set">
+    <ns1:address-set>
+      <ns1:address-objects>
+        <ns1:address-object>
+          <ns1:name>probe-clients</ns1:name>
+          <ns1:elements>
+            <ns1:element>
+              <ns1:elem-id>0</ns1:elem-id>
+              <ns1:address-ipv4>10.1.10.0</ns1:address-ipv4>
+              <ns1:mask>255.255.255.0</ns1:mask>
+            </ns1:element>
+          </ns1:elements>
+        </ns1:address-object>
+      </ns1:address-objects>
+    </ns1:address-set>
+  </ns0:data>
