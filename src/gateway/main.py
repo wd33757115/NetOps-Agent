@@ -187,6 +187,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("skill_bootstrap_failed", error=str(e))
 
+    # --- 启动：释放上一次网关进程异常退出残留的问答会话锁 ---
+    try:
+        from src.apps.assistant.backend.turns import recover_orphaned_turns
+
+        recovered = recover_orphaned_turns()
+        if recovered:
+            log.warning("assistant_orphaned_turns_recovered", count=recovered)
+    except Exception as e:
+        log.warning("assistant_orphan_recovery_skipped", error=str(e))
+
     # --- 启动：延迟加载 Agent Graph（避免启动时因网络问题卡住）---
     log.info("agent_executor", executor="dsh")
 

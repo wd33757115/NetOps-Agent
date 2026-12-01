@@ -10,6 +10,10 @@ LABELS = {
     "grep": "搜索资料内容",
     "read": "阅读原文",
     "skill": "加载技能说明",
+    "todo_write": "更新排查任务清单",
+    "ask_user_question": "向你确认关键信息",
+    "subagent": "委派子代理排查",
+    "subagent_fork": "分叉子代理深入排查",
     "mcp__netops__submit_answer": "核对答案引用",
     "mcp__netops__open_docset": "展开产品文档集",
     "mcp__netops__view_figure": "识读手册插图",
@@ -53,6 +57,7 @@ ERRORS = {
     "citation_missing": "回答缺少可核验的原文引用，请重试或补充资料",
     "citation_changed": "引用的资料修订不可用，请重新提问",
     "run_budget_exceeded": "本次检索已达到调用上限，请缩小问题范围后重试",
+    "queue_timeout": "当前并发问答任务较多，排队等待超时，请稍后重试",
     "deadline_exceeded": "本次问答超时，已停止执行",
     "provider_timeout": "模型响应超时，请稍后重试",
     "model_unavailable": "模型服务暂不可用，请稍后重试",
@@ -75,11 +80,15 @@ def snapshot(row, *, include_outputs=False):
     if row.status == "failed" and row.error_code in ERRORS:
         data["message"] = ERRORS[row.error_code]
     if row.status not in {"running", "cancel_requested"}:
+        data.pop("pending_interaction", None)
         data.setdefault("ended_at", stamp(min(now(), row.expires_at.replace(tzinfo=timezone.utc))))
         for step in data["steps"]:
             if step["status"] == "running":
                 step.update(status="interrupted", ended_at=data["ended_at"])
     return data
+
+
+MAX_STEPS = 120
 
 
 def advance(row, event):
@@ -104,27 +113,55 @@ def advance(row, event):
     elif event.kind == "status":
         # Phase descriptions originate in the adapter, never provider output.
         message = event.data.get("message")
-        if message in {"正在分析问题", "正在综合资料与工具结果"}:
+        if message in {
+            "正在分析问题",
+            "正在综合资料与工具结果",
+            "正在压缩历史上下文",
+            "子代理正在并行排查",
+            "等待你的确认后继续执行",
+            "当前并发任务已满，正在排队等待执行槽位",
+        }:
             data["message"] = message
+    elif event.kind == "interaction":
+        if event.data.get("status") == "pending" and event.data.get("id"):
+            data["pending_interaction"] = deepcopy(event.data)
+        else:
+            current = data.get("pending_interaction")
+            if not current or current.get("id") == event.data.get("id"):
+                data.pop("pending_interaction", None)
+    elif event.kind == "todos":
+        raw_items = event.data.get("items")
+        if isinstance(raw_items, list):
+            cleaned = []
+            for item in raw_items[:30]:
+                if not isinstance(item, dict):
+                    continue
+                content = str(item.get("content") or "").strip()[:160]
+                status = item.get("status")
+                if content and status in {"pending", "in_progress", "completed"}:
+                    cleaned.append({"content": content, "status": status})
+            data["todos"] = cleaned
     elif event.kind == "tool_started":
         call_id = str(event.data.get("call_id", ""))[:128]
         if (
             call_id
-            and len(data["steps"]) < 30
+            and len(data["steps"]) < MAX_STEPS
             and not any(s["id"] == call_id for s in data["steps"])
         ):
-            label = LABELS.get(event.data.get("tool"), "查询业务数据")
-            data["steps"].append(
-                {
-                    "id": call_id,
-                    "label": label,
-                    "detail": str(event.data.get("detail") or "")[:200],
-                    "operation": str(event.data.get("operation") or "")[:1800],
-                    "tool": str(event.data.get("tool") or "")[:128],
-                    "status": "running",
-                    "started_at": stamp(),
-                }
-            )
+            declared = str(event.data.get("label") or "").strip()[:80]
+            label = declared or LABELS.get(event.data.get("tool"), "查询业务数据")
+            step = {
+                "id": call_id,
+                "label": label,
+                "detail": str(event.data.get("detail") or "")[:200],
+                "operation": str(event.data.get("operation") or "")[:1800],
+                "tool": str(event.data.get("tool") or "")[:128],
+                "status": "running",
+                "started_at": stamp(),
+            }
+            if event.data.get("is_subagent"):
+                step["subagent"] = True
+            data["steps"].append(step)
             data["message"] = label
     elif event.kind == "tool_finished":
         for step in data["steps"]:

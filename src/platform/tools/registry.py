@@ -1,5 +1,6 @@
 """All adapters share schema validation and the same application authorization."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -7,6 +8,8 @@ from pydantic import BaseModel
 
 from src.platform.authorization.client import authorize_worker
 from src.platform.kernel.registry import discover, load_symbol
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,9 @@ class Tool:
     handler: Callable
     mutates: bool = False
     evidence: bool = False
+    label: str = ""
+    timeout_seconds: float | None = None
+    approval: dict | None = None
 
 
 def catalog():
@@ -65,17 +71,28 @@ def available_tools(
                 authorize_worker(actor_id, app_id)
                 decisions[app_id] = True
             except HTTPException as exc:
-                if exc.status_code not in (401, 403, 404):
+                if exc.status_code not in (401, 403, 404, 503):
                     raise
+                if exc.status_code == 503:
+                    logger.warning(
+                        "Skipping tools from temporarily unavailable app %s (HTTP 503): %s",
+                        app_id,
+                        exc.detail,
+                    )
                 decisions[app_id] = False
         if decisions[app_id]:
-            result.append(
-                {
-                    "name": name,
-                    "description": tool.description,
-                    "input_schema": tool.input_model.model_json_schema(),
-                    "mutates": tool.mutates,
-                    "evidence": tool.evidence,
-                }
-            )
+            item = {
+                "name": name,
+                "description": tool.description,
+                "input_schema": tool.input_model.model_json_schema(),
+                "mutates": tool.mutates,
+                "evidence": tool.evidence,
+            }
+            if tool.label:
+                item["label"] = tool.label
+            if tool.timeout_seconds is not None:
+                item["timeout_seconds"] = tool.timeout_seconds
+            if tool.approval is not None:
+                item["approval"] = tool.approval
+            result.append(item)
     return result

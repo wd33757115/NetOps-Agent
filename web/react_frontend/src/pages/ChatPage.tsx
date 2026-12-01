@@ -19,6 +19,7 @@ export default function ChatPage() {
   const [progressByConversation, setProgressByConversation] = useState<Record<string, AgentProgress | undefined>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [sending, setSending] = useState('')
+  const [draft, setDraft] = useState<{ id: number; text: string } | null>(null)
   const streamRef = useRef<{ conversation: string; controller: AbortController } | null>(null)
   const generations = useRef<Record<string, number>>({})
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -125,7 +126,7 @@ export default function ChatPage() {
   }
 
   return <GrokShellLayout mode="chat" scrollRef={messagesScrollRef}
-    footer={<InputArea onSend={(text, attachments, docsets) => void handleSend(text, attachments, docsets)} loading={busy} />}>
+    footer={<InputArea onSend={(text, attachments, docsets) => void handleSend(text, attachments, docsets)} loading={busy} draft={draft} />}>
     {currentMessages.length === 0 && !busy && <div className="grok-welcome">
       <h1 className="grok-welcome-title">今天有什么可以帮你？</h1>
       <div className="grok-suggestions">{SUGGESTIONS.map(text => <button key={text} type="button" className="grok-suggestion" onClick={() => void handleSend(text)}>{text}</button>)}</div>
@@ -134,7 +135,13 @@ export default function ChatPage() {
       {msg.progress && <TraceProgress progress={msg.progress} />}
       <ChatMessage role={msg.role} content={msg.content} agentType={msg.agentType} downloadUrl={msg.downloadUrl}
         attachments={msg.role === 'user' ? msg.references?.filter(item => item?.kind === 'attachment') : undefined} />
-      {msg.role === 'assistant' && <EvidenceLinks conversationId={selected} references={msg.references} />}
+      {msg.role === 'assistant' && (
+        <EvidenceLinks
+          conversationId={selected}
+          references={msg.references}
+          onFollowUp={text => setDraft({ id: Date.now(), text })}
+        />
+      )}
     </React.Fragment>)}
     {progress && <TraceProgress progress={progress} onCancel={() => void stop()} />}
     {errors[selected] && <Alert type="error" message={errors[selected]} showIcon style={{ margin: '12px 0' }} />}

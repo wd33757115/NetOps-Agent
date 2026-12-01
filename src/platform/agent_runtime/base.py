@@ -20,6 +20,9 @@ class RunContext:
     # Chosen per conversation; None is the deployment's configured model.
     model: str | None = None
     reasoning_effort: str = "off"
+    # When False, discard stale native DSH session logs (e.g. after a failed/cancelled turn)
+    # and start a fresh native session seeded from clean completed history.
+    resume_session: bool = True
 
     def __post_init__(self):
         if not self.run_id or not self.actor_id or not self.session_id:
@@ -49,6 +52,9 @@ class AgentEvent:
         "text_delta",
         "tool_started",
         "tool_finished",
+        "todos",
+        "interaction",
+        "title",
         "citation",
         "job_submitted",
         "completed",

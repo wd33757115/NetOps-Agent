@@ -11,13 +11,14 @@ it is limited by the tokens it spends (the run's budget).
 import ipaddress
 from threading import Lock
 
-from src.platform.clock import in_beijing
+from src.platform.clock import beijing, in_beijing
 from src.platform.tools import registry
 
 from src.platform.authorization.client import authorize_worker
 
 from . import automation, docset_scope, evidence
-from .workspace import READING_SKILL, DocumentWorkspace
+from .repository import now as _now
+from .workspace import DIAGNOSIS_SKILL, LIBRARY_DOCS_SKILL, READING_SKILL, DocumentWorkspace
 
 RUN = "device_access__run"
 COMPARE = "device_access__compare_baseline"
@@ -86,14 +87,18 @@ class DiagnosticWorkspace(DocumentWorkspace):
         session's skill catalog and its ``skill`` tool loads one before the model acts.
         """
         self.automation, self.skills_dir = set(), None
-        # How to read product doc sets: a skill every user gets, since it runs nothing.
-        reading = [READING_SKILL] if self.docset_catalog else []
+        # Read-only guidance skills run nothing and are offered to every user on demand.
+        reading = [DIAGNOSIS_SKILL]
+        if self.files or self.attachment_files:
+            reading.append(LIBRARY_DOCS_SKILL)
+        if self.docset_catalog:
+            reading.append(READING_SKILL)
         executable = bool(tools) and automation.can_execute(
             authorize_worker(self.actor_id, "assistant")
         )
         skills = automation.chat_skills(self.actor_id) if executable else []
         workflows = automation.chat_workflows() if executable else []
-        if skills or workflows or reading:
+        if self.root is not None and (skills or workflows or reading):
             self.skills_dir = automation.write_skill_catalog(
                 self.root.parent / "skills", skills, workflows, reading
             )
@@ -199,6 +204,8 @@ class DiagnosticWorkspace(DocumentWorkspace):
                 name, {**arguments, **server, "turn_id": self.run_id}, actor_id=self.actor_id
             )
         )
+        if name == RUN:
+            self._stage_truncated_outputs(result)
         reference = evidence.capture(name, result)
         self.business_evidence[reference["id"]] = reference
         return {
@@ -207,6 +214,52 @@ class DiagnosticWorkspace(DocumentWorkspace):
             "retrieved_at": reference["retrieved_at"],
             "notice": "本轮只读命令的现场观测；未执行的命令不能作为证据，登录失败不得重试。",
         }
+
+    def _stage_truncated_outputs(self, result):
+        """Write full redacted outputs of truncated live commands into live/ for read/grep."""
+        if not isinstance(result, dict) or self.root is None:
+            return
+        host = result.get("host")
+        if not host:
+            return
+        from src.apps.device_access.backend import live_outputs
+
+        retrieved_at = beijing(_now())
+        for item in result.get("commands") or []:
+            if not (
+                isinstance(item, dict)
+                and item.get("output_truncated")
+                and item.get("output_complete")
+                and item.get("failure_code") is None
+            ):
+                continue
+            command = item.get("command")
+            stored = live_outputs.get(self.run_id, host, command) if command else None
+            if not stored:
+                continue
+            full_output, observed_at = stored
+            observed = in_beijing(observed_at) if observed_at is not None else result.get("observed_at")
+            with self.lock:
+                staged = self.stage_live_output(
+                    host,
+                    command,
+                    full_output,
+                    observed_at=observed,
+                    retrieved_at=retrieved_at,
+                )
+            if staged is None:
+                continue
+            item["full_output_file"] = staged["file"]
+            item["full_output_lines"] = staged["lines"]
+            tail_hint = (
+                "（文件内容已截断至上限）" if staged["truncated"] else ""
+            )
+            item["note"] = (
+                f"输出较长，这里是开头部分；完整脱敏输出已写入本轮工作区 {staged['file']}"
+                f"（共 {staged['lines']} 行{tail_hint}），可用 read（如设 offset 跳到末尾看最新日志"
+                f"或错误计数）和 grep 检索，引用格式 [{staged['file']}:L起-L止]；"
+                "也可用 device_access__compare_rows 按关键词查"
+            )
 
     def automate(self, name, arguments):
         """Run a Skill or a Workflow for the user; the answer cites what it returned."""

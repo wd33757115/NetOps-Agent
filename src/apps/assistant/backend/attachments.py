@@ -142,7 +142,7 @@ def note(items, paths, *, vision):
                     "可用 read、grep 阅读，引用格式与资料相同")
         if item["type"] == "image":
             return (f"- {item['name']}：图片，已随消息提供" if vision and item.get("current")
-                    else f"- {item['name']}：图片，当前模型不能查看")
+                    else f"- {item['name']}：图片，当前模型仅支持文本；如需查看图片请切换为「V4 Flash 视觉」模型")
         return f"- {item['name']}：{suffix(item['name']).lstrip('.') or '文件'}，你不能直接阅读"
 
     current = [item for item in items if item.get("current")]

@@ -105,7 +105,7 @@ def submit(workspace, arguments):
             "message": message,
             "read_locations": workspace.citation_guidance(),
             "submitted_locations": re.findall(
-                r"\[(?:(?:[a-f0-9]{20}/line-\d+|attachments/[a-f0-9]{12})\.txt"
+                r"\[(?:(?:[a-f0-9]{20}/line-\d+|(?:attachments|live)/[a-f0-9]{12})\.txt"
                 r"|[a-f0-9]{20}/pages/[^\s\[\]:]+?\.md):L\d+(?:-L?\d+)?\]"
                 r"|\[[a-f0-9]{20}/figures/[0-9a-f]{64}\.(?:png|gif|jpg|bmp)\]",
                 arguments["answer"],

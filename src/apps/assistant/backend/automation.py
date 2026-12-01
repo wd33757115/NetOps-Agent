@@ -360,6 +360,8 @@ TOOLS = [
         RunSkill,
         run_skill,
         True,
+        label="执行 Skill",
+        timeout_seconds=75.0,
     ),
     Tool(
         "start_workflow",
@@ -367,11 +369,18 @@ TOOLS = [
         StartWorkflow,
         start_workflow,
         True,
+        label="启动 Workflow",
+        timeout_seconds=75.0,
+        approval={
+            "mode": "always",
+            "reason": "即将启动平台工作流「{workflow}」，需要你一次性批准。",
+        },
     ),
     Tool(
         "read_workflow_run",
         "查询当前账号启动的 Workflow 运行的状态、步骤和下载链接",
         ReadRun,
         read_workflow_run,
+        label="查询 Workflow 运行",
     ),
 ]

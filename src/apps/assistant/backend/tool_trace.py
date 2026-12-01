@@ -10,6 +10,10 @@ FIELDS = {
     "glob": ("pattern", "path"),
     "grep": ("pattern", "path", "include"),
     "skill": ("name",),
+    "subagent": ("description",),
+    "subagent_fork": ("description",),
+    "todo_write": (),
+    "ask_user_question": (),
 }
 BUSINESS_FIELDS = {
     "device_id",
@@ -91,6 +95,14 @@ def summary(name, data, success):
         return f"找到 {data['count']} {noun}" + (
             "；结果已截断，可缩小搜索范围" if data.get("truncated") else ""
         )
+    if name == "todo_write":
+        pending = data.get("pending")
+        in_progress = data.get("inProgress")
+        completed = data.get("completed")
+        if all(isinstance(v, int) for v in (pending, in_progress, completed)):
+            return f"清单：{in_progress} 进行中 · {completed} 已完成 · {pending} 待处理"
+    if name == "ask_user_question":
+        return "已收到你的补充信息"
     return ""
 
 

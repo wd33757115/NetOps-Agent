@@ -146,6 +146,16 @@ def cancel(run_id: str, actor=Depends(user)):
     return turns.cancel(actor.user_id, run_id)
 
 
+@router.post("/turns/{run_id}/interactions/{interaction_id}")
+def respond_interaction(
+    run_id: str,
+    interaction_id: str,
+    body: turns.InteractionResponse,
+    actor=Depends(user),
+):
+    return turns.respond_interaction(actor.user_id, run_id, interaction_id, body)
+
+
 @router.get("/turns/{run_id}/steps/{step_id}/output")
 def step_output(run_id: str, step_id: str, actor=Depends(user)):
     return turns.step_output(actor.user_id, run_id, step_id)
@@ -187,6 +197,9 @@ def citation(conversation_id: str, citation_id: str, actor=Depends(user)):
         if reference.get("kind") == "business":
             for app_id in evidence.source_apps(reference):
                 authorize_worker(actor.user_id, app_id)
+            return evidence.validate(reference)
+        if reference.get("kind") == "live_output":
+            authorize_worker(actor.user_id, reference.get("app_id") or "device-access")
             return evidence.validate(reference)
         if reference.get("kind") == "docset_page":
             docsets.validate_citation(reference)

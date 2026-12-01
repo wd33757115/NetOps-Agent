@@ -95,3 +95,14 @@ def add(session, conversation_id, role, text, references=None):
     )
     session.add(row)
     return row.id
+
+
+def update_title(actor_id, conversation_id, title):
+    cleaned = " ".join(str(title or "").split()).strip()[:60]
+    if not cleaned:
+        return False
+    with sessions() as session:
+        conversation = owned(session, actor_id, conversation_id)
+        conversation.title = cleaned
+        conversation.updated_at = now()
+        return True

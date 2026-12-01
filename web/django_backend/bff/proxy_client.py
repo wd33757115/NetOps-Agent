@@ -19,7 +19,8 @@ FASTAPI_BASE_URL = getattr(settings, "FASTAPI_BASE_URL", "http://localhost:8000"
 _client: httpx.AsyncClient | None = None
 
 DEFAULT_TIMEOUT = 30
-CHAT_TIMEOUT = 180
+# Must exceed assistant TURN_SECONDS (300s) + queue/finalization headroom so BFF never cancels live diagnoses.
+CHAT_TIMEOUT = 480
 HEALTH_TIMEOUT = 30
 TASK_TIMEOUT = 30
 
@@ -144,7 +145,7 @@ async def proxy_request(
 
     req_kwargs: dict[str, Any] = {"headers": headers}
     if timeout is not None:
-        req_kwargs["timeout"] = httpx.Timeout(timeout)
+        req_kwargs["timeout"] = httpx.Timeout(connect=10.0, read=float(timeout), write=30.0, pool=10.0)
     if params:
         req_kwargs["params"] = params
     if files is not None:
@@ -217,7 +218,7 @@ async def proxy_stream_to_fastapi(
     headers = _build_headers(request_id, extra_headers)
     req_kwargs: dict[str, Any] = {"headers": headers}
     if timeout is not None:
-        req_kwargs["timeout"] = httpx.Timeout(timeout)
+        req_kwargs["timeout"] = httpx.Timeout(connect=10.0, read=float(timeout), write=30.0, pool=10.0)
     if data is not None and method in ("POST", "PUT", "PATCH"):
         req_kwargs["json"] = data
 
@@ -272,7 +273,7 @@ async def proxy_binary_to_fastapi(
     if data is not None:
         req_kwargs["json"] = data
     if timeout is not None:
-        req_kwargs["timeout"] = httpx.Timeout(timeout)
+        req_kwargs["timeout"] = httpx.Timeout(connect=10.0, read=float(timeout), write=30.0, pool=10.0)
     if params:
         req_kwargs["params"] = params
 

@@ -49,7 +49,7 @@ def capture(tool, result):
 
 
 def validate(reference):
-    if reference.get("kind") != "business" or digest(reference["excerpt"]) != reference["revision"]:
+    if reference.get("kind") not in {"business", "live_output"} or digest(reference["excerpt"]) != reference["revision"]:
         raise ValueError("Business evidence snapshot mismatch")
     return reference
 
@@ -60,7 +60,7 @@ def public_references(references):
         {
             key: value
             for key, value in reference.items()
-            if reference.get("kind") != "business" or key != "excerpt"
+            if reference.get("kind") not in {"business", "live_output"} or key != "excerpt"
         }
         for reference in (references or [])
     ]

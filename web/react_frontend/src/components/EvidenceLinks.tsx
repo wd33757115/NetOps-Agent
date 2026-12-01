@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react'
 import { Alert, Button, Drawer, Space, Typography } from 'antd'
 import { api } from '../config/api'
+import ChatPathGraph from './ChatPathGraph'
 
 export interface Citation {
   id: string; title_path: string[]; revision: string; excerpt: string
-  kind?: string; app_id?: string; retrieved_at?: string; observed_at?: string
+  kind?: string; app_id?: string; tool?: string; retrieved_at?: string; observed_at?: string
+  host?: string; command?: string
   start_line?: number; end_line?: number
-  /** An attachment citation: the cited line range of the user's file. */
+  /** An attachment or live-output citation: the cited line range. */
   lines?: [number, number]
   document_id?: string
   /** A doc-set page citation: the page's path in its doc set (materials App). */
@@ -19,8 +21,8 @@ export interface Citation {
   }
 }
 
-const LABEL: Record<string, string> = { business: '业务证据', attachment: '附件', docset_page: '手册', docset_figure: '插图' }
-const TITLE: Record<string, string> = { business: '已读取的业务证据', attachment: '附件引用', docset_page: '产品文档引用', docset_figure: '手册插图识读' }
+const LABEL: Record<string, string> = { business: '业务证据', live_output: '现场输出', attachment: '附件', docset_page: '手册', docset_figure: '插图' }
+const TITLE: Record<string, string> = { business: '已读取的业务证据', live_output: '设备现场命令输出', attachment: '附件引用', docset_page: '产品文档引用', docset_figure: '手册插图识读' }
 
 /** The cited figure itself, fetched with the user's session so it can sit beside the reading. */
 function CitedFigure({ conversationId, citationId }: { conversationId: string; citationId: string }) {
@@ -37,12 +39,26 @@ function CitedFigure({ conversationId, citationId }: { conversationId: string; c
   return url ? <img src={url} alt="引用的插图" style={{ maxWidth: '100%', border: '1px solid #f0f0f0', borderRadius: 4 }} /> : null
 }
 
-export default function EvidenceLinks({ conversationId, references = [] }: { conversationId: string; references?: Citation[] | null }) {
+export default function EvidenceLinks({
+  conversationId,
+  references = [],
+  onFollowUp,
+}: {
+  conversationId: string
+  references?: Citation[] | null
+  onFollowUp?: (prompt: string) => void
+}) {
   const [citation, setCitation] = useState<Citation | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState('')
   if (!references?.length) return null
   return <div style={{ margin: '8px 0 20px' }}>
+    <ChatPathGraph
+      conversationId={conversationId}
+      references={references}
+      onOpenRaw={item => setCitation(item)}
+      onFollowUp={onFollowUp}
+    />
     <Space wrap>{references.map((ref, index) => <Button size="small" key={ref.id} loading={loading === ref.id}
       onClick={async () => {
         setError(''); setLoading(ref.id)
@@ -58,6 +74,8 @@ export default function EvidenceLinks({ conversationId, references = [] }: { con
         <Typography.Paragraph>{citation.title_path.join(' / ')}</Typography.Paragraph>
         <Typography.Paragraph type="secondary">{citation.kind === 'business'
           ? `读取于 ${citation.retrieved_at}；采集时间见证据 observed_at。此处保存当次快照，不代表实时状态。`
+          : citation.kind === 'live_output'
+            ? `设备 ${citation.host || ''} · 第 ${citation.lines?.[0]}–${citation.lines?.[1]} 行，采集于 ${citation.observed_at || citation.retrieved_at || ''}；此处保存当次脱敏片段。`
           : citation.kind === 'attachment'
             ? `第 ${citation.lines?.[0]}–${citation.lines?.[1]} 行，回答时读取的内容；文件在网盘“问答附件”中`
             : citation.kind === 'docset_page'

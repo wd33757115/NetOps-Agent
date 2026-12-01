@@ -27,6 +27,10 @@ ACTIVE = ("running", "cancel_requested")
 
 
 TURN_SECONDS = 300
+# Leave headroom for slot queuing (up to 120s) and finalization before DB expiry.
+TURN_EXPIRY_HEADROOM_SECONDS = 150
+# Periodic background auth re-check interval (Bridge.check still verifies every tool/model step).
+MONITOR_AUTH_INTERVAL_SECONDS = 5
 # A turn is limited by the tokens it spends alone (owner, 2026-10-05): no count of model
 # rounds, tool calls, devices or commands. The per-request context limit and the turn's
 # time limit still hold.
@@ -135,7 +139,7 @@ def begin(actor_id, conversation_id, body):
                     active_conversation=conversation_id,
                     created_at=now(),
                     event_count=0,
-                    expires_at=now() + timedelta(seconds=TURN_SECONDS + 20),
+                    expires_at=now() + timedelta(seconds=TURN_SECONDS + TURN_EXPIRY_HEADROOM_SECONDS),
                 )
                 session.add(row)
                 session.flush()
@@ -220,7 +224,57 @@ def cancel(actor_id, run_id):
             .where(Turn.id == run_id, Turn.status == "running")
             .values(status="cancel_requested")
         )
+    from src.platform.agent_runtime.dsh import cancel_run_interactions
+
+    cancel_run_interactions(actor_id, run_id)
     return read(actor_id, run_id)
+
+
+class QuestionAnswerItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    selected: list[Annotated[str, Field(max_length=160)]] = Field(default_factory=list, max_length=16)
+    custom: str | None = Field(default=None, max_length=600)
+
+
+class InteractionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = Field(pattern="^(question|approval)$")
+    cancelled: bool = False
+    answers: list[QuestionAnswerItem] = Field(default_factory=list, max_length=10)
+    outcome: str | None = Field(default=None, pattern="^(allowed-once|rejected|cancelled)$")
+
+
+def respond_interaction(actor_id, run_id, interaction_id, body: InteractionResponse):
+    with sessions() as session:
+        row = session.get(Turn, run_id)
+        if not row or row.owner_id != actor_id:
+            raise HTTPException(404, "运行不存在")
+        if row.status != "running":
+            raise HTTPException(409, "当前问答已结束，无法提交确认")
+    if body.kind == "question":
+        if body.cancelled:
+            payload = {"cancelled": True}
+        else:
+            payload = {
+                "cancelled": False,
+                "answers": [
+                    {
+                        "id": a.id,
+                        "selected": a.selected,
+                        **({"custom": a.custom} if a.custom is not None and a.custom.strip() else {}),
+                    }
+                    for a in body.answers
+                ],
+            }
+    else:
+        outcome = "cancelled" if body.cancelled else (body.outcome or "rejected")
+        payload = {"outcome": outcome}
+    from src.platform.agent_runtime.dsh import resolve_interaction
+
+    if not resolve_interaction(actor_id, run_id, interaction_id, payload):
+        raise HTTPException(409, "该确认请求已过期或已处理")
+    return {"ok": True, "interaction_id": interaction_id}
 
 
 def earlier_evidence(rows):
@@ -247,6 +301,59 @@ def earlier_docsets(rows):
         for reference in row["references"]
         if reference.get("kind") == "docset_page"
     ))
+
+
+def filter_completed_messages(rows, failed_assistant_ids):
+    """Drop prior failed/cancelled/interrupted turns; keep only completed Q&A pairs and current prompt."""
+    if not rows:
+        return []
+    has_current = rows[-1]["role"] == "user"
+    prior = rows[:-1] if has_current else rows
+    kept = []
+    pending_user = None
+    for row in prior:
+        role = row["role"]
+        if role == "user":
+            # A prior user prompt without a completed assistant reply was abandoned/interrupted.
+            pending_user = row
+        elif role == "assistant":
+            if row.get("id") in failed_assistant_ids:
+                pending_user = None
+                continue
+            if pending_user is not None:
+                kept.append(pending_user)
+                pending_user = None
+            kept.append(row)
+        else:
+            kept.append(row)
+    if has_current:
+        kept.append(rows[-1])
+    return kept
+
+
+def conversation_turn_state(actor_id, conversation_id, current_run_id):
+    """Return failed assistant message IDs and whether native session logs are clean to resume."""
+    with sessions() as session:
+        prior_turns = list(
+            session.execute(
+                select(Turn.status, Turn.result_message_id)
+                .where(
+                    Turn.owner_id == actor_id,
+                    Turn.conversation_id == conversation_id,
+                    Turn.id != current_run_id,
+                )
+                .order_by(Turn.created_at.asc(), Turn.id.asc())
+            ).all()
+        )
+    failed_ids = {
+        result_message_id
+        for status, result_message_id in prior_turns
+        if status != "completed" and result_message_id
+    }
+    # Native DSH JSONL session logs also persist failed/cancelled/interrupted turns; if the
+    # most recent prior turn did not complete cleanly, rebuild from filtered completed history.
+    resume_session = not prior_turns or prior_turns[-1][0] == "completed"
+    return failed_ids, resume_session
 
 
 def finish(actor_id, run_id, status, text, references, count, code=None):
@@ -315,6 +422,9 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
     model, effort = await asyncio.to_thread(
         model_settings.for_run, actor_id, run["conversation_id"]
     )
+    failed_ids, resume_session = await asyncio.to_thread(
+        conversation_turn_state, actor_id, run["conversation_id"], run["id"]
+    )
     context = RunContext(
         run["id"],
         actor_id,
@@ -325,6 +435,7 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
         max_total_tokens=TURN_TOKENS,
         model=model,
         reasoning_effort=effort,
+        resume_session=resume_session,
     )
 
     def check():
@@ -339,10 +450,15 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
     terminal, text, references, count, code = "failed", [], [], 0, "runtime_failed"
 
     async def monitor():
+        tick = 0
         while True:
             await asyncio.sleep(1)
+            tick += 1
             try:
-                await asyncio.to_thread(authorize_worker, actor_id, "assistant")
+                # Re-check DB status every second for instant cancel; Bridge.check already
+                # authorizes every tool/model step, so background auth polls every 5s.
+                if tick % MONITOR_AUTH_INTERVAL_SECONDS == 0:
+                    await asyncio.to_thread(authorize_worker, actor_id, "assistant")
                 active = (await asyncio.to_thread(read, actor_id, run["id"]))["status"] == "running"
             except Exception:
                 active = False
@@ -352,7 +468,8 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
 
     task = asyncio.create_task(monitor())
     try:
-        rows = await asyncio.to_thread(history.messages, actor_id, run["conversation_id"])
+        raw_rows = await asyncio.to_thread(history.messages, actor_id, run["conversation_id"])
+        rows = filter_completed_messages(raw_rows, failed_ids)
         tools.earlier_evidence = earlier_evidence(rows)
         tools.earlier_docsets = earlier_docsets(rows)
         messages = []
@@ -377,11 +494,17 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
             raise PermissionError("Turn no longer active")
         async for event in executor.start(context, messages, tools):
             count += 1
-            if event.kind in {"run_started", "status", "tool_started", "tool_finished", "metrics"}:
+            if event.kind in {"run_started", "status", "tool_started", "tool_finished", "todos", "interaction", "metrics"}:
                 data = await asyncio.to_thread(record_progress, actor_id, run["id"], event)
                 if on_event is not None and data:
                     on_event(AgentEvent(run["id"], "progress", data))
-            if event.kind == "citation":
+            if event.kind == "title":
+                new_title = event.data.get("title")
+                if isinstance(new_title, str) and new_title.strip():
+                    await asyncio.to_thread(
+                        history.update_title, actor_id, run["conversation_id"], new_title
+                    )
+            elif event.kind == "citation":
                 references.append(event.data)
             elif event.kind == "text_delta":
                 text.append(event.data["text"])
@@ -401,6 +524,17 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
             finish, actor_id, run["id"], terminal, "".join(text), references, count, code
         )
     return await asyncio.to_thread(read, actor_id, run["id"])
+
+
+def recover_orphaned_turns():
+    """Release active_conversation locks left behind by a previous gateway process crash/restart."""
+    with sessions() as session:
+        result = session.execute(
+            update(Turn)
+            .where(Turn.status.in_(ACTIVE))
+            .values(status="interrupted", active_conversation=None, error_code="runtime_interrupted")
+        )
+        return result.rowcount or 0
 
 
 def drain():

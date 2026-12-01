@@ -3,6 +3,29 @@ import { api } from '../config/api'
 import './TraceProgress.css'
 
 interface StepOutput { text: string; truncated: boolean }
+export interface AgentTodo {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+export interface InteractionOption {
+  label: string
+  description?: string
+}
+export interface InteractionQuestion {
+  id: string
+  question: string
+  header?: string
+  options?: InteractionOption[]
+  multi_select?: boolean
+}
+export interface PendingInteraction {
+  id: string
+  kind: 'question' | 'approval'
+  status: string
+  questions?: InteractionQuestion[]
+  tool_name?: string
+  reason?: string
+}
 export interface AgentStep {
   id: string
   label: string
@@ -11,6 +34,7 @@ export interface AgentStep {
   summary?: string
   output?: StepOutput
   has_output?: boolean
+  subagent?: boolean
   status: string
   started_at: string
   ended_at?: string
@@ -22,6 +46,8 @@ export interface AgentProgress {
   started_at: string
   ended_at?: string
   steps: AgentStep[]
+  todos?: AgentTodo[]
+  pending_interaction?: PendingInteraction
 }
 export const isRunning = (progress?: AgentProgress | null) => !!progress && ['running', 'cancel_requested'].includes(progress.status)
 export const pendingProgress = (): AgentProgress => ({ run_id: '', status: 'running', message: '正在发送问题', started_at: new Date().toISOString(), steps: [] })
@@ -88,12 +114,16 @@ function ExecutionStep({ step, runId, now }: { step: AgentStep; runId: string; n
     return () => { disposed = true }
   }, [expanded, output, step.has_output, runId, step.id, attempt])
   const label = STEP_LABELS[step.status] || '已结束'
-  return <li className="agent-step">
+  return <li className={step.subagent ? 'agent-step is-subagent' : 'agent-step'}>
     <button type="button" className="agent-step-toggle" aria-expanded={expanded} aria-controls={contentId}
       aria-label={`${expanded ? '收起' : '展开'}${step.label}：${step.operation || step.detail || label}`}
       onClick={() => setExpanded(!expanded)}>
       <span className={`agent-step-marker ${step.status}`} aria-hidden="true">{step.status === 'completed' ? '✓' : step.status === 'running' ? '·' : '!'}</span>
-      <span className="agent-step-title"><span>{step.label}</span>{step.operation ? <code title={step.operation}>{step.operation}</code> : step.detail && <span>{step.detail}</span>}</span>
+      <span className="agent-step-title">
+        {step.subagent && <span className="agent-step-badge">子代理</span>}
+        <span>{step.label}</span>
+        {step.detail ? <span>{step.detail}</span> : step.operation && <code title={step.operation}>{step.operation}</code>}
+      </span>
       <span className="agent-step-state">{label} · {duration(step.started_at, step.ended_at, now)}</span>
       <svg className="agent-step-chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>
     </button>
@@ -119,6 +149,143 @@ function ThoughtNote({ thought }: { thought: Thought }) {
       <pre>{thought.reasoning}</pre>
     </details>}
   </li>
+}
+
+function TodoChecklist({ todos }: { todos: AgentTodo[] }) {
+  const completed = todos.filter(item => item.status === 'completed').length
+  return <div className="agent-todo-card" aria-label="排查任务清单">
+    <div className="agent-todo-header">
+      <span>排查清单</span>
+      <span className="agent-todo-count">{completed} / {todos.length}</span>
+    </div>
+    <ul className="agent-todo-list">
+      {todos.map((item, idx) => <li key={idx} className={`agent-todo-item is-${item.status}`}>
+        <span className="agent-todo-icon" aria-hidden="true">
+          {item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '●' : '○'}
+        </span>
+        <span className="agent-todo-text">{item.content}</span>
+      </li>)}
+    </ul>
+  </div>
+}
+
+function InteractionCard({ runId, interaction }: { runId: string; interaction: PendingInteraction }) {
+  const [selectedById, setSelectedById] = useState<Record<string, string[]>>({})
+  const [customById, setCustomById] = useState<Record<string, string>>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setSelectedById({})
+    setCustomById({})
+    setSubmitting(false)
+    setSubmitted(false)
+    setError('')
+  }, [interaction.id])
+
+  const submitPayload = async (body: Record<string, unknown>) => {
+    setSubmitting(true)
+    setError('')
+    try {
+      await api.post(`/apps/assistant/turns/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(interaction.id)}`, body)
+      setSubmitted(true)
+    } catch {
+      setError('提交失败，请重试（或该请求已超时）。')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (submitted) {
+    return <div className="agent-interaction-card is-submitted" role="status">已收到你的确认，正在继续执行…</div>
+  }
+
+  if (interaction.kind === 'approval') {
+    const shortTool = (interaction.tool_name || '').replace(/^mcp__netops__/, '')
+    return <div className="agent-interaction-card is-approval" role="region" aria-label="操作审批确认">
+      <div className="agent-interaction-header">
+        <span className="agent-interaction-pill is-approval">需要你一次性批准</span>
+        {shortTool && <code className="agent-interaction-tool">{shortTool}</code>}
+      </div>
+      <p className="agent-interaction-reason">{interaction.reason || '该操作需要你批准后才能继续执行。'}</p>
+      {error && <div className="agent-interaction-error" role="alert">{error}</div>}
+      <div className="agent-interaction-actions">
+        <button type="button" className="agent-interaction-btn is-primary" disabled={submitting}
+          onClick={() => void submitPayload({ kind: 'approval', outcome: 'allowed-once' })}>
+          {submitting ? '提交中…' : '批准本次执行'}
+        </button>
+        <button type="button" className="agent-interaction-btn" disabled={submitting}
+          onClick={() => void submitPayload({ kind: 'approval', outcome: 'rejected' })}>
+          拒绝
+        </button>
+      </div>
+    </div>
+  }
+
+  const questions = interaction.questions || []
+  const toggleOption = (q: InteractionQuestion, label: string) => {
+    setSelectedById(prev => {
+      const current = prev[q.id] || []
+      if (q.multi_select) {
+        return { ...prev, [q.id]: current.includes(label) ? current.filter(x => x !== label) : [...current, label] }
+      }
+      return { ...prev, [q.id]: current.includes(label) ? [] : [label] }
+    })
+  }
+  const canSubmit = questions.length > 0 && questions.every(q =>
+    (selectedById[q.id]?.length || 0) > 0 || (customById[q.id] || '').trim().length > 0
+  )
+
+  return <div className="agent-interaction-card is-question" role="region" aria-label="补充确认问题">
+    <div className="agent-interaction-header">
+      <span className="agent-interaction-pill is-question">需要你补充确认</span>
+    </div>
+    <div className="agent-interaction-questions">
+      {questions.map(q => {
+        const picked = selectedById[q.id] || []
+        return <div key={q.id} className="agent-interaction-q">
+          <div className="agent-interaction-q-title">
+            {q.header && <span className="agent-interaction-q-header">{q.header}</span>}
+            <span>{q.question}</span>
+          </div>
+          {q.options && q.options.length > 0 && <div className="agent-interaction-options">
+            {q.options.map(opt => {
+              const active = picked.includes(opt.label)
+              return <button key={opt.label} type="button" disabled={submitting}
+                className={active ? 'agent-interaction-opt is-selected' : 'agent-interaction-opt'}
+                onClick={() => toggleOption(q, opt.label)}>
+                <span className="agent-interaction-opt-label">{opt.label}</span>
+                {opt.description && <span className="agent-interaction-opt-desc">{opt.description}</span>}
+              </button>
+            })}
+          </div>}
+          <input type="text" className="agent-interaction-input" disabled={submitting}
+            placeholder={q.options?.length ? '补充说明或输入其他值（可选）' : '请输入你的回答'}
+            value={customById[q.id] || ''}
+            onChange={e => setCustomById(prev => ({ ...prev, [q.id]: e.target.value }))} />
+        </div>
+      })}
+    </div>
+    {error && <div className="agent-interaction-error" role="alert">{error}</div>}
+    <div className="agent-interaction-actions">
+      <button type="button" className="agent-interaction-btn is-primary" disabled={submitting || !canSubmit}
+        onClick={() => void submitPayload({
+          kind: 'question',
+          answers: questions.map(q => ({
+            id: q.id,
+            selected: selectedById[q.id] || [],
+            ...((customById[q.id] || '').trim() ? { custom: (customById[q.id] || '').trim() } : {}),
+          })),
+        })}>
+        {submitting ? '提交中…' : '提交并继续'}
+      </button>
+      <button type="button" className="agent-interaction-btn" disabled={submitting}
+        onClick={() => void submitPayload({ kind: 'question', cancelled: true })}>
+        跳过
+      </button>
+    </div>
+  </div>
 }
 
 export default function TraceProgress({ progress, onCancel }: { progress: AgentProgress; onCancel?: () => void }) {
@@ -154,6 +321,10 @@ export default function TraceProgress({ progress, onCancel }: { progress: AgentP
       </button>
       {running && onCancel && <button className="agent-progress-stop" type="button" disabled={progress.status === 'cancel_requested'} onClick={onCancel}>停止</button>}
     </div>
+    {progress.todos && progress.todos.length > 0 && <TodoChecklist todos={progress.todos} />}
+    {running && progress.run_id && progress.pending_interaction && (
+      <InteractionCard runId={progress.run_id} interaction={progress.pending_interaction} />
+    )}
     {expanded && <div className="agent-progress-body">
       {progress.steps.length ? <ol>{progress.steps.map(step => <React.Fragment key={`${progress.run_id}:${step.id}`}>
         {thoughts[step.id] && <ThoughtNote thought={thoughts[step.id]} />}

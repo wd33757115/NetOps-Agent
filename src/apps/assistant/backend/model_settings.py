@@ -15,7 +15,11 @@ from .models import ConversationSettings
 from .repository import now
 
 # DeepSeek models the runtime's provider route serves (dsh-llm-deepseek catalog).
-MODELS = {"deepseek-v4-flash": "V4 Flash", "deepseek-v4-pro": "V4 Pro"}
+MODELS = {
+    "deepseek-v4-flash": "V4 Flash",
+    "deepseek-v4-pro": "V4 Pro",
+    "deepseek-v4-flash-vision-exp": "V4 Flash 视觉",
+}
 EFFORTS = {"off": "关", "low": "低", "high": "高", "max": "最高"}
 assert tuple(EFFORTS) == REASONING_EFFORTS
 

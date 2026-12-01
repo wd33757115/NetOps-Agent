@@ -12,12 +12,24 @@ def key(value):
     return hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
+def long_path(path):
+    """Extended-length path on Windows so deep DSH session dirs (>260 chars) can be walked/deleted."""
+    text = str(Path(path).resolve())
+    if os.name == "nt" and not text.startswith("\\\\?\\"):
+        text = "\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text
+    return Path(text)
+
+
 def native_logs(home):
     """DSH includes escaped cwd in its log path, exceeding MAX_PATH on Windows."""
-    path = str(Path(home).resolve())
-    if os.name == "nt" and not path.startswith("\\\\?\\"):
-        path = "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
-    return Path(path).rglob("session.v3.jsonl")
+    return long_path(home).rglob("session.v3.jsonl")
+
+
+def clear_native_sessions(sessions_dir):
+    """Remove persisted DSH native session logs, handling Windows paths > MAX_PATH."""
+    target = long_path(sessions_dir)
+    if target.exists():
+        shutil.rmtree(target)
 
 
 @contextmanager

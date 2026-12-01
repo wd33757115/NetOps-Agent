@@ -29,18 +29,25 @@ interface InputAreaProps {
   loading: boolean
   compact?: boolean
   allowUpload?: boolean
+  draft?: { id: number; text: string } | null
 }
 
-const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUpload = true }) => {
+const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUpload = true, draft }) => {
   const isMobile = useIsMobile()
   const isCompact = compact ?? isMobile
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Pending[]>([])
   const picker = useRef<HTMLInputElement>(null)
+  const field = useRef<{ focus: (options?: { cursor?: 'start' | 'end' | 'all' }) => void } | null>(null)
   const { currentConversationId } = useChatStore()
   // Doc sets chosen for this conversation; kept across its questions.
   const [docsets, setDocsets] = useState<string[]>([])
   useEffect(() => { setDocsets([]) }, [currentConversationId])
+  useEffect(() => {
+    if (!draft?.text) return
+    setText(draft.text)
+    window.requestAnimationFrame(() => field.current?.focus({ cursor: 'end' }))
+  }, [draft])
   const uploading = files.some(file => file.status === 'uploading')
   const canSend = Boolean(text.trim()) && !uploading
 
@@ -117,6 +124,7 @@ const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUp
         </>}
 
         <TextArea
+          ref={field as never}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}

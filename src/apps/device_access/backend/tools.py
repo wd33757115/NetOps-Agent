@@ -54,6 +54,8 @@ TOOLS = [
         baseline_compare.CompareBaseline,
         compare_baseline,
         mutates=True,
+        label="对比基线与现场",
+        timeout_seconds=75.0,
     ),
     Tool(
         "compare_rows",
@@ -62,15 +64,25 @@ TOOLS = [
         "compare_baseline 或 run 已读取的输出（大表可先用 run 执行带过滤条件的命令），不登录设备",
         baseline_compare.CompareRows,
         compare_rows,
+        label="查基线与现场条目",
     ),
     Tool(
         "run",
-        "登录本轮路径计算或终端定位结果中出现的设备，执行只读 display/show（含配置查看）或有限的"
+        "登录已配置凭据的设备，执行只读 display/show（含配置查看）或有限的"
         " ping/tracert，一次最多 5 条；需审批和配置命令不会执行。结果里是每条输出的开头部分，"
-        "完整输出保留到本轮，可用 compare_rows 按关键词查；每步写入审计，登录失败不自动重试",
+        "完整输出保留到本轮（超长输出会另写入工作区只读文件供 read/grep 查阅并按行号引用），"
+        "也可用 compare_rows 按关键词查；每步写入审计，登录失败不自动重试",
         DiagnosisRun,
         run,
         mutates=True,
+        label="执行设备诊断命令",
+        timeout_seconds=75.0,
+        approval={
+            "mode": "command_pattern",
+            "field": "commands",
+            "pattern": r"^\s*(ping|tracert|traceroute)\b",
+            "reason": "即将在设备（{host}）执行主动发包探测命令：{matched}，需要你一次性批准。",
+        },
     ),
     Tool(
         "read_operation",
@@ -78,6 +90,7 @@ TOOLS = [
         Read,
         lambda user, body: tool_view(service.read(user.user_id, body.operation_id)),
         evidence=True,
+        label="查询设备采集原文",
     ),
     Tool(
         "list_sessions",
@@ -88,5 +101,6 @@ TOOLS = [
             for row in saved.list_sessions(user.user_id)
         ],
         evidence=True,
+        label="列出已保存 SSH 会话",
     ),
 ]

@@ -17,16 +17,23 @@ from . import answer_gate, docset_scope, evidence, tool_trace
 
 # Text attachments sit beside the document sections; both are cited as [file:Lx-Ly].
 ATTACHMENT_PATH = "attachments/{}.txt"
+# Truncated live device command outputs are staged as read-only files in the turn's workspace.
+LIVE_PATH = "live/{}.txt"
+MAX_LIVE_FILE_BYTES = 2 * 1024 * 1024
+MAX_LIVE_TOTAL_BYTES = 16 * 1024 * 1024
 # Doc-set pages are cited by their path in the linked doc-set directory.
 DOCSET_PAGE = r"[a-f0-9]{20}/pages/[^\s\[\]:]+?\.md"
 CITATION = (
-    r"\[((?:[a-f0-9]{20}/line-[1-9][0-9]*|attachments/[a-f0-9]{12})\.txt|" + DOCSET_PAGE + ")"
+    r"\[((?:[a-f0-9]{20}/line-[1-9][0-9]*|(?:attachments|live)/[a-f0-9]{12})\.txt|" + DOCSET_PAGE + ")"
     r":L([1-9][0-9]*)(?:-L?([1-9][0-9]*))?\]"
 )
 OPEN_DOCSET = "open_docset"
 READING_SKILL = Path(docset_cache.__file__).resolve().parents[1] / "skills" / "product-docs"
+LIBRARY_DOCS_SKILL = Path(__file__).resolve().parents[1] / "skills" / "library-docs"
+DIAGNOSIS_SKILL = Path(__file__).resolve().parents[1] / "skills" / "network-diagnosis"
 OPEN_DEFINITION = {
     "name": OPEN_DOCSET,
+    "label": "展开产品文档集",
     "description": (
         "展开 DOCSETS.md 里列出的一个产品文档集，返回它在工作区的目录名；"
         "之后用 grep/read 读取该目录。每轮最多展开 3 个。"
@@ -48,6 +55,8 @@ VIEW_FIGURE = "view_figure"
 FIGURE_LIMIT = 4
 VIEW_DEFINITION = {
     "name": VIEW_FIGURE,
+    "label": "识读手册插图",
+    "timeout_seconds": 75.0,
     "description": (
         "识读产品文档页面里的一张插图（组网图、拓扑图），返回视觉模型对图中文字、设备、连线和地址的"
         "转写，不是手册原文。先 read 页面里这张图所在的行；每轮最多 4 张。"
@@ -74,6 +83,42 @@ def resolved(path):
     if text.startswith("\\\\?\\UNC\\"):
         return Path("\\\\" + text[8:])
     return Path(text.removeprefix("\\\\?\\"))
+
+
+def scrub_live_output(text):
+    """Normalize line endings and redact credential values while preserving line numbers."""
+    normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]", "", normalized)
+    normalized = re.sub(
+        r"(?i)((?:password|passwd|secret|token|authorization|api[_-]?key)\s*[:=]\s*)[^\s,;]+",
+        r"\1[redacted]",
+        normalized,
+    )
+    normalized = re.sub(
+        r"(?i)((?:password|secret|community|pre-shared-key|key-string)\s+"
+        r"(?:cipher|simple|md5|sha\d*|irreversible-cipher|7|5|0)\s+)\S+",
+        r"\1[redacted]",
+        normalized,
+    )
+    return normalized
+
+
+def live_output_citation(item, filename, start, end, excerpt):
+    """A cited line range of a staged live device command output."""
+    return {
+        "kind": "live_output",
+        "id": "live-" + digest(f"{item['host']}:{item['command']}:{start}:{end}:{excerpt}")[:24],
+        "app_id": "device-access",
+        "host": item["host"],
+        "command": item["command"],
+        "observed_at": item.get("observed_at"),
+        "retrieved_at": item.get("retrieved_at"),
+        "title_path": ["设备现场输出", f"{item['host']} · {item['command']}"],
+        "revision": digest(excerpt),
+        "excerpt": excerpt,
+        "lines": [start, end],
+        "citation": f"[{filename}:L{start}-L{end}]",
+    }
 
 
 def attachment_citation(item, filename, start, end, excerpt):
@@ -120,6 +165,11 @@ class DocumentWorkspace:
         # Files attached in this conversation (attachments.load); text ones are readable here.
         self.attachments = []
         self.attachment_files = {}
+        # Full redacted outputs from truncated live device commands, readable via read/grep.
+        self.live_files = {}
+        self._live_bytes = 0
+        # Private DSH spill root for oversized plain-text tool outputs (set by DshRuntime).
+        self.spill_root = None
 
     def prepare(self, root):
         self.check()
@@ -305,6 +355,8 @@ class DocumentWorkspace:
             raise PermissionError("Invalid path") from None
         if real.is_relative_to(self.root):
             return
+        if self.spill_root is not None and real.is_relative_to(resolved(self.spill_root)):
+            return
         if not any(real.is_relative_to(d["path"]) for d in self.mounted.values()):
             raise PermissionError("该文档集本轮未展开")
 
@@ -339,8 +391,43 @@ class DocumentWorkspace:
         """Where each text attachment is readable in the turn's workspace, by file id."""
         return {item["file_id"]: relative for relative, item in self.attachment_entries()}
 
+    def stage_live_output(self, host, command, output, *, observed_at=None, retrieved_at=None):
+        """Write one full redacted device command output into the turn workspace for read/grep."""
+        if self.root is None or not output:
+            return None
+        cleaned = scrub_live_output(output)
+        raw = cleaned.encode("utf-8")
+        truncated = False
+        if len(raw) > MAX_LIVE_FILE_BYTES:
+            cleaned = raw[:MAX_LIVE_FILE_BYTES].decode("utf-8", errors="ignore")
+            if "\n" in cleaned:
+                cleaned = cleaned.rsplit("\n", 1)[0] + "\n"
+            raw = cleaned.encode("utf-8")
+            truncated = True
+        if self._live_bytes + len(raw) > MAX_LIVE_TOTAL_BYTES:
+            return None
+        token = digest(
+            f"{len(self.live_files)}:{host}:{command}:{observed_at}:{digest(cleaned)}"
+        )[:12]
+        relative = LIVE_PATH.format(token)
+        path = self.root / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(cleaned, encoding="utf-8", newline="\n")
+        line_count = len(cleaned.splitlines())
+        self.live_files[relative] = {
+            "host": host,
+            "command": command,
+            "observed_at": observed_at,
+            "retrieved_at": retrieved_at,
+            "text": cleaned,
+            "lines": line_count,
+            "truncated": truncated,
+        }
+        self._live_bytes += len(raw)
+        return {"file": relative, "lines": line_count, "truncated": truncated}
+
     def source_lines(self, relative, keepends=False):
-        """Lines of a workspace file the model may cite: a section, an attachment or a page.
+        """Lines of a workspace file the model may cite: a section, an attachment, live output or a page.
 
         None for files that only help find evidence (CATALOG.md, DOCSETS.md, a doc set's
         README, TOC and indexes).
@@ -348,6 +435,8 @@ class DocumentWorkspace:
         attached = self.attachment_files.get(relative)
         if attached is not None:
             text = attached["text"]
+        elif relative in self.live_files:
+            text = self.live_files[relative]["text"]
         elif relative in self.files:
             text = self.files[relative][2].text
         elif self.docset_page(relative):
@@ -373,10 +462,17 @@ class DocumentWorkspace:
 
     def describe_tool(self, name, arguments):
         """Resolve a human-readable title independently from the bounded tool trace."""
+        if name in {"subagent", "subagent_fork"}:
+            return str(arguments.get("description") or "")[:200]
         if name != "read" or not self.root:
             return ""
 
         try:
+            target = Path(arguments["file_path"])
+            if self.spill_root is not None:
+                real = resolved(target if target.is_absolute() else self.root / target)
+                if real.is_relative_to(resolved(self.spill_root)):
+                    return "展开的超长工具输出"
             relative = self.workspace_path(self.root / arguments["file_path"])
             if relative == "CATALOG.md":
                 return "资料目录"
@@ -384,6 +480,9 @@ class DocumentWorkspace:
                 return "产品文档集目录"
             if relative in self.attachment_files:
                 return "用户附件 / " + self.attachment_files[relative]["name"]
+            if relative in self.live_files:
+                item = self.live_files[relative]
+                return f"设备现场输出 / {item['host']} · {item['command']}"[:200]
             if relative and relative.partition("/")[0] in self.mounted:
                 docset = self.mounted[relative.partition("/")[0]]
                 lines = self.source_lines(relative) or []
@@ -422,6 +521,11 @@ class DocumentWorkspace:
 
     def record_read(self, value):
         self.check()
+        if self.spill_root is not None:
+            target = Path(value["path"])
+            real = resolved(target if target.is_absolute() else self.root / target)
+            if real.is_relative_to(resolved(self.spill_root)):
+                return  # Spill files expand earlier tool outputs; cite the tool's evidence ID.
         relative = self.workspace_path(value["path"])
         if relative is None:
             raise PermissionError("Read outside document workspace")
@@ -520,6 +624,15 @@ class DocumentWorkspace:
                 if citation not in citations:
                     citations.append(citation)
                 continue
+            if filename in self.live_files:
+                authorize_worker(self.actor_id, "device-access")
+                citation = live_output_citation(
+                    self.live_files[filename], filename, start, end,
+                    "".join(lines[start - 1 : end]),
+                )
+                if citation not in citations:
+                    citations.append(citation)
+                continue
             page = self.docset_page(filename)
             if page is not None:
                 docset, path = page
@@ -548,7 +661,8 @@ class DocumentWorkspace:
                 raise ValueError("Answer cites an unread figure")
             if found not in citations:
                 citations.append(found)
-        document_citations, this_turn = len(citations), False
+        document_citations = len(citations)
+        this_turn = any(item.get("kind") == "live_output" for item in citations)
         for identifier in re.findall(r"\[(evidence-[^\]\n]*)\]", answer):
             found = self.business_evidence.get(identifier) or self.earlier_evidence.get(identifier)
             if found is None:
