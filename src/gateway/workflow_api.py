@@ -24,24 +24,12 @@ from pydantic import BaseModel, Field
 
 from src.auth.dependencies import get_optional_user, require_role
 from src.auth.models import CurrentUser
-from src.core.check_items.batch_results import (
-    CheckItemBatchResultService,
-)
-from src.core.check_items.report_contract import raw_evidence_set_digest
-from src.core.check_items.report_manifest import ReportManifestService
-from src.core.check_items.report_release import ReportReleaseService
-from src.core.check_items.reporting import (
-    ReportArtifact,
-    load_attached_report_artifact,
-)
 from src.core.patrol.batch_manifest import PatrolBatchManifestRepository
 from src.core.patrol.leadership_report import (
     build_leadership_report,
     render_leadership_docx,
     render_leadership_json,
 )
-from src.core.patrol.patrol_report_service import PatrolReportService
-from src.core.patrol.reporting import render_patrol_batch_xlsx
 from src.core.workflows.dsl import GenerateOptions, WorkflowDSL
 from src.core.workflows.engine import WorkflowEngine
 from src.core.workflows.events import get_workflow_timeline
@@ -55,16 +43,11 @@ from src.core.workflows.manager import (
     validate_workflow_yaml,
 )
 from src.core.workflows.mapping import build_mapping_suggestions
-from src.core.workflows.patrol_batch_projection import (
-    MaterializePatrolBatchReportHandler,
-)
 from src.core.workflows.patrol_batch_service import (
     build_patrol_batch_summary,
     iter_patrol_event_export_rows,
     iter_patrol_raw_snapshot_rows,
-    list_patrol_raw_output_artifacts,
     list_patrol_run_raw_output_artifacts,
-    list_patrol_snapshot_run_ids,
 )
 from src.core.workflows.registry import (
     WORKFLOWS_ROOT,
@@ -96,11 +79,8 @@ from src.apps.inspection.backend.batch_api import (
     PatrolBatchGovernanceRequest,
     WorkflowRetryRequest,
     _artifact_object_key,
-    _build_check_item_report_artifact,
     _build_patrol_batch_leadership_report,
-    _build_patrol_batch_report,
     _build_patrol_batch_summary,
-    _check_item_report_response,
     _device_inventory_text,
     _direct_batch_executions,
     _list_all_patrol_batch_devices,
@@ -110,7 +90,6 @@ from src.apps.inspection.backend.batch_api import (
     _patrol_batch_manifest_exists,
     _patrol_batch_sort_key,
     _raw_cli_verification_text,
-    _resolve_raw_cli_manifest,
     _run_context,
     _run_summary_dict,
     _safe_archive_component,
@@ -120,16 +99,13 @@ from src.apps.inspection.backend.batch_api import (
     cancel_patrol_batch,
     export_patrol_batch_csv,
     export_patrol_batch_events,
-    export_patrol_batch_evidence_package,
     export_patrol_batch_leadership_report,
     export_patrol_batch_leadership_report_json,
     export_patrol_batch_raw_cli,
     export_patrol_batch_raw_data,
     export_patrol_batch_report,
     export_patrol_batch_technical_workbook,
-    get_patrol_batch_check_result_detail,
     get_patrol_batch_summary,
-    list_patrol_batch_check_results,
     list_patrol_batch_devices,
     list_patrol_batches,
     rerun_patrol_batch,

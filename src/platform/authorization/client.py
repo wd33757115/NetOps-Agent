@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -39,6 +39,21 @@ async def authority_session():
     finally:
         _connection.reset(marker)
         await asyncio.to_thread(client.close)
+
+
+@contextmanager
+def sync_authority_session():
+    """Thread-local HTTPX connection pool for synchronous workers (terminal / batch)."""
+    if _connection.get() is not None:
+        yield
+        return
+    client = httpx.Client(timeout=5, verify=client_tls_context())
+    marker = _connection.set(client)
+    try:
+        yield
+    finally:
+        _connection.reset(marker)
+        client.close()
 
 
 def authority_url():

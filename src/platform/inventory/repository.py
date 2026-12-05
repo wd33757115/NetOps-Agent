@@ -373,12 +373,15 @@ class DeviceRepository:
         now = datetime.now(timezone.utc)
         with get_db_session() as db:
             row = db.get(NetworkDeviceDynamicGroup, group_id) if group_id else None
+            duplicate = (
+                db.query(NetworkDeviceDynamicGroup)
+                .filter(NetworkDeviceDynamicGroup.name == normalized_name)
+                .first()
+            )
+            if group_id and row is not None and duplicate is not None and duplicate.id != row.id:
+                raise ValueError(f"已存在同名动态分组：{normalized_name}")
             if row is None:
-                row = (
-                    db.query(NetworkDeviceDynamicGroup)
-                    .filter(NetworkDeviceDynamicGroup.name == normalized_name)
-                    .first()
-                )
+                row = duplicate
             if row is None:
                 row = NetworkDeviceDynamicGroup(
                     id=str(uuid.uuid4()),
@@ -394,13 +397,26 @@ class DeviceRepository:
             db.flush()
             return self._dynamic_group_shape(row)
 
-    def list_dynamic_groups(self, *, status: str | None = None) -> list[dict[str, Any]]:
+    def list_dynamic_groups(
+        self,
+        *,
+        status: str | None = None,
+        include_matched_count: bool = False,
+    ) -> list[dict[str, Any]]:
         with get_db_session() as db:
             query = db.query(NetworkDeviceDynamicGroup)
             if status:
                 query = query.filter(NetworkDeviceDynamicGroup.status == status)
             rows = query.order_by(NetworkDeviceDynamicGroup.name).all()
-            return [self._dynamic_group_shape(row) for row in rows]
+            items = [self._dynamic_group_shape(row) for row in rows]
+        if include_matched_count and items:
+            active_devices = self.get_devices_by_filter(status="active")
+            for item in items:
+                selector = dict(item.get("selector") or {})
+                item["matched_count"] = sum(
+                    1 for device in active_devices if _selector_matches(device, selector)
+                )
+        return items
 
     def get_dynamic_group(self, group_id: str) -> dict[str, Any] | None:
         with get_db_session() as db:
@@ -419,6 +435,57 @@ class DeviceRepository:
             row.status = status
             row.updated_at = datetime.now(timezone.utc)
             return self._dynamic_group_shape(row)
+
+    def delete_dynamic_group(self, group_id: str) -> dict[str, Any] | None:
+        with get_db_session() as db:
+            row = db.get(NetworkDeviceDynamicGroup, group_id)
+            if row is None:
+                return None
+            deleted = self._dynamic_group_shape(row)
+            db.delete(row)
+            db.flush()
+            return deleted
+
+    def preview_selector_devices(self, selector: dict[str, Any]) -> list[dict[str, Any]]:
+        if not isinstance(selector, dict) or not selector:
+            return []
+        devices = self.get_devices_by_filter(status="active")
+        return [device for device in devices if _selector_matches(device, selector)]
+
+    def dynamic_group_field_options(self) -> dict[str, Any]:
+        fields = (
+            "vendor",
+            "model",
+            "family",
+            "platform",
+            "device_type",
+            "site",
+            "role",
+            "groups",
+            "last_connection_status",
+            "device_name",
+        )
+        devices = self.get_devices_by_filter(status="active")
+        counts: dict[str, dict[str, int]] = {field: {} for field in fields}
+        for device in devices:
+            for field in fields:
+                raw = device.get(field)
+                values = raw if isinstance(raw, list) else [raw]
+                seen: set[str] = set()
+                for item in values:
+                    text = str(item or "").strip()
+                    if not text or text in seen:
+                        continue
+                    seen.add(text)
+                    counts[field][text] = counts[field].get(text, 0) + 1
+        options: dict[str, list[dict[str, Any]]] = {}
+        for field, value_map in counts.items():
+            ordered = sorted(value_map.items(), key=lambda pair: (-pair[1], pair[0].lower()))
+            options[field] = [{"value": val, "count": cnt} for val, cnt in ordered]
+        return {
+            "active_device_count": len(devices),
+            "fields": options,
+        }
 
     def resolve_dynamic_group_devices(
         self, group_id: str

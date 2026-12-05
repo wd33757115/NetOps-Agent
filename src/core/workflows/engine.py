@@ -594,25 +594,6 @@ class WorkflowEngine:
     def _project_source_terminal_state(cls, run_id: str, run=None) -> None:
         run = run or get_workflow_run(run_id)
         context = run.context if run and isinstance(run.context, dict) else {}
-        if (
-            run is not None
-            and run.template_name == "patrol-attested-offline-current"
-        ):
-            try:
-                from src.core.check_items.current_authority import (
-                    PatrolCurrentAuthorityService,
-                )
-
-                PatrolCurrentAuthorityService().sync_workflow_terminal_state(
-                    run_id
-                )
-            except Exception as exc:
-                log.warning(
-                    "current_authority_terminal_projection_failed",
-                    run_id=run_id,
-                    error=str(exc),
-                )
-            return
         if not run or (
             getattr(run, "source", None) != "offline-patrol"
             and not context.get("offline_job_id")
