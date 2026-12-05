@@ -1,9 +1,17 @@
 import React, { useEffect, useRef } from 'react'
 import { ConfigProvider } from 'antd'
-import { AppstoreOutlined, ArrowLeftOutlined, ArrowRightOutlined, AuditOutlined, CheckSquareOutlined, CloudServerOutlined, DatabaseOutlined, DeploymentUnitOutlined, ImportOutlined, UnorderedListOutlined } from '@ant-design/icons'
+import {
+  AppstoreOutlined,
+  ArrowLeftOutlined,
+  ArrowRightOutlined,
+  AuditOutlined,
+  CheckSquareOutlined,
+  DatabaseOutlined,
+  ImportOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { resolveParserControlFocus } from './components/skills/parser/parserControlFocus'
-import ParserValueMappingManager from './components/skills/parser/ParserValueMappingManager'
 import './components/skills/parser/parser-workspace.css'
 import './RuleWorkspace.css'
 
@@ -13,7 +21,6 @@ const sections = [
   { key: 'catalog', label: '检查项目录', hint: '检查标准与设备适配', query: 'workspace=production&subtab=catalog-management', icon: AppstoreOutlined },
   { key: 'inventory', label: '已发布资产', hint: '生效版本与验证依据', query: 'workspace=inventory', icon: DatabaseOutlined, group: '运行与治理' },
   { key: 'transfer', label: '规则包导入导出', hint: '跨环境迁移与版本核对', query: 'workspace=transfer', icon: ImportOutlined },
-  { key: 'runtime', label: '覆盖与回填', hint: '覆盖健康与渐进发布', query: 'workspace=runtime', icon: DeploymentUnitOutlined },
   { key: 'audit', label: '审计记录', hint: '追溯每次规则变更', query: 'workspace=audit', icon: AuditOutlined },
 ]
 
@@ -25,7 +32,7 @@ export default function RuleWorkspaceLayout({ children, title, subtitle, toolbar
   const focus = resolveParserControlFocus(params)
   const selected = activeKey || (focus.workspace === 'production'
     ? focus.subWorkspace === 'source-jobs' ? 'sources' : focus.subWorkspace === 'catalog-management' ? 'catalog' : 'tasks'
-    : ['inventory', 'runtime', 'audit', 'transfer'].includes(focus.workspace) ? focus.workspace : 'tasks')
+    : ['inventory', 'audit', 'transfer'].includes(focus.workspace) ? focus.workspace : 'tasks')
   const view = sections.find(item => item.key === selected) || sections[0]
   const root = useRef<HTMLDivElement>(null)
   const main = useRef<HTMLElement>(null)
@@ -74,7 +81,6 @@ export default function RuleWorkspaceLayout({ children, title, subtitle, toolbar
               <item.icon aria-hidden="true" /><span>{item.label}<small>{item.hint}</small></span>
             </Link>
           </React.Fragment>)}</nav>
-          <div className="rules-settings"><ParserValueMappingManager /></div>
           <div className="rules-sidebar-note"><CheckSquareOutlined aria-hidden="true" /> 验证后发布<p>从命令样本制作规则，<br />保留原始证据与变更记录。</p></div>
         </aside>
         <main className="rules-main" id="rules-main" ref={main} tabIndex={-1}>

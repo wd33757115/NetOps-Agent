@@ -367,72 +367,10 @@ def _switch_bundles(
     reason: str,
     now: datetime,
 ) -> list[str]:
-    """Rebuild, for the new version, the runtime bundle of every adapter that was in force.
-
-    An adapter brought in with the release gets one for every version in force it serves.
-    """
-
-    from src.apps.rule_governance.backend.check_items.runtime_bundle import (
-        CheckItemRuntimeBundleService,
-        RuntimeBundleValidationError,
-    )
-
-    in_force = {
-        str(row.implementation_version_id)
-        for row in db.query(CheckItemRuntimeBundleVersionRecord.implementation_version_id).filter(
-            CheckItemRuntimeBundleVersionRecord.status == "active",
-            CheckItemRuntimeBundleVersionRecord.check_item_version_id == str(previous.id),
-        )
-    } if previous is not None else set()
-    service = CheckItemRuntimeBundleService(session_scope)
-    blockers: list[str] = []
-    switched: list[str] = []
-    selections = []
+    """Runtime bundles are retired in Gen-4; active adapters take effect directly."""
     for adapter in adapters:
-        if adapter.get("brought_in"):
-            # An adapter that came with the release runs wherever it is linked to a version in force.
-            adapter["in_force"] = True
-            selections += [
-                (adapter, str(row.check_item_version_id))
-                for row in db.query(CheckItemImplementationLinkRecord)
-                .join(
-                    CheckItemVersionRecord,
-                    CheckItemVersionRecord.id == CheckItemImplementationLinkRecord.check_item_version_id,
-                )
-                .filter(
-                    CheckItemImplementationLinkRecord.implementation_version_id == adapter["version_id"],
-                    CheckItemVersionRecord.status == "active",
-                )
-            ]
-            continue
-        adapter["in_force"] = adapter["previous_version_id"] in in_force
-        if adapter["in_force"]:
-            selections.append((adapter, str(version.id)))
-    for adapter, check_item_version_id in selections:
-        selection = {"check_item_version_id": check_item_version_id, "implementation_version_id": adapter["version_id"]}
-        try:
-            preview = service.preview_assembly(**selection)
-            if preview.get("blockers"):
-                raise RuntimeBundleValidationError(
-                    [str(item.get("message") or item.get("code")) for item in preview["blockers"]]
-                )
-            draft = service.assemble(**selection, preview_digest=preview["preview_digest"], actor=actor)
-            service.activate_in_session(
-                db,
-                draft["version_id"],
-                actor=actor,
-                reason=reason,
-                now=now,
-                allow_same_actor=True,
-                audit_action="runtime_bundle_check_item_release",
-            )
-        except RuntimeBundleValidationError as exc:
-            blockers.append(f"适配器“{adapter['name']}”的运行包无法切换：{'；'.join(exc.blockers)}")
-            continue
-        switched.append(str(draft["version_id"]))
-    if blockers:
-        raise CheckItemReleaseBlocked(blockers)
-    return switched
+        adapter["in_force"] = True
+    return []
 
 
 def release_in_session(

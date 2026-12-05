@@ -5,7 +5,7 @@ from __future__ import annotations
 from src.platform.device_access.contracts import DeviceAccessError
 from src.platform.device_access.errors import failure_code
 
-OUTPUT_LIMIT = 256 * 1024
+OUTPUT_LIMIT = 2 * 1024 * 1024
 
 
 class _GovernedNetmiko:
@@ -22,6 +22,7 @@ class _GovernedNetmiko:
         self._active = None
         self._setup = None
         self._captured = ""
+        self._captured_bytes = 0
         self._governed_closed = False
         super().__init__(auto_connect=False, **kwargs)
 
@@ -32,6 +33,7 @@ class _GovernedNetmiko:
                 ticket, output=self._captured, status=status, failure_code=code
             )
             self._captured = ""
+            self._captured_bytes = 0
 
     def write_channel(self, out_data):
         if not isinstance(out_data, str):
@@ -54,9 +56,11 @@ class _GovernedNetmiko:
     def read_channel(self):
         value = super().read_channel()
         if self._active is not None or self._setup is not None:
-            if len(self._captured.encode()) + len(value.encode()) > OUTPUT_LIMIT:
+            chunk_bytes = len(value.encode("utf-8"))
+            if self._captured_bytes + chunk_bytes > OUTPUT_LIMIT:
                 raise DeviceAccessError("output_limit", "SSH command output exceeded its limit")
             self._captured += value
+            self._captured_bytes += chunk_bytes
         return value
 
     def send_command(self, command_string, *args, **kwargs):
@@ -66,7 +70,7 @@ class _GovernedNetmiko:
         ticket = self._operation.before_command(
             command_string, phase="initialization" if self._preparing else "command"
         )
-        self._active, self._captured = ticket, ""
+        self._active, self._captured, self._captured_bytes = ticket, "", 0
         try:
             output = super().send_command(command_string, *args, **kwargs)
         except Exception as exc:

@@ -111,14 +111,6 @@ def reconcile_parser_jobs():
     }
 
 
-@celery.task(name="promote_parser_gap_ledger")
-@maintenance
-def promote_parser_gap_ledger():
-    from src.apps.rule_governance.backend.parser.gap_ledger import ParserGapLedgerService
-
-    return ParserGapLedgerService().promote_to_draft_jobs()
-
-
 @celery.task(name="sanitize_parser_samples")
 @maintenance
 def sanitize_parser_samples(job_id: str | None = None, limit: int = 100):

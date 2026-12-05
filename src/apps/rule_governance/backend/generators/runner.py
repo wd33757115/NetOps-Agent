@@ -17,17 +17,7 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parent
-GENERATORS = frozenset(
-    {
-        "textfsm-generator",
-        "rule-target-planner",
-        "change-policy-generator",
-        "event-rule-generator",
-        "rule-asset-approver",
-        "event-rule-validator",
-        "event-rule-replay",
-    }
-)
+GENERATORS = frozenset({"textfsm-generator"})
 
 
 class GeneratorExecutionError(RuntimeError):

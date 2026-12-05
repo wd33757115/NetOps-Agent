@@ -2234,36 +2234,6 @@ class ParserRepository:
                 }
                 profile.updated_at = utcnow()
 
-            evidence = dict(validation.get("identity_evidence") or {})
-            evidence_command = str(evidence.get("command") or "").strip()
-            if template.model and evidence_command:
-                pattern = rf"(?i)\b{re.escape(template.model)}\b"
-                signature = (
-                    db.query(ParserIdentitySignature)
-                    .filter(
-                        ParserIdentitySignature.vendor == template.vendor,
-                        ParserIdentitySignature.model == template.model,
-                        ParserIdentitySignature.evidence_command == evidence_command,
-                        ParserIdentitySignature.pattern == pattern,
-                    )
-                    .first()
-                )
-                if signature is None:
-                    db.add(
-                        ParserIdentitySignature(
-                            id=str(uuid.uuid4()),
-                            vendor=template.vendor,
-                            model=template.model,
-                            family=template.family,
-                            evidence_command=evidence_command,
-                            pattern=pattern,
-                            confidence=1.0,
-                            status="confirmed",
-                            source="approved_template",
-                            created_at=utcnow(),
-                            updated_at=utcnow(),
-                        )
-                    )
             audit_action = {
                 "approval": "parser_template_activated",
                 "force_activation": "parser_template_force_activated",

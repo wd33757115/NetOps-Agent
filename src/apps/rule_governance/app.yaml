@@ -1,7 +1,7 @@
 manifest_version: 1
 id: rule-governance
 name: 规则治理
-version: 1.19.10
+version: 1.20.6
 platform_api: '>=1.0,<2.0'
 icon: rules
 aliases:
@@ -11,27 +11,17 @@ backend:
   router: src.apps.rule_governance.backend.router:router
   task_modules:
   - src.apps.rule_governance.backend.parser.tasks
-  - src.apps.rule_governance.backend.rule_control.tasks
   - src.apps.rule_governance.backend.source_tasks
-  - src.apps.rule_governance.backend.rollout_tasks
   - src.apps.rule_governance.backend.adapter_field_tasks
   task_names:
   - dispatch_parser_jobs
   - publish_parser_outbox
   - sanitize_parser_samples
   - reconcile_parser_jobs
-  - recover_command_autopilots
-  - promote_parser_gap_ledger
   - netops.rule_governance.execute_parser
-  - advance_command_autopilot
   - netops.rule_governance.preview_source
   - netops.rule_governance.import_source
   - netops.rule_governance.recover_sources
-  - publish_rollout_outbox
-  - execute_rollout_stage
-  - reconcile_rollout_live_captures
-  - netops.rule_governance.dispatch_capture
-  - netops.rule_governance.recover_capture_dispatch
   - netops.rule_governance.adapter_fields_trial
   queue: app.rule-governance
   legacy_queues:
@@ -50,35 +40,14 @@ backend:
   - name: reconcile-parser-jobs
     task: reconcile_parser_jobs
     seconds: 60
-  - name: recover-command-autopilots
-    task: recover_command_autopilots
-    seconds: 60
-  - name: promote-parser-gap-ledger
-    task: promote_parser_gap_ledger
-    seconds: 3600
   - name: recover-sources
     task: netops.rule_governance.recover_sources
-    seconds: 30
-  - name: publish-rollout-outbox
-    task: publish_rollout_outbox
-    seconds: 5
-  - name: reconcile-rollout-live-captures
-    task: reconcile_rollout_live_captures
-    seconds: 10
-  - name: recover-capture-dispatch
-    task: netops.rule_governance.recover_capture_dispatch
     seconds: 30
 frontend:
   entry: frontend/index.tsx
 agent:
   legacy_skills:
   - textfsm-generator
-  - rule-target-planner
-  - change-policy-generator
-  - event-rule-generator
-  - event-rule-validator
-  - event-rule-replay
-  - rule-asset-approver
   tools: src.apps.rule_governance.backend.tools:TOOLS
 database:
   mode: legacy

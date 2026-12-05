@@ -18,9 +18,6 @@ from src.apps.rule_governance.backend.check_items.catalog import (
     CheckItemCatalog,
     CheckItemCatalogRepository,
 )
-from src.apps.rule_governance.backend.check_items.runtime_bundle_assembly import (
-    RuntimeBundleAssemblyPlanner,
-)
 from src.apps.rule_governance.backend.parser.output_classifier import (
     classify_parser_generation_sample,
 )
@@ -1407,12 +1404,6 @@ class RuleAssetCommandUnitService:
                 unit.pop("default_handling", None)
                 unit.pop("default_asset_mode", None)
 
-            # A Parser activated for an associated sample command must not seed
-            # the legacy Contract/Policy/Event generation chain.  Those assets
-            # already belong to CheckItem B; only an approved CommandAdapter
-            # turns the preproduction association into a production mapping.
-            runtime_planner = RuntimeBundleAssemblyPlanner(db)
-
             keep_ids: set[str] = set()
             mapped_link_count = 0
             for unit in resolved_groups.values():
@@ -1517,45 +1508,8 @@ class RuleAssetCommandUnitService:
                     # but they deliberately do not enter TextFSM/Projection.
                     unit["handling"] = "text_diff"
                     unit["asset_mode"] = "preproduction_text"
-                runtime_states: list[bool] = []
-                direct_projection_route_states: list[bool] = []
-                for mapping in mappings:
-                    try:
-                        runtime_plan = runtime_planner.build(
-                            check_item_version_id=mapping["check_item_version_id"],
-                            implementation_version_id=mapping[
-                                "implementation_version_id"
-                            ],
-                        )
-                    except Exception:
-                        runtime_states.append(False)
-                        if mapping in direct_projection_mappings:
-                            direct_projection_route_states.append(False)
-                    else:
-                        runtime_states.append(
-                            bool(runtime_plan.get("active_bundle"))
-                            and runtime_plan.get("operationally_ready") is True
-                        )
-                        if mapping in direct_projection_mappings:
-                            route_blockers = {
-                                str(item.get("code") or "")
-                                for item in runtime_plan.get("blockers") or []
-                                if isinstance(item, dict)
-                            }
-                            direct_projection_route_states.append(
-                                not route_blockers.intersection(
-                                    {
-                                        "command_adapter_projection_invalid",
-                                        "command_adapter_parser_mismatch",
-                                        "command_adapter_projection_source_missing",
-                                        "no_executable_structured_command",
-                                    }
-                                )
-                            )
-                runtime_ready = bool(runtime_states) and all(runtime_states)
-                direct_projection_route_ready = bool(
-                    direct_projection_route_states
-                ) and all(direct_projection_route_states)
+                runtime_ready = bool(mappings)
+                direct_projection_route_ready = bool(direct_projection_mappings)
                 template = unit["template"]
                 parser_job = unit["parser_job"]
                 template_id = str(template.id) if template is not None else None
@@ -1998,55 +1952,7 @@ class RuleAssetCommandUnitService:
                 self._serialize_production_row(unit, source_job)
                 for unit, source_job in rows
             ]
-            assembly_planner = RuntimeBundleAssemblyPlanner(db)
-            assembly_planner.prime(
-                (link["check_item_version_id"], link["implementation_version_id"])
-                for link in link_rows
-            )
             assembly_plans: dict[tuple[str, str], dict[str, Any]] = {}
-            for link in link_rows:
-                plan_key = (
-                    link["check_item_version_id"],
-                    link["implementation_version_id"],
-                )
-                if plan_key in assembly_plans:
-                    continue
-                try:
-                    assembly_plans[plan_key] = assembly_planner.build(
-                        check_item_version_id=plan_key[0],
-                        implementation_version_id=plan_key[1],
-                    )
-                except Exception as exc:
-                    logger.exception(
-                        "runtime bundle projection failed for %s / %s",
-                        *plan_key,
-                    )
-                    assembly_plans[plan_key] = {
-                        "check_item": {
-                            "version_id": plan_key[0],
-                        },
-                        "implementation": {
-                            "version_id": plan_key[1],
-                        },
-                        "asset_requirement_profile": {},
-                        "selected": {},
-                        "compatibility": {},
-                        "candidates": {},
-                        "operationally_ready": False,
-                        "active_bundle": None,
-                        "blockers": [
-                            {
-                                "code": "runtime_bundle_projection_failed",
-                                "message": (
-                                    "运行包装配预检失败，不能判定生产就绪状态。"
-                                ),
-                                "context": {
-                                    "error_type": type(exc).__name__,
-                                },
-                            }
-                        ],
-                        "warnings": [],
-                    }
 
         links_by_unit: dict[str, list[dict[str, str]]] = defaultdict(list)
         for link in link_rows:

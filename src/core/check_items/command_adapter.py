@@ -1066,22 +1066,33 @@ def _validate_target_contract(
             f"but the selected CheckItem version is {expected_version}"
         )
     field_specs = _field_specs(check_item)
+    primary_keys = set(_primary_keys(check_item))
     if (check_item.get("canonical_contract") or {}).get("value_contract") == "same-name/v1":
         for name, binding in fields.items():
+            binding_dict = dict(binding)
+            # Fixed-chassis devices may omit an identity key such as `slot` in CLI output;
+            # allow an explicit non-empty scalar literal for primary keys while keeping
+            # observation values strictly same-name without renaming or conversion.
+            if (
+                name in primary_keys
+                and set(binding_dict.keys()) == {"literal"}
+                and binding_dict["literal"] is not None
+                and str(binding_dict["literal"]).strip() != ""
+            ):
+                continue
             expected = {"source": name}
             dimensions = field_specs.get(name, {}).get("dimensions") or []
             if dimensions:
                 expected["dimensions"] = {dimension: {"field": dimension} for dimension in dimensions}
-            if dict(binding) != expected:
+            if binding_dict != expected:
                 bound = sorted(dict(binding.get("dimensions") or {}))
-                if {key: value for key, value in dict(binding).items() if key != "dimensions"} == {"source": name}:
+                if {key: value for key, value in binding_dict.items() if key != "dimensions"} == {"source": name}:
                     # Nothing is renamed or converted: the two sides only disagree on the dimensions.
                     raise CommandAdapterError(
                         f"同名 Value {name} 的维度不一致：检查项声明 {'、'.join(sorted(dimensions)) or '无'}，"
                         f"适配器输出 {'、'.join(bound) or '无'}"
                     )
                 raise CommandAdapterError(f"同名 Value {name} 不允许改名或转换；请修正 TextFSM")
-    primary_keys = set(_primary_keys(check_item))
     allowed = set(field_specs) | primary_keys
     unknown = sorted(set(fields) - allowed)
     if unknown:

@@ -40,13 +40,6 @@ from src.apps.rule_governance.backend.check_items.retirement import (
     orphaned_events,
     retire_check_item,
 )
-from src.apps.rule_governance.backend.check_items.rollout import (
-    RolloutCampaignService,
-)
-from src.apps.rule_governance.backend.check_items.runtime_bundle import (
-    CheckItemRuntimeBundleService,
-    RuntimeBundleValidationError,
-)
 from src.apps.rule_governance.backend.check_items.system_items import (
     SystemCheckItemError,
     ensure_compatible,
@@ -1274,18 +1267,6 @@ class CheckItemCatalogGovernanceService:
                     "next_action": "narrow_compatibility_selector",
                 }
             )
-        if active_bundle_version_ids:
-            blockers.append(
-                {
-                    "code": "active_runtime_bundle_requires_rollout",
-                    "message": (
-                        "当前实现仍被生产运行包引用；现有发布模型尚不能证明"
-                        "旧、新采集实现版本之间的安全切换。"
-                    ),
-                    "count": len(active_bundle_version_ids),
-                    "next_action": "prepare_dual_implementation_rollout",
-                }
-            )
         if not devices:
             warnings.append(
                 {
@@ -1473,207 +1454,17 @@ class CheckItemCatalogGovernanceService:
         return snapshot
 
     def publication_options(self, change_id: str) -> dict[str, Any]:
-        """Return completed rollout campaigns that can authorize this cutover."""
+        """Return publication options (rollout cutover is retired in Gen-4)."""
 
-        impact = self.preview_impact(change_id)
         with self._session_scope() as db:
             change = db.get(CheckItemCatalogChangeRecord, str(change_id))
             if change is None:
                 raise ValueError("catalog change request not found")
-            if str(change.asset_kind) == "check_item":
-                return {
-                    "change_id": str(change.id),
-                    "requires_rollout": False,
-                    "eligible_campaigns": [],
-                }
-            campaigns = (
-                db.query(RolloutCampaignRecord)
-                .filter(RolloutCampaignRecord.status == "completed")
-                .order_by(
-                    RolloutCampaignRecord.completed_at.desc(),
-                    RolloutCampaignRecord.id.desc(),
-                )
-                .limit(100)
-                .all()
-            )
-            eligible: list[dict[str, Any]] = []
-            for campaign in campaigns:
-                try:
-                    evidence = self._validate_rollout_cutover(
-                        db,
-                        change,
-                        impact,
-                        str(campaign.id),
-                    )
-                except CatalogGovernanceConflictError:
-                    continue
-                eligible.append(
-                    {
-                        "campaign_id": str(campaign.id),
-                        "name": str(campaign.name),
-                        "completed_at": campaign.completed_at,
-                        "candidate_runtime_bundle_version_ids": list(
-                            evidence["candidate_runtime_bundle_version_ids"]
-                        ),
-                        "target_count": int(evidence["target_count"]),
-                        "evidence_digest": str(evidence["evidence_digest"]),
-                    }
-                )
-            requires_rollout = any(
-                item.get("code") == "active_runtime_bundle_requires_rollout"
-                for item in impact.get("blockers") or []
-            )
             return {
                 "change_id": str(change.id),
-                "requires_rollout": requires_rollout,
-                "eligible_campaigns": eligible,
+                "requires_rollout": False,
+                "eligible_campaigns": [],
             }
-
-    @staticmethod
-    def _validate_rollout_cutover(
-        db: Any,
-        change: CheckItemCatalogChangeRecord,
-        impact: Mapping[str, Any],
-        campaign_id: str,
-    ) -> dict[str, Any]:
-        campaign = db.get(RolloutCampaignRecord, str(campaign_id))
-        if campaign is None or str(campaign.status) != "completed":
-            raise CatalogGovernanceConflictError(
-                "catalog cutover requires a completed rollout campaign"
-            )
-        target = dict(campaign.target_manifest_json or {})
-        if str(target.get("schema_version") or "") != "rollout-target/v3":
-            raise CatalogGovernanceConflictError(
-                "catalog cutover requires a dual-implementation v3 rollout"
-            )
-        live_blockers = RolloutCampaignService._live_digest_blockers(db, campaign)
-        if live_blockers:
-            raise CatalogGovernanceConflictError(
-                "rollout evidence changed after completion: "
-                + "; ".join(live_blockers)
-            )
-        matrix = [dict(item) for item in target.get("matrix") or []]
-        candidate_version_id = str(change.version_id)
-        baseline_version_id = str(change.baseline_version_id or "")
-        scoped_rows = [
-            item
-            for item in matrix
-            if str(item.get("candidate_implementation_version_id") or "")
-            == candidate_version_id
-        ]
-        if not scoped_rows:
-            raise CatalogGovernanceConflictError(
-                "rollout target does not contain the candidate implementation"
-            )
-        if any(
-            str(dict(item.get("baseline_route") or {}).get("mode") or "")
-            != "no_prior_production"
-            and str(
-                dict(item.get("baseline_route") or {}).get(
-                    "implementation_version_id"
-                )
-                or ""
-            )
-            != baseline_version_id
-            for item in scoped_rows
-        ):
-            raise CatalogGovernanceConflictError(
-                "rollout baseline implementation differs from the catalog revision"
-            )
-
-        check_version_ids = sorted(
-            {str(item.get("check_item_version_id") or "") for item in scoped_rows}
-        )
-        check_versions = (
-            db.query(CheckItemVersionRecord)
-            .filter(CheckItemVersionRecord.id.in_(check_version_ids))
-            .all()
-        )
-        check_item_by_version = {
-            str(item.id): str(item.check_item_id) for item in check_versions
-        }
-        actual_scope = {
-            (
-                str(item.get("device_id") or ""),
-                check_item_by_version.get(
-                    str(item.get("check_item_version_id") or ""),
-                    "",
-                ),
-            )
-            for item in scoped_rows
-        }
-        required_scope = {
-            (str(item.get("device_id") or ""), str(item.get("check_item_id") or ""))
-            for item in impact.get("rollout_scope") or []
-        }
-        if not required_scope.issubset(actual_scope):
-            raise CatalogGovernanceConflictError(
-                "rollout target does not cover every affected inventory device/check item"
-            )
-
-        refs = [
-            dict(item)
-            for item in campaign.runtime_bundle_refs_json or []
-            if str(dict(item).get("role") or "") == "candidate"
-        ]
-        candidate_bundle_ids = sorted(
-            {str(item.get("version_id") or "") for item in refs if item.get("version_id")}
-        )
-        matrix_bundle_ids = sorted(
-            {
-                str(item.get("candidate_runtime_bundle_version_id") or "")
-                for item in scoped_rows
-            }
-        )
-        if candidate_bundle_ids != matrix_bundle_ids:
-            raise CatalogGovernanceConflictError(
-                "rollout candidate RuntimeBundle references do not match the target"
-            )
-        bundles = (
-            db.query(CheckItemRuntimeBundleVersionRecord)
-            .filter(CheckItemRuntimeBundleVersionRecord.id.in_(candidate_bundle_ids))
-            .all()
-        )
-        if len(bundles) != len(candidate_bundle_ids) or any(
-            str(item.status) != "draft"
-            or str(item.implementation_version_id) != candidate_version_id
-            or not (
-                dict(item.validation_report_json or {}).get("success") is True
-                or dict(item.validation_report_json or {}).get("passed") is True
-            )
-            for item in bundles
-        ):
-            raise CatalogGovernanceConflictError(
-                "rollout candidate RuntimeBundle is missing, changed, or no longer draft"
-            )
-        active_bundle_ids = set(
-            str(item) for item in impact.get("active_runtime_bundle_version_ids") or []
-        )
-        baseline_bundle_ids = {
-            str(dict(item.get("baseline_route") or {}).get("runtime_bundle_version_id") or "")
-            for item in scoped_rows
-            if str(dict(item.get("baseline_route") or {}).get("mode") or "")
-            == "runtime_bundle"
-        }
-        if not active_bundle_ids.issubset(baseline_bundle_ids):
-            raise CatalogGovernanceConflictError(
-                "rollout does not cover every active baseline RuntimeBundle"
-            )
-        evidence = {
-            "schema_version": "check-item-catalog-cutover/v1",
-            "change_id": str(change.id),
-            "rollout_campaign_id": str(campaign.id),
-            "rollout_target_digest": str(campaign.target_manifest_digest or ""),
-            "rollout_runtime_bundle_digest": str(campaign.runtime_bundle_digest or ""),
-            "candidate_implementation_version_id": candidate_version_id,
-            "baseline_implementation_version_id": baseline_version_id or None,
-            "candidate_runtime_bundle_version_ids": candidate_bundle_ids,
-            "baseline_runtime_bundle_version_ids": sorted(active_bundle_ids),
-            "target_count": len(scoped_rows),
-            "required_scope_count": len(required_scope),
-        }
-        evidence["evidence_digest"] = _digest(evidence)
-        return evidence
 
     def submit(
         self,
@@ -1797,27 +1588,11 @@ class CheckItemCatalogGovernanceService:
                 raise CatalogGovernanceConflictError(
                     "catalog impact changed after submission; create or resubmit a revision"
                 )
-            unresolved_blockers = [
-                item
-                for item in impact["blockers"]
-                if item.get("code") != "active_runtime_bundle_requires_rollout"
-            ]
+            unresolved_blockers = list(impact["blockers"] or [])
             if decision == "approved" and unresolved_blockers:
                 codes = ", ".join(item["code"] for item in unresolved_blockers)
                 raise CatalogGovernanceConflictError(
                     f"catalog change request has unresolved blockers: {codes}"
-                )
-            requires_rollout = any(
-                item.get("code") == "active_runtime_bundle_requires_rollout"
-                for item in impact["blockers"]
-            )
-            if (
-                decision == "approved"
-                and requires_rollout
-                and not str(rollout_campaign_id or "").strip()
-            ):
-                raise CatalogGovernanceConflictError(
-                    "catalog change requires a completed dual-implementation rollout"
                 )
             is_check_item = str(change.asset_kind) == "check_item"
             version_model = (
@@ -1870,61 +1645,6 @@ class CheckItemCatalogGovernanceService:
                     "active catalog asset changed after this revision was created"
                 )
             if decision == "approved":
-                cutover_evidence = None
-                if requires_rollout:
-                    cutover_evidence = self._validate_rollout_cutover(
-                        db,
-                        change,
-                        impact,
-                        str(rollout_campaign_id),
-                    )
-                    bundle_service = CheckItemRuntimeBundleService(
-                        self._session_scope
-                    )
-                    bundle_ids = list(
-                        cutover_evidence[
-                            "candidate_runtime_bundle_version_ids"
-                        ]
-                    )
-                    bundle_rows = (
-                        db.query(CheckItemRuntimeBundleVersionRecord)
-                        .filter(
-                            CheckItemRuntimeBundleVersionRecord.id.in_(bundle_ids)
-                        )
-                        .all()
-                    )
-                    if not allow_same_actor and any(
-                        actor_matches_any(actor, [item.created_by])
-                        for item in bundle_rows
-                    ):
-                        raise CatalogGovernanceConflictError(
-                            "catalog cutover approver must differ from every "
-                            "candidate RuntimeBundle creator"
-                        )
-                    for bundle_id in bundle_ids:
-                        try:
-                            bundle_service.activate_in_session(
-                                db,
-                                bundle_id,
-                                actor=actor,
-                                reason=reason,
-                                now=now,
-                                allowed_draft_implementation_version_id=str(
-                                    version.id
-                                ),
-                                audit_action="runtime_bundle_catalog_cutover",
-                            )
-                        except RuntimeBundleValidationError as exc:
-                            raise CatalogGovernanceConflictError(
-                                "candidate RuntimeBundle cutover validation failed: "
-                                + "; ".join(exc.blockers)
-                            ) from exc
-                    change.rollout_campaign_id = str(rollout_campaign_id)
-                    change.cutover_bundle_version_ids_json = bundle_ids
-                    change.cutover_evidence_json = cutover_evidence
-                    change.cutover_digest = str(
-                        cutover_evidence["evidence_digest"]
-                    )
                 candidate_snapshot = self._candidate(db, change)
                 if active is not None:
                     active.status = "deprecated"
@@ -1939,7 +1659,6 @@ class CheckItemCatalogGovernanceService:
                 if is_check_item:
                     root.category = str(candidate_snapshot.category)
                 if releasing:
-                    # One approval: rules, adapters and runtime bundles switch with the version or not at all.
                     try:
                         release = release_in_session(
                             db,
@@ -1957,9 +1676,7 @@ class CheckItemCatalogGovernanceService:
                         raise CatalogGovernanceConflictError(f"检查项无法发布：{exc}") from exc
                     change.cutover_bundle_version_ids_json = release["runtime_bundle_version_ids"]
                     change.cutover_evidence_json = release
-                elif self._release and not requires_rollout:
-                    # An adapter goes into force whole: the templates it reads and a runtime bundle
-                    # for every check item version in force it serves, or not at all.
+                elif self._release:
                     from src.apps.rule_governance.backend.check_items.import_release import (
                         activate_templates,
                         assemble_bundles,

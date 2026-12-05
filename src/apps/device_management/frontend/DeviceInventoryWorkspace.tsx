@@ -2,15 +2,16 @@ import type { DeviceBulkRequest } from '@netops/services/api';
 import { businessHref } from '@netops/apps/appRoutes';
 import React, { useMemo, useState } from 'react';
 import { Alert, AutoComplete, Button, Descriptions, Drawer, Dropdown, Form, Input, Modal, Row, Col, Select, Space, Table, Tabs, Tag, Typography, Upload, message } from 'antd';
-import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, ImportOutlined, LinkOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, ImportOutlined, LinkOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery } from 'react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import DeviceWorkspaceLayout from './DeviceWorkspaceLayout';
 import WorkflowRunMonitor from '@netops/components/skills/WorkflowRunMonitor';
 import PatrolCommandConfiguration from './components/PatrolCommandConfiguration';
 import DeviceAssetInventoryPanel, { type DeviceAssetFilters } from './components/DeviceAssetInventoryPanel';
+import DynamicGroupDrawer from './components/DynamicGroupDrawer';
 import EvidenceTimeline from '@netops/components/devices/EvidenceTimeline';
-import { deviceApi, type DeviceBulkPreview, type DeviceBulkDeletePreview, type DeviceBulkUpdate, type DeviceConnectionHealthRecord, type DeviceCredentialInspection, type DeviceDynamicGroup, type DeviceDynamicGroupPreview, type DeviceEffectivePlanPreview, type DeviceIdentityDiscoveryResult, type DeviceImportPayload, type DeviceConnectivityTestResult, type DeviceImportPreview, type DeviceImportTemplate, type DeviceUpsertPayload, type ManagedDevice } from '@netops/services/api';
+import { deviceApi, type DeviceBulkPreview, type DeviceBulkDeletePreview, type DeviceBulkUpdate, type DeviceConnectionHealthRecord, type DeviceCredentialInspection, type DeviceEffectivePlanPreview, type DeviceImportPayload, type DeviceConnectivityTestResult, type DeviceImportPreview, type DeviceImportTemplate, type DeviceUpsertPayload, type ManagedDevice } from '@netops/services/api';
 import { useIsMobile } from '@netops/hooks/useBreakpoint';
 const codeStyle: React.CSSProperties = {
   background: '#f5f5f5',
@@ -97,51 +98,6 @@ const statusLabel = (status?: string) => {
   };
   return status ? labels[status] || status : '未知';
 };
-interface DynamicGroupFormValues {
-  name: string;
-  description?: string;
-  selector_json: string;
-  status?: string;
-}
-interface DynamicGroupRule {
-  id: string;
-  field: string;
-  values: string[];
-}
-const dynamicGroupSelectorFields = [{
-  value: 'vendor',
-  label: '厂商'
-}, {
-  value: 'model',
-  label: '型号'
-}, {
-  value: 'family',
-  label: '设备族'
-}, {
-  value: 'platform',
-  label: '平台'
-}, {
-  value: 'device_type',
-  label: '设备类型'
-}, {
-  value: 'site',
-  label: '站点'
-}, {
-  value: 'role',
-  label: '角色'
-}, {
-  value: 'group',
-  label: '分组'
-}, {
-  value: 'groups',
-  label: '分组列表'
-}, {
-  value: 'status',
-  label: '状态'
-}, {
-  value: 'last_connection_status',
-  label: '连接状态'
-}];
 const splitGroups = (value?: string): string[] => (value || '').split(',').map(item => item.trim()).filter(Boolean);
 const parseAttributes = (value?: string): Record<string, unknown> | undefined => {
   const text = (value || '').trim();
@@ -154,25 +110,6 @@ const buildDeviceAttributes = (attributesJson?: string): Record<string, unknown>
   };
   delete attributes.patrol_commands;
   return Object.keys(attributes).length ? attributes : undefined;
-};
-const createRuleId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-const selectorToRules = (selector?: Record<string, unknown>): DynamicGroupRule[] => {
-  if (!selector) return [];
-  return Object.entries(selector).filter(([, value]) => value !== undefined && value !== null && value !== '').map(([field, value]) => ({
-    id: createRuleId(),
-    field,
-    values: Array.isArray(value) ? value.map(item => String(item)).filter(Boolean) : [String(value)].filter(Boolean)
-  }));
-};
-const rulesToSelector = (rules: DynamicGroupRule[]): Record<string, unknown> => {
-  const selector: Record<string, unknown> = {};
-  rules.forEach(rule => {
-    const field = rule.field.trim();
-    const values = (rule.values || []).map(item => item.trim()).filter(Boolean);
-    if (!field || values.length === 0) return;
-    selector[field] = values.length === 1 ? values[0] : values;
-  });
-  return selector;
 };
 const formatDateTime = (value?: string | null) => {
   if (!value) return '-';
@@ -194,7 +131,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   const activeTab = ['overview', 'commands'].includes(requestedTab) ? requestedTab : 'overview';
   const [form] = Form.useForm<DeviceFormValues>();
   const [bulkForm] = Form.useForm<BulkFormValues>();
-  const [dynamicGroupForm] = Form.useForm<DynamicGroupFormValues>();
   const [filters, setFilters] = useState<DeviceAssetFilters>({
     keyword: searchParams.get('scope_keyword') || '',
     vendor: searchParams.get('scope_vendor') || '',
@@ -211,8 +147,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   const [selected, setSelected] = useState<ManagedDevice | null>(null);
   const [plan, setPlan] = useState<DeviceEffectivePlanPreview | null>(null);
   const [connectivityResult, setConnectivityResult] = useState<DeviceConnectivityTestResult | null>(null);
-  const [identityDiscoveryResult, setIdentityDiscoveryResult] = useState<DeviceIdentityDiscoveryResult | null>(null);
-  const [identityDiscoveryTargetId, setIdentityDiscoveryTargetId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ManagedDevice | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -231,9 +165,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   const [evidenceBatchId, setEvidenceBatchId] = useState<string | null>(null);
   const [evidenceTab, setEvidenceTab] = useState<'result' | 'execution'>('result');
   const [dynamicGroupOpen, setDynamicGroupOpen] = useState(false);
-  const [editingDynamicGroup, setEditingDynamicGroup] = useState<DeviceDynamicGroup | null>(null);
-  const [dynamicGroupPreview, setDynamicGroupPreview] = useState<DeviceDynamicGroupPreview | null>(null);
-  const [dynamicGroupRules, setDynamicGroupRules] = useState<DynamicGroupRule[]>([]);
   const [credentialInspection, setCredentialInspection] = useState<DeviceCredentialInspection | null>(null);
   const [devicePage, setDevicePage] = useState(1);
   const [devicePageSize, setDevicePageSize] = useState(20);
@@ -386,24 +317,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '连接测试失败'))
   });
-  const discoverIdentity = useMutation((device: ManagedDevice) => {
-    setIdentityDiscoveryTargetId(device.device_id);
-    return deviceApi.discoverIdentity(device.device_id);
-  }, {
-    onSuccess: async result => {
-      setIdentityDiscoveryResult(result);
-      setSelected(result.device);
-      await refetch();
-      refetchHealthHistory();
-      if (result.success) {
-        message.success(`设备身份已识别：${result.identity?.vendor || '-'} ${result.identity?.model || '-'}`);
-      } else {
-        message.warning(result.error || result.failure_code || '设备身份未能可靠识别');
-      }
-    },
-    onError: (error: any) => message.error(extractErrorMessage(error, '设备身份识别失败')),
-    onSettled: () => setIdentityDiscoveryTargetId(null)
-  });
   const importPayload = (): DeviceImportPayload => importFilePayload || {
     content: importText,
     format: 'csv',
@@ -421,45 +334,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       await refetchDeviceGroups();
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '应用导入失败'))
-  });
-  const saveDynamicGroup = useMutation(async (values: DynamicGroupFormValues) => {
-    const selector = parseAttributes(values.selector_json);
-    if (!selector || Object.keys(selector).length === 0) {
-      throw new Error('选择器 JSON 不能为空');
-    }
-    return deviceApi.saveDynamicGroup({
-      name: values.name,
-      description: values.description,
-      selector,
-      status: values.status || 'active'
-    }, editingDynamicGroup?.id);
-  }, {
-    onSuccess: async result => {
-      message.success('动态分组已保存');
-      setEditingDynamicGroup(result.group);
-      setDynamicGroupPreview(null);
-      await refetchDynamicGroups();
-    },
-    onError: (error: any) => message.error(extractErrorMessage(error, '保存动态分组失败'))
-  });
-  const previewDynamicGroup = useMutation((groupId: string) => deviceApi.previewDynamicGroup(groupId, {
-    limit: 100
-  }), {
-    onSuccess: setDynamicGroupPreview,
-    onError: (error: any) => message.error(extractErrorMessage(error, '预览动态分组失败'))
-  });
-  const setDynamicGroupStatus = useMutation(({
-    groupId,
-    status
-  }: {
-    groupId: string;
-    status: string;
-  }) => deviceApi.setDynamicGroupStatus(groupId, status), {
-    onSuccess: async () => {
-      message.success('动态分组状态已更新');
-      await refetchDynamicGroups();
-    },
-    onError: (error: any) => message.error(extractErrorMessage(error, '更新动态分组状态失败'))
   });
   const inspectCredential = useMutation((credentialRef?: string) => deviceApi.inspectCredential(credentialRef), {
     onSuccess: result => {
@@ -610,7 +484,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     setSelected(device);
     setPlan(null);
     setConnectivityResult(null);
-    setIdentityDiscoveryResult(null);
     previewPlan.mutate(device);
   };
   const openCreate = () => {
@@ -649,55 +522,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     setModalOpen(true);
   };
   const openDynamicGroupCreate = () => {
-    setEditingDynamicGroup(null);
-    setDynamicGroupPreview(null);
-    const initialSelector = Object.fromEntries(Object.entries({
-      site: filters.site || undefined,
-      role: filters.role || undefined
-    }).filter(([, value]) => Boolean(value)));
-    const initialRules = selectorToRules(initialSelector);
-    setDynamicGroupRules(initialRules);
-    dynamicGroupForm.setFieldsValue({
-      name: '',
-      description: '',
-      selector_json: JSON.stringify(initialSelector, null, 2),
-      status: 'active'
-    });
     setDynamicGroupOpen(true);
-  };
-  const openDynamicGroupEdit = (group: DeviceDynamicGroup) => {
-    setEditingDynamicGroup(group);
-    setDynamicGroupPreview(null);
-    setDynamicGroupRules(selectorToRules(group.selector || {}));
-    dynamicGroupForm.setFieldsValue({
-      name: group.name,
-      description: group.description || '',
-      selector_json: JSON.stringify(group.selector || {}, null, 2),
-      status: group.status || 'active'
-    });
-    setDynamicGroupOpen(true);
-  };
-  const syncDynamicGroupRules = (rules: DynamicGroupRule[]) => {
-    setDynamicGroupRules(rules);
-    dynamicGroupForm.setFieldsValue({
-      selector_json: JSON.stringify(rulesToSelector(rules), null, 2)
-    });
-  };
-  const updateDynamicGroupRule = (id: string, patch: Partial<DynamicGroupRule>) => {
-    syncDynamicGroupRules(dynamicGroupRules.map(rule => rule.id === id ? {
-      ...rule,
-      ...patch
-    } : rule));
-  };
-  const removeDynamicGroupRule = (id: string) => {
-    syncDynamicGroupRules(dynamicGroupRules.filter(rule => rule.id !== id));
-  };
-  const addDynamicGroupRule = () => {
-    syncDynamicGroupRules([...dynamicGroupRules, {
-      id: createRuleId(),
-      field: 'site',
-      values: []
-    }]);
   };
   const devices = useMemo(() => data?.items || [], [data?.items]);
   const credentialOptions = credentialRefs.map(item => ({
@@ -850,11 +675,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
         setSelected(row);
         setConnectivityResult(null);
         testConnectivity.mutate(row);
-      }} />
-          <Button icon={<SafetyCertificateOutlined />} size="small" title="识别设备身份" loading={discoverIdentity.isLoading && identityDiscoveryTargetId === row.device_id} onClick={() => {
-        setSelected(row);
-        setIdentityDiscoveryResult(null);
-        discoverIdentity.mutate(row);
       }} />
           <Button icon={<EditOutlined />} size="small" title="编辑设备" onClick={() => openEdit(row)} />
           <Button size="small" loading={setDeviceStatus.isLoading} onClick={() => setDeviceStatus.mutate({
@@ -1022,33 +842,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     dataIndex: 'error',
     render: (value: string) => value ? <Typography.Text type="danger">{value}</Typography.Text> : '-'
   }];
-  const dynamicGroupColumns = [{
-    title: '分组名称',
-    dataIndex: 'name',
-    width: 180
-  }, {
-    title: '状态',
-    dataIndex: 'status',
-    width: 110,
-    render: (value: string) => <Tag color={value === 'active' ? 'green' : 'default'}>{statusLabel(value)}</Tag>
-  }, {
-    title: '选择器',
-    dataIndex: 'selector',
-    render: (value: Record<string, unknown>) => <Typography.Text code>{JSON.stringify(value || {})}</Typography.Text>
-  }, {
-    title: '操作',
-    width: 240,
-    render: (_: unknown, row: DeviceDynamicGroup) => <Space>
-          <Button size="small" icon={<EditOutlined />} onClick={() => openDynamicGroupEdit(row)}>编辑</Button>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => previewDynamicGroup.mutate(row.id)}>预览</Button>
-          <Button size="small" onClick={() => setDynamicGroupStatus.mutate({
-        groupId: row.id,
-        status: row.status === 'active' ? 'disabled' : 'active'
-      })}>
-            {row.status === 'active' ? '停用' : '启用'}
-          </Button>
-        </Space>
-  }];
   return <DeviceWorkspaceLayout activeKey={activeTab} onImport={() => setImportOpen(true)} onGroups={openDynamicGroupCreate} title={"设备管理"} subtitle={"维护设备资产、连接、分组与巡检配置"} toolbar={<Space wrap>
           {<Button icon={<PlusOutlined />} type="primary" onClick={openCreate}>新增设备</Button>}
           {<Button icon={<LinkOutlined />} onClick={openProfileBinding}>绑定巡检命令集</Button>}
@@ -1131,7 +924,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       setSelected(null);
       setPlan(null);
       setConnectivityResult(null);
-      setIdentityDiscoveryResult(null);
     }} width={isMobile ? '100vw' : 760} destroyOnClose>
         {selected && <Space direction="vertical" size={16} style={{
         width: '100%'
@@ -1169,12 +961,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
               <Button icon={<LinkOutlined />} loading={testConnectivity.isLoading} onClick={() => testConnectivity.mutate(selected)}>
                 测试连接
               </Button>
-              <Button icon={<SafetyCertificateOutlined />} loading={discoverIdentity.isLoading && identityDiscoveryTargetId === selected.device_id} onClick={() => {
-            setIdentityDiscoveryResult(null);
-            discoverIdentity.mutate(selected);
-          }}>
-                识别身份
-              </Button>
               <Button icon={<EyeOutlined />} onClick={() => {
             setHealthOpen(true);
             refetchHealthHistory();
@@ -1197,28 +983,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
                     {connectivityResult.device_type && <Typography.Text>设备类型：{connectivityResult.device_type}</Typography.Text>}
                     {connectivityResult.prompt && <Typography.Text>Prompt: {connectivityResult.prompt}</Typography.Text>}
                     {connectivityResult.elapsed_seconds !== undefined && <Typography.Text>耗时：{connectivityResult.elapsed_seconds}s</Typography.Text>}
-                  </Space>} />}
-            {identityDiscoveryResult && <Alert type={identityDiscoveryResult.success ? 'success' : 'warning'} showIcon message={identityDiscoveryResult.success ? '设备身份识别成功' : '设备身份未能可靠识别'} description={<Space direction="vertical" size={6} style={{
-          width: '100%'
-        }}>
-                    <Space wrap>
-                      <Tag color="blue">状态：{statusLabel(identityDiscoveryResult.identity_status)}</Tag>
-                      {identityDiscoveryResult.identity?.vendor && <Tag>厂商：{identityDiscoveryResult.identity.vendor}</Tag>}
-                      {identityDiscoveryResult.identity?.model && <Tag color="green">型号：{identityDiscoveryResult.identity.model}</Tag>}
-                      {identityDiscoveryResult.identity?.family && <Tag color="purple">设备族：{identityDiscoveryResult.identity.family}</Tag>}
-                      {identityDiscoveryResult.identity?.confidence !== undefined && <Tag>置信度：{Math.round((identityDiscoveryResult.identity.confidence || 0) * 100)}%</Tag>}
-                    </Space>
-                    {identityDiscoveryResult.error && <Typography.Text type="danger">{identityDiscoveryResult.error}</Typography.Text>}
-                    {(identityDiscoveryResult.warnings || []).map(warning => <Typography.Text key={`${warning.code}-${warning.message}`} type="warning">
-                        {warning.code}: {warning.message}
-                      </Typography.Text>)}
-                    {identityDiscoveryResult.identity?.evidence_command && <Typography.Text>证据命令：{identityDiscoveryResult.identity.evidence_command}</Typography.Text>}
-                    {identityDiscoveryResult.identity?.evidence_text && <Typography.Paragraph style={codeStyle}>
-                        {identityDiscoveryResult.identity.evidence_text}
-                      </Typography.Paragraph>}
-                    {identityDiscoveryResult.commands?.length ? <Typography.Text type="secondary">
-                        Bootstrap 命令：{identityDiscoveryResult.commands.join(' | ')}
-                      </Typography.Text> : null}
                   </Space>} />}
             {plan && <Space direction="vertical" size={12} style={{
           width: '100%'
@@ -1400,167 +1164,26 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       }]} />
       </Drawer>
 
-      <Drawer title="动态设备分组" open={dynamicGroupOpen} onClose={() => setDynamicGroupOpen(false)} width={isMobile ? '100vw' : 1100} destroyOnClose>
-        <Space direction="vertical" size={16} style={{
-        width: '100%'
-      }}>
-          <Form<DynamicGroupFormValues> form={dynamicGroupForm} layout="vertical" onFinish={values => saveDynamicGroup.mutate(values)} requiredMark={false}>
-            <Row gutter={12}>
-              <Col xs={24} md={8}>
-                <Form.Item name="name" label="名称" rules={[{
-                required: true,
-                message: '名称不能为空'
-              }]}>
-                  <Input />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={8}>
-                <Form.Item name="description" label="描述">
-                  <Input />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={8}>
-                <Form.Item name="status" label="状态" initialValue="active">
-                  <Select options={[{
-                  value: 'active',
-                  label: '启用'
-                }, {
-                  value: 'disabled',
-                  label: '停用'
-                }]} />
-                </Form.Item>
-              </Col>
-              <Col span={24}>
-                <Space direction="vertical" size={8} style={{
-                width: '100%'
-              }}>
-                  <Space align="center" style={{
-                  justifyContent: 'space-between',
-                  width: '100%'
-                }}>
-                    <Typography.Text strong>选择器构建器</Typography.Text>
-                    <Button size="small" icon={<PlusOutlined />} onClick={addDynamicGroupRule}>
-                      添加条件
-                    </Button>
-                  </Space>
-                  {dynamicGroupRules.length === 0 && <Alert type="info" showIcon message="请至少添加一个条件，也可以直接编辑选择器 JSON。" />}
-                  {dynamicGroupRules.map(rule => <Row key={rule.id} gutter={8} align="middle">
-                      <Col xs={24} md={7}>
-                        <Select value={rule.field} options={dynamicGroupSelectorFields} style={{
-                      width: '100%'
-                    }} showSearch optionFilterProp="label" onChange={value => updateDynamicGroupRule(rule.id, {
-                      field: value
-                    })} />
-                      </Col>
-                      <Col xs={24} md={15}>
-                        <Select mode="tags" value={rule.values} tokenSeparators={[',']} placeholder="一个或多个值" style={{
-                      width: '100%'
-                    }} onChange={values => updateDynamicGroupRule(rule.id, {
-                      values
-                    })} />
-                      </Col>
-                      <Col xs={24} md={2}>
-                        <Button danger icon={<DeleteOutlined />} onClick={() => removeDynamicGroupRule(rule.id)} title="删除条件" />
-                      </Col>
-                    </Row>)}
-                </Space>
-              </Col>
-              <Col span={24}>
-                <Form.Item name="selector_json" label="选择器 JSON" rules={[{
-                required: true,
-                validator: async (_, value) => {
-                  try {
-                    const parsed = parseAttributes(value);
-                    if (!parsed || Object.keys(parsed).length === 0) {
-                      throw new Error('Selector JSON is required');
-                    }
-                  } catch {
-                    throw new Error('Selector must be a non-empty JSON object');
-                  }
-                }
-              }]}>
-                  <Input.TextArea rows={5} style={{
-                  fontFamily: 'Consolas, Monaco, monospace'
-                }} onBlur={event => {
-                  try {
-                    const parsed = parseAttributes(event.target.value);
-                    setDynamicGroupRules(selectorToRules(parsed || {}));
-                  } catch {
-                    // Keep the invalid JSON visible; form validation will surface the error on save.
-                  }
-                }} />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Space>
-              <Button type="primary" loading={saveDynamicGroup.isLoading} onClick={() => dynamicGroupForm.submit()}>
-                {editingDynamicGroup ? '保存分组' : '创建分组'}
-              </Button>
-              {editingDynamicGroup && <Button loading={previewDynamicGroup.isLoading} onClick={() => previewDynamicGroup.mutate(editingDynamicGroup.id)}>
-                  预览
-                </Button>}
-              <Button onClick={openDynamicGroupCreate}>新建</Button>
-            </Space>
-          </Form>
-          <Table<DeviceDynamicGroup> rowKey="id" size="small" pagination={{
-          pageSize: 8
-        }} dataSource={dynamicGroups} columns={dynamicGroupColumns} scroll={{
-          x: 900
-        }} />
-          {dynamicGroupPreview && <Space direction="vertical" size={8} style={{
-          width: '100%'
-        }}>
-              <Space wrap>
-                <Tag color="blue">{dynamicGroupPreview.group.name}</Tag>
-                <Tag>总数 {dynamicGroupPreview.total}</Tag>
-              </Space>
-              <Table<ManagedDevice> rowKey="device_id" size="small" pagination={{
-            pageSize: 8
-          }} dataSource={dynamicGroupPreview.items} columns={[{
-            title: '设备',
-            dataIndex: 'device_name',
-            width: 220
-          }, {
-            title: 'IP',
-            dataIndex: 'ip',
-            width: 130
-          }, {
-            title: '厂商',
-            dataIndex: 'vendor',
-            width: 100
-          }, {
-            title: '平台',
-            dataIndex: 'platform',
-            width: 120
-          }, {
-            title: '设备类型',
-            dataIndex: 'device_type',
-            width: 140
-          }, {
-            title: '站点',
-            dataIndex: 'site',
-            width: 120
-          }, {
-            title: '角色',
-            dataIndex: 'role',
-            width: 120
-          }]} scroll={{
-            x: 950
-          }} />
-            </Space>}
-        </Space>
-      </Drawer>
+      <DynamicGroupDrawer
+        open={dynamicGroupOpen}
+        onClose={() => setDynamicGroupOpen(false)}
+        isMobile={isMobile}
+        dynamicGroups={dynamicGroups}
+        refetchDynamicGroups={refetchDynamicGroups}
+        currentFilterSelector={currentFilterSelector()}
+      />
 
       <Modal title={editing ? '编辑设备' : '新增设备'} open={modalOpen} onCancel={() => {
       setModalOpen(false);
       setEditing(null);
       form.resetFields();
     }} onOk={() => form.submit()} confirmLoading={saveDevice.isLoading} width={760} destroyOnClose>
-        <Form<DeviceFormValues> form={form} layout="vertical" onFinish={values => saveDevice.mutate(values)} requiredMark={false}>
+        <Form<DeviceFormValues> form={form} layout="vertical" onFinish={values => saveDevice.mutate(values)}>
           <Row gutter={12}>
             <Col xs={24} md={12}>
               <Form.Item name="device_name" label="设备名称" rules={[{
               required: true,
+              whitespace: true,
               message: '设备名称不能为空'
             }]}>
                 <Input />
@@ -1569,13 +1192,30 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
             <Col xs={24} md={12}>
               <Form.Item name="management_ip" label="管理 IP" rules={[{
               required: true,
+              whitespace: true,
               message: '管理 IP 不能为空'
             }]}>
                 <Input />
               </Form.Item>
             </Col>
-            <Col xs={12} md={8}><Form.Item name="vendor" label="厂商"><Input /></Form.Item></Col>
-            <Col xs={12} md={8}><Form.Item name="model" label="型号"><Input /></Form.Item></Col>
+            <Col xs={12} md={8}>
+              <Form.Item name="vendor" label="厂商" rules={[{
+              required: true,
+              whitespace: true,
+              message: '厂商不能为空'
+            }]}>
+                <Input placeholder="Huawei, H3C, Cisco" />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={8}>
+              <Form.Item name="model" label="型号" rules={[{
+              required: true,
+              whitespace: true,
+              message: '型号不能为空'
+            }]}>
+                <Input placeholder="AR6700, CE6800, USG6306F" />
+              </Form.Item>
+            </Col>
             <Col xs={12} md={8}><Form.Item name="family" label="设备族"><Input /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="platform" label="平台"><Input placeholder="ios, nxos, comware" /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="device_type" label="设备类型"><Input placeholder="router, access_switch, firewall" /></Form.Item></Col>

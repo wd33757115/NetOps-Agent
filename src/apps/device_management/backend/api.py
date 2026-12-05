@@ -21,11 +21,6 @@ from src.auth.models import CurrentUser
 
 from src.core.collection import CollectionPolicyResolver, ExecutionPlanRepository
 from src.platform.inventory.credentials import CredentialResolver
-from src.platform.inventory.identity_discovery import (
-    discover_device_identity,
-    identity_evidence,
-    platform_for_identity,
-)
 from src.platform.inventory.readiness_projection import (
     DeviceReadinessProjectionRepository,
     readiness_source_digest,
@@ -96,8 +91,8 @@ class DeviceUpsertRequest(BaseModel):
     management_ip: str = Field(..., min_length=1)
     username: str | None = None
     credential_ref: str | None = None
-    vendor: str | None = None
-    model: str | None = None
+    vendor: str = Field(..., min_length=1)
+    model: str = Field(..., min_length=1)
     family: str | None = None
     platform: str | None = None
     device_type: str | None = None
@@ -146,6 +141,11 @@ class DeviceDynamicGroupRequest(BaseModel):
     selector: dict[str, Any]
     description: str | None = None
     status: str = "active"
+
+
+class DeviceDynamicGroupPreviewRequest(BaseModel):
+    selector: dict[str, Any] = Field(default_factory=dict)
+    limit: int = Field(default=100, ge=1, le=500)
 
 
 class CredentialInspectRequest(BaseModel):
@@ -232,17 +232,17 @@ DEVICE_IMPORT_COLUMNS: list[dict[str, Any]] = [
     },
     {
         "name": "vendor",
-        "required": False,
-        "aliases": [],
-        "description": "厂商，例如 Cisco、H3C。",
-        "example": "Cisco",
+        "required": True,
+        "aliases": ["厂商"],
+        "description": "厂商（必填），例如 Huawei、Cisco、H3C。",
+        "example": "Huawei",
     },
     {
         "name": "model",
-        "required": False,
-        "aliases": [],
-        "description": "精确型号。",
-        "example": "WS-C2960XR-24TS-I",
+        "required": True,
+        "aliases": ["型号"],
+        "description": "精确型号（必填），例如 AR6700、CE6800、WS-C2960XR-24TS-I。",
+        "example": "CE6800",
     },
     {
         "name": "family",
@@ -405,10 +405,16 @@ def _build_import_row(
     errors: list[str] = list(row_errors or [])
     management_ip = normalized.get("management_ip") or ""
     device_name = normalized.get("device_name") or ""
+    vendor = (normalized.get("vendor") or "").strip()
+    model = (normalized.get("model") or "").strip()
     if not device_name:
         errors.append(f"第 {row_number} 行缺少必填列 device_name")
     if not management_ip:
         errors.append(f"第 {row_number} 行缺少必填列 management_ip")
+    if not vendor:
+        errors.append(f"第 {row_number} 行缺少必填列 vendor（厂商）")
+    if not model:
+        errors.append(f"第 {row_number} 行缺少必填列 model（型号）")
     try:
         status = normalize_device_status(normalized.get("status") or "active")
         if status == "deleted":
@@ -675,58 +681,9 @@ def _preview_check_item_effective_plan(
     device: dict[str, Any],
     plan: Any,
 ) -> dict[str, Any] | None:
-    """Resolve the authoritative check-item plan behind a device preview."""
-
-    check_item_ids = _plan_check_item_ids(plan)
-    if not check_item_ids:
-        return None
-
-    from src.core.check_items.planning import (
-        CheckItemEffectivePlanService,
-        EffectivePlanRequest,
-        build_inventory_snapshot,
-        build_target_manifest,
-    )
-
-    device_id = str(device.get("device_id") or device.get("id") or "").strip()
-    if not device_id:
-        raise ValueError("check-item effective plan requires a device_id")
-    profile_version_id = (
-        str(getattr(plan, "profile_version_id", "") or "").strip() or None
-    )
-    selector = {"device_ids": [device_id]}
-    target = build_target_manifest(devices=[device], selector=selector)
-    inventory = build_inventory_snapshot([device])
-    effective = CheckItemEffectivePlanService().preview(
-        EffectivePlanRequest(
-            patrol_batch_id=f"device-plan-preview-{uuid.uuid4()}",
-            devices=(dict(device),),
-            check_item_ids=check_item_ids,
-            check_item_ids_by_device={device_id: check_item_ids},
-            profile_version_id=profile_version_id,
-            profile_version_ids_by_device={
-                device_id: profile_version_id,
-            },
-            target_manifest_digest=str(target["digest"]),
-            inventory_snapshot_digest=str(inventory["digest"]),
-            current_observed_at=datetime.now(timezone.utc),
-            actor="device-effective-plan-preview",
-        )
-    )
-    return {
-        "manifest_id": effective.manifest_id,
-        "manifest_digest": effective.manifest_digest,
-        "manifest": dict(effective.manifest),
-        "decisions": [dict(item) for item in effective.decisions],
-        "collection_actions": [
-            dict(item) for item in effective.collection_actions
-        ],
-        "executions": [dict(item) for item in effective.executions],
-        "terminal_assessments": [
-            dict(item) for item in effective.terminal_assessments
-        ],
-        "asset_gaps": [dict(item) for item in effective.asset_gaps],
-    }
+    """Retired Gen-3 frozen check-item effective plan hook (always returns None)."""
+    del device, plan
+    return None
 
 
 def _execution_plan_violations(plan: Any, mode: str) -> list[dict[str, Any]]:
@@ -1856,35 +1813,6 @@ def _patrol_launch_preview(
         )
         rows = []
     scope_preview = None
-    if check_item_ids_by_device:
-        try:
-            from src.core.check_items.catalog import (
-                CheckItemCatalogRepository,
-            )
-            from src.core.check_items.scope import resolve_patrol_scope
-
-            catalog = CheckItemCatalogRepository().load_active()
-            scope_preview = resolve_patrol_scope(
-                contract=payload.scope_contract,
-                devices=devices,
-                selected_check_item_ids_by_device=(
-                    check_item_ids_by_device
-                ),
-                check_item_version_ids={
-                    item.id: item.version_id
-                    for item in catalog.check_items
-                },
-                exclusions=payload.scope_exclusions,
-                not_applicable=payload.scope_not_applicable,
-            ).to_dict()
-        except ValueError as exc:
-            errors.append(
-                {
-                    "error": str(exc),
-                    "failure_code": "patrol_scope_contract_invalid",
-                }
-            )
-            rows = []
     return {
         "success": not errors,
         "target_count": len(devices),
@@ -2096,6 +2024,18 @@ def list_devices(
 def upsert_device(payload: DeviceUpsertRequest, request: Request):
     repository = DeviceRepository()
     values = payload.model_dump()
+    values["device_name"] = str(values.get("device_name") or "").strip()
+    values["management_ip"] = str(values.get("management_ip") or "").strip()
+    values["vendor"] = str(values.get("vendor") or "").strip()
+    values["model"] = str(values.get("model") or "").strip()
+    if not values["device_name"]:
+        raise HTTPException(status_code=400, detail="设备名称不能为空")
+    if not values["management_ip"]:
+        raise HTTPException(status_code=400, detail="管理 IP 不能为空")
+    if not values["vendor"]:
+        raise HTTPException(status_code=400, detail="厂商不能为空")
+    if not values["model"]:
+        raise HTTPException(status_code=400, detail="型号不能为空")
     try:
         values["status"] = normalize_device_status(values.get("status"))
     except ValueError as exc:
@@ -2296,7 +2236,38 @@ def list_device_groups():
 
 @router.get("/dynamic-groups")
 def list_device_dynamic_groups(status: str | None = None):
-    return {"items": DeviceRepository().list_dynamic_groups(status=status)}
+    return {
+        "items": DeviceRepository().list_dynamic_groups(
+            status=status,
+            include_matched_count=True,
+        )
+    }
+
+
+@router.get("/dynamic-groups/options")
+def list_device_dynamic_group_options():
+    return DeviceRepository().dynamic_group_field_options()
+
+
+@router.post("/dynamic-groups/preview")
+def preview_device_dynamic_group_selector(payload: DeviceDynamicGroupPreviewRequest):
+    selector = dict(payload.selector or {})
+    if not selector:
+        return {
+            "success": True,
+            "selector": {},
+            "total": 0,
+            "limit": payload.limit,
+            "items": [],
+        }
+    devices = DeviceRepository().preview_selector_devices(selector)
+    return {
+        "success": True,
+        "selector": selector,
+        "total": len(devices),
+        "limit": payload.limit,
+        "items": [_redact_device(device) for device in devices[: payload.limit]],
+    }
 
 
 @router.post("/dynamic-groups")
@@ -2333,6 +2304,21 @@ def update_device_dynamic_group(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.delete("/dynamic-groups/{group_id}")
+def delete_device_dynamic_group(group_id: str, request: Request):
+    deleted = DeviceRepository().delete_dynamic_group(group_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="dynamic group not found")
+    _audit_device_action(
+        request,
+        "device_dynamic_group_delete",
+        "device_dynamic_group",
+        group_id,
+        {"name": deleted.get("name")},
+    )
+    return {"success": True, "group": deleted}
+
+
 @router.post("/dynamic-groups/{group_id}/status")
 def update_device_dynamic_group_status(
     group_id: str, payload: DeviceStatusRequest, request: Request
@@ -2355,15 +2341,24 @@ def update_device_dynamic_group_status(
 
 @router.get("/dynamic-groups/{group_id}/preview")
 def preview_device_dynamic_group(group_id: str, limit: int = Query(100, ge=1, le=500)):
-    group, devices = DeviceRepository().resolve_dynamic_group_devices(group_id)
+    repository = DeviceRepository()
+    group, devices = repository.resolve_dynamic_group_devices(group_id)
     if group is None:
         raise HTTPException(status_code=404, detail="dynamic group not found")
+    group_disabled = group.get("status") != "active"
+    potential_devices = (
+        repository.preview_selector_devices(dict(group.get("selector") or {}))
+        if group_disabled
+        else devices
+    )
     return {
         "success": True,
         "group": group,
+        "group_disabled": group_disabled,
         "total": len(devices),
+        "potential_total": len(potential_devices),
         "limit": limit,
-        "items": [_redact_device(device) for device in devices[:limit]],
+        "items": [_redact_device(device) for device in (potential_devices if group_disabled else devices)[:limit]],
     }
 
 
@@ -2465,6 +2460,16 @@ def delete_device(device_id: str, request: Request):
 @router.patch("/{device_id}")
 def update_device(device_id: str, payload: DeviceUpdateRequest, request: Request):
     values = payload.model_dump(exclude_unset=True)
+    if "vendor" in values:
+        vendor_val = str(values.get("vendor") or "").strip()
+        if not vendor_val:
+            raise HTTPException(status_code=400, detail="厂商不能为空")
+        values["vendor"] = vendor_val
+    if "model" in values:
+        model_val = str(values.get("model") or "").strip()
+        if not model_val:
+            raise HTTPException(status_code=400, detail="型号不能为空")
+        values["model"] = model_val
     if values.get("status") is not None:
         try:
             values["status"] = normalize_device_status(values.get("status"))
@@ -2709,97 +2714,6 @@ def test_device_connectivity_endpoint(device_id: str, request: Request):
         **result,
         "device": _redact_device(updated or device),
         "connection_issues": [],
-    }
-
-
-@router.post("/{device_id}/identity-discovery")
-def discover_device_identity_endpoint(device_id: str, request: Request):
-    repository = DeviceRepository()
-    matches = repository.get_devices_by_filter(device_id=device_id, status=None)
-    if not matches:
-        raise HTTPException(status_code=404, detail="device not found")
-    device = matches[0]
-    issues = _connection_preflight(device)
-    if issues:
-        issue_code, issue_message = _first_issue(issues)
-        updated = repository.record_connection_health(
-            device_id,
-            status="preflight_failed",
-            failure_code=issue_code,
-            error=issue_message,
-            source="identity-discovery",
-        )
-        return {
-            "success": False,
-            "failure_code": "collector_preflight_failed",
-            "identity_status": "unknown",
-            "device": _redact_device(updated or device),
-            "connection_issues": issues,
-        }
-
-    result = discover_device_identity(device, actor_id=request.state.current_user.user_id)
-    profile_registration_error = None
-    metadata = {
-        "device_type": result.device_type,
-        "prompt": result.prompt,
-        "identity": identity_evidence(result.identity),
-    }
-    updated = repository.record_connection_health(
-        device_id,
-        status="connected" if result.failure_code != "connection_failed" else "failed",
-        failure_code=result.failure_code,
-        error=result.error,
-        latency_ms=_latency_ms(result.elapsed_seconds),
-        source="identity-discovery",
-        metadata=metadata,
-    )
-    device_after_health = updated or device
-    if result.identity.status == "known":
-        attrs = dict(device_after_health.get("attributes") or {})
-        attrs["identity_discovery"] = identity_evidence(result.identity)
-        updated_identity = repository.update_device(
-            device_id,
-            vendor=result.identity.vendor,
-            model=result.identity.model,
-            family=result.identity.family,
-            platform=platform_for_identity(result.identity, device_after_health.get("platform")),
-            attributes=attrs,
-        )
-        device_after_health = updated_identity or device_after_health
-        try:
-            from src.core.parser.repository import ParserMetadataRepository
-
-            ParserMetadataRepository().upsert_device_profile(
-                vendor=result.identity.vendor or "",
-                model=result.identity.model or "",
-                family=result.identity.family,
-                confidence=result.identity.confidence,
-                evidence=identity_evidence(result.identity),
-                status="confirmed",
-            )
-        except Exception as exc:
-            profile_registration_error = str(exc)
-    _audit_device_action(
-        request,
-        "device_identity_discovery",
-        "device",
-        device_id,
-        {
-            "success": result.success,
-            "identity_status": result.identity_status,
-            "identity": identity_evidence(result.identity),
-            "profile_registration_error": profile_registration_error,
-        },
-    )
-    return {
-        **result.to_dict(),
-        "device": _redact_device(device_after_health),
-        "connection_issues": [],
-        "warnings": (
-            [{"code": "profile_registration_failed", "message": profile_registration_error}]
-            if profile_registration_error
-            else []
-        ),
     }
 
 

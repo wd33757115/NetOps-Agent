@@ -13,7 +13,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from typing import Any
 
-from src.apps.rule_governance.backend.check_items.runtime_bundle_assembly import (
+from src.apps.rule_governance.backend.check_items.requirement_profile import (
     derive_asset_requirement_profile,
 )
 from src.apps.rule_governance.backend.rule_control.asset_requirements import (

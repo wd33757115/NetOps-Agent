@@ -40,38 +40,29 @@ __all__ = [
 
 
 class CheckItemRuntimeReader:
-    """Read exact asset versions without exposing the authoring service API."""
+    """Retired Gen-3 RuntimeBundle reader stub kept for legacy historical read compatibility."""
 
     def __init__(
         self,
         session_scope: Callable[[], AbstractContextManager[Any]] | None = None,
     ) -> None:
-        from .backend.check_items.runtime_bundle import CheckItemRuntimeBundleService
-
-        self._service = (
-            CheckItemRuntimeBundleService(session_scope=session_scope)
-            if session_scope is not None
-            else CheckItemRuntimeBundleService()
-        )
+        self._session_scope = session_scope
 
     def get_active(
         self, *, check_item_version_id: str, implementation_version_id: str
     ) -> dict[str, Any] | None:
-        return self._service.get_active(
-            check_item_version_id=check_item_version_id,
-            implementation_version_id=implementation_version_id,
-        )
+        return None
 
     def get_active_many(
         self, pairs: Iterable[tuple[str, str]]
     ) -> dict[tuple[str, str], dict[str, Any]]:
-        return self._service.get_active_many(pairs)
+        return {}
 
     def get_version(self, version_id: str) -> dict[str, Any] | None:
-        return self._service.get_version(version_id)
+        return None
 
     def get_rule_assets(self, version_id: str) -> dict[str, Any] | None:
-        return self._service.get_rule_assets(version_id)
+        return None
 
 
 class SelectionError(ValueError):

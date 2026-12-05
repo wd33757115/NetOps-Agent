@@ -24,8 +24,7 @@ from sqlalchemy.orm import defer, load_only
 
 from src.core.check_items.command_adapter import is_direct_projection_adapter
 from src.core.check_items.numeric_health import policy_rule
-from src.core.check_items.report_contract import OFFLINE_HISTORICAL
-from src.core.check_items.runtime_bundle_assembly import RuntimeBundleAssemblyPlanner
+from src.core.patrol.report_purpose import OFFLINE_HISTORICAL
 from src.core.patrol.change_event_repository import ChangeEventRepository
 from src.core.patrol.event_rules import EventRuleRepository
 from src.core.patrol.leadership_report import (
@@ -34,7 +33,6 @@ from src.core.patrol.leadership_report import (
 )
 from src.core.patrol.offline_job_lock import idle_job
 from src.core.patrol.raw_importer import import_raw_path, preview_raw_path
-from src.core.patrol.reporting import render_patrol_batch_xlsx
 from src.core.patrol.repository import PatrolRepository
 from src.core.state.observation_applicability import APPLICABILITY_CONTEXT_KEY
 from src.core.workflows.patrol_batch_service import (
@@ -74,6 +72,9 @@ JOB_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 INGESTION_BLOCKER_CODES = {
     "empty_unverified",
     "file_invalid",
+    "filename_ip_missing",
+    "identity_csv_invalid",
+    "identity_csv_missing_ip",
     "identity_unknown",
     "no_common_device",
 }
@@ -106,7 +107,7 @@ PERIOD_ROLES = {
     "single_patrol": ("current",),
     "history_compare": ("baseline", "current"),
 }
-ALLOWED_SOURCE_SUFFIXES = {".txt", ".log", ".zip"}
+ALLOWED_SOURCE_SUFFIXES = {".txt", ".log", ".zip", ".csv"}
 MAX_ARCHIVE_FILES = 2000
 MAX_ARCHIVE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBER_BYTES = 500 * 1024 * 1024
@@ -793,7 +794,7 @@ class OfflinePatrolJobService:
                 raise ValueError("attached storage file is not active")
             suffix = Path(safe_relative).suffix.lower()
             if suffix not in ALLOWED_SOURCE_SUFFIXES:
-                raise ValueError("offline patrol sources must be .txt, .log, or .zip")
+                raise ValueError("offline patrol sources must be .txt, .log, .zip, or .csv")
             existing = (
                 db.query(OfflinePatrolSourceFileRecord)
                 .filter(
@@ -924,6 +925,7 @@ class OfflinePatrolJobService:
                 if source_count == 0:
                     raise ValueError("upload at least one offline patrol source")
 
+            csv_identity = self._load_job_identity_csv(job_id)
             previews: dict[str, Any] = {}
             for index, (role, dataset_id) in enumerate(period_specs, start=1):
                 self._update_progress(
@@ -939,6 +941,7 @@ class OfflinePatrolJobService:
                         else "production",
                         vendor=vendor,
                         model=model,
+                        identity_by_ip=csv_identity["mapping"],
                         metadata={
                             "dataset_id": dataset_id,
                             "offline_job_id": job_id,
@@ -958,7 +961,9 @@ class OfflinePatrolJobService:
                     existing_output_dispositions,
                 )
             )
-            quality_issues = self._build_quality_blockers(job_id, previews)
+            quality_issues = self._build_quality_blockers(
+                job_id, previews, csv_identity=csv_identity
+            )
             blockers, warnings = self._partition_quality_issues(
                 quality_issues,
                 purpose=purpose,
@@ -974,6 +979,11 @@ class OfflinePatrolJobService:
                 "quality_issues": quality_issues,
                 "output_review_items": output_review_items,
                 "output_dispositions": output_dispositions,
+                "identity_csv": {
+                    "files": csv_identity["files"],
+                    "mapped_count": csv_identity["mapped_count"],
+                    "error_count": len(csv_identity["errors"]),
+                },
             }
             with get_db_session() as db:
                 job = db.query(OfflinePatrolJobRecord).filter_by(id=job_id).with_for_update().one()
@@ -1133,6 +1143,7 @@ class OfflinePatrolJobService:
             job.progress_json = {"phase": f"import:{period_role}", "percent": 10}
             job.updated_at = _now()
 
+        csv_identity = self._load_job_identity_csv(job_id)
         with self.materialize_period(job_id, period_role) as root:
             result = import_raw_path(
                 file_path=root,
@@ -1141,7 +1152,9 @@ class OfflinePatrolJobService:
                 vendor=vendor,
                 model=model,
                 observed_at=observed_at,
+                collector_complete=True,
                 inventory_bindings=inventory_bindings,
+                identity_by_ip=csv_identity["mapping"],
                 metadata={
                     "dataset_id": dataset_id,
                     "dataset_name": f"{job_id} {period_role}",
@@ -1645,21 +1658,14 @@ class OfflinePatrolJobService:
         if not run_id:
             raise ValueError("offline patrol job has not produced a patrol run")
         if kind == "excel":
-            if detail.get("purpose") == "offline_patrol":
-                from src.core.patrol.detail_data import load_detail_data, load_detail_source
-                from src.core.patrol.detail_workbook import render_detail_workbook
+            from src.core.patrol.detail_data import load_detail_data, load_detail_source
+            from src.core.patrol.detail_workbook import render_detail_workbook
 
-                source = load_detail_source(job_id, owner_id=detail["owner_id"])
-                return (
-                    "patrol-details.xlsx",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    render_detail_workbook({}, source, load_detail_data(source)),
-                )
-            summary = self._build_offline_leadership_summary(detail, run_id)
+            source = load_detail_source(job_id, owner_id=detail["owner_id"])
             return (
-                f"{job_id}-patrol-report.xlsx",
+                "patrol-details.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                render_patrol_batch_xlsx(job_id, summary),
+                render_detail_workbook({}, source, load_detail_data(source)),
             )
         if kind == "report":
             if detail.get("purpose") == "offline_patrol":
@@ -2678,7 +2684,7 @@ class OfflinePatrolJobService:
                 if member.file_size > MAX_ARCHIVE_MEMBER_BYTES:
                     raise ValueError(f"zip member is too large: {member.filename}")
                 relative = _safe_relative_path(member.filename, fallback="capture.log")
-                if relative.suffix.lower() not in {".txt", ".log"}:
+                if relative.suffix.lower() not in {".txt", ".log", ".csv"}:
                     continue
                 total += int(member.file_size)
                 if total > MAX_ARCHIVE_EXPANDED_BYTES:
@@ -2764,11 +2770,119 @@ class OfflinePatrolJobService:
                 row.updated_at = _now()
                 db.add(row)
 
+    def _load_job_identity_csv(self, job_id: str) -> dict[str, Any]:
+        """Load and merge all IP->(vendor, model) CSV files across the job's sources."""
+        from .identity_csv import load_identity_csv_files
+
+        with get_db_session() as db:
+            sources = (
+                db.query(OfflinePatrolSourceFileRecord, FileMetadata)
+                .join(FileMetadata, FileMetadata.id == OfflinePatrolSourceFileRecord.file_id)
+                .filter(
+                    OfflinePatrolSourceFileRecord.job_id == job_id,
+                    FileMetadata.status == "active",
+                    FileMetadata.is_deleted.is_(False),
+                )
+                .order_by(OfflinePatrolSourceFileRecord.relative_path)
+                .all()
+            )
+            candidates = [
+                {
+                    "relative_path": source.relative_path,
+                    "object_key": resolve_object_key(db, file_row, repair=True),
+                    "file_name": file_row.name,
+                }
+                for source, file_row in sources
+                if Path(source.relative_path).suffix.lower() in {".csv", ".zip"}
+            ]
+        if not candidates:
+            return {"mapping": {}, "errors": [], "files": [], "mapped_count": 0}
+
+        storage = get_minio_storage()
+        with tempfile.TemporaryDirectory(prefix=f"netops-csv-{job_id}-") as temp:
+            temp_root = Path(temp)
+            csv_paths: list[Path] = []
+            for index, item in enumerate(candidates, start=1):
+                download_path = temp_root / f"{index:04d}-{Path(item['file_name']).name}"
+                if not storage.download_to_file(item["object_key"], download_path):
+                    raise RuntimeError(f"unable to download attached file: {item['relative_path']}")
+                suffix = Path(item["relative_path"]).suffix.lower()
+                if suffix == ".csv":
+                    target = temp_root / "csv" / f"{index:04d}" / Path(item["relative_path"]).name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(download_path, target)
+                    csv_paths.append(target)
+                elif suffix == ".zip":
+                    extract_dir = temp_root / "zip" / f"{index:04d}"
+                    extract_dir.mkdir(parents=True, exist_ok=True)
+                    self._extract_zip(download_path, extract_dir)
+                    csv_paths.extend(
+                        sorted(
+                            p
+                            for p in extract_dir.rglob("*")
+                            if p.is_file() and p.suffix.lower() == ".csv"
+                        )
+                    )
+            if not csv_paths:
+                return {"mapping": {}, "errors": [], "files": [], "mapped_count": 0}
+            return load_identity_csv_files(csv_paths)
+
     def _build_quality_blockers(
-        self, job_id: str, previews: dict[str, Any]
+        self,
+        job_id: str,
+        previews: dict[str, Any],
+        *,
+        csv_identity: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         blockers: list[dict[str, Any]] = []
+        csv_info = csv_identity or {"files": [], "errors": [], "mapped_count": 0}
+        for err in csv_info.get("errors") or []:
+            blockers.append(dict(err))
         for role, preview in previews.items():
+            files = preview.get("files") or []
+            missing_ip_files = [
+                str(item.get("relative_path") or item.get("device_name") or "")
+                for item in files
+                if item.get("identity_issue") == "filename_ip_missing"
+            ]
+            unmapped_ips = list(
+                dict.fromkeys(
+                    str(item.get("management_ip") or "")
+                    for item in files
+                    if item.get("identity_issue") == "identity_csv_missing_ip"
+                    and item.get("management_ip")
+                )
+            )
+            if missing_ip_files:
+                sample = "、".join(missing_ip_files[:5])
+                suffix = f" 等 {len(missing_ip_files)} 个文件" if len(missing_ip_files) > 5 else ""
+                blockers.append(
+                    {
+                        "code": "filename_ip_missing",
+                        "period_role": role,
+                        "count": len(missing_ip_files),
+                        "message": (
+                            f"文件名未按 设备名称_管理IP 命名，无法提取管理 IP：{sample}{suffix}"
+                        ),
+                    }
+                )
+            if unmapped_ips:
+                sample = "、".join(unmapped_ips[:8])
+                suffix = f" 等 {len(unmapped_ips)} 台" if len(unmapped_ips) > 8 else ""
+                prefix = (
+                    "IP-厂商-型号 CSV 缺少以下管理 IP 的映射"
+                    if csv_info.get("files")
+                    else "尚未上传 IP-厂商-型号 CSV，无法匹配以下管理 IP"
+                )
+                blockers.append(
+                    {
+                        "code": "identity_csv_missing_ip",
+                        "period_role": role,
+                        "count": len(unmapped_ips),
+                        "message": f"{prefix}：{sample}{suffix}",
+                    }
+                )
+            has_specific_identity_blocker = bool(missing_ip_files or unmapped_ips)
             for key, code, label in (
                 ("identity_unknown", "identity_unknown", "设备身份无法识别"),
                 (
@@ -2779,6 +2893,8 @@ class OfflinePatrolJobService:
                 ("template_missing", "template_missing", "结构化命令缺少 Parser 模板"),
                 ("parse_failed", "parse_failed", "Parser 解析失败"),
             ):
+                if code == "identity_unknown" and has_specific_identity_blocker:
+                    continue
                 count = int(preview.get(key) or 0)
                 if count:
                     blockers.append(
@@ -2925,8 +3041,6 @@ class OfflinePatrolJobService:
                             str(link.implementation_version_id),
                             [],
                         ).append(str(link.check_item_version_id))
-                planner = RuntimeBundleAssemblyPlanner(db)
-                checked_routes: set[tuple[str, str, str]] = set()
                 for binding, implementation in direct_bindings:
                     template_id = str(binding.parser_template_id)
                     implementation_id = str(implementation.id)
@@ -2944,52 +3058,6 @@ class OfflinePatrolJobService:
                                 ),
                             }
                         )
-                        continue
-                    for check_item_version_id in check_item_versions:
-                        route_key = (
-                            template_id,
-                            implementation_id,
-                            check_item_version_id,
-                        )
-                        if route_key in checked_routes:
-                            continue
-                        checked_routes.add(route_key)
-                        plan = planner.build(
-                            check_item_version_id=check_item_version_id,
-                            implementation_version_id=implementation_id,
-                        )
-                        route_blockers = [
-                            dict(item)
-                            for item in plan.get("blockers") or []
-                            if isinstance(item, dict)
-                        ]
-                        if route_blockers:
-                            blockers.append(
-                                {
-                                    "code": "runtime_bundle_not_ready",
-                                    "template_id": template_id,
-                                    "implementation_version_id": implementation_id,
-                                    "check_item_version_id": check_item_version_id,
-                                    "message": (
-                                        "CommandAdapter Projection 对应的 CheckItem "
-                                        "运行包尚未就绪。"
-                                    ),
-                                    "runtime_bundle_blockers": route_blockers,
-                                }
-                            )
-                        elif not plan.get("active_bundle"):
-                            blockers.append(
-                                {
-                                    "code": "runtime_bundle_missing",
-                                    "template_id": template_id,
-                                    "implementation_version_id": implementation_id,
-                                    "check_item_version_id": check_item_version_id,
-                                    "message": (
-                                        "CommandAdapter Projection 已验证，但尚未激活 "
-                                        "CheckItem Runtime Bundle。"
-                                    ),
-                                }
-                            )
 
                 for template_id in sorted(active_template_ids - direct_template_ids):
                     blockers.append({

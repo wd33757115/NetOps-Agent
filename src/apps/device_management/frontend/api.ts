@@ -1,6 +1,6 @@
 import { api } from '@netops/config/api'
 import { inspectionDeviceApi } from '../../inspection/frontend/api'
-import type { DeviceBulkApplyResult, DeviceBulkDeletePreview, DeviceBulkDeleteResult, DeviceBulkPreview, DeviceBulkRequest, DeviceConnectionHealthResponse, DeviceConnectivityTestResult, DeviceCredentialInspection, DeviceCredentialReference, DeviceDynamicGroup, DeviceDynamicGroupPreview, DeviceEffectivePlanPreview, DeviceEvidenceTimelineResponse, DeviceExecutionPlanResponse, DeviceIdentityDiscoveryResult, DeviceImportApplyResult, DeviceImportPayload, DeviceImportPreview, DeviceImportTemplate, DeviceListResponse, DeviceMutationResponse, DeviceUpsertPayload, ManagedDevice } from '@netops/services/api'
+import type { DeviceBulkApplyResult, DeviceBulkDeletePreview, DeviceBulkDeleteResult, DeviceBulkPreview, DeviceBulkRequest, DeviceConnectionHealthResponse, DeviceConnectivityTestResult, DeviceCredentialInspection, DeviceCredentialReference, DeviceDynamicGroup, DeviceDynamicGroupOptionsResponse, DeviceDynamicGroupPreview, DeviceEffectivePlanPreview, DeviceEvidenceTimelineResponse, DeviceExecutionPlanResponse, DeviceImportApplyResult, DeviceImportPayload, DeviceImportPreview, DeviceImportTemplate, DeviceListResponse, DeviceMutationResponse, DeviceUpsertPayload, ManagedDevice } from '@netops/services/api'
 
 export const deviceApi = {
   list: async (params: Record<string, string | number | undefined> = {}) => {
@@ -94,13 +94,6 @@ export const deviceApi = {
     )
     return response.data
   },
-  discoverIdentity: async (deviceId: string) => {
-    const response = await api.post<DeviceIdentityDiscoveryResult>(
-      `/apps/device-management/devices/${deviceId}/identity-discovery/`,
-      {},
-    )
-    return response.data
-  },
   connectionHealth: async (deviceId: string, params: { limit?: number } = {}) => {
     const response = await api.get<DeviceConnectionHealthResponse>(
       `/apps/device-management/devices/${deviceId}/connection-health/`,
@@ -129,6 +122,17 @@ export const deviceApi = {
     const response = await api.get<{ items: DeviceDynamicGroup[] }>('/apps/device-management/devices/dynamic-groups/', { params })
     return response.data.items
   },
+  dynamicGroupOptions: async () => {
+    const response = await api.get<DeviceDynamicGroupOptionsResponse>('/apps/device-management/devices/dynamic-groups/options/')
+    return response.data
+  },
+  previewDynamicGroupSelector: async (selector: Record<string, unknown>, limit = 100) => {
+    const response = await api.post<DeviceDynamicGroupPreview>(
+      '/apps/device-management/devices/dynamic-groups/preview/',
+      { selector, limit },
+    )
+    return response.data
+  },
   saveDynamicGroup: async (data: {
     name: string
     description?: string
@@ -138,6 +142,12 @@ export const deviceApi = {
     const response = groupId
       ? await api.patch<{ success: boolean; group: DeviceDynamicGroup }>(`/apps/device-management/devices/dynamic-groups/${groupId}/`, data)
       : await api.post<{ success: boolean; group: DeviceDynamicGroup }>('/apps/device-management/devices/dynamic-groups/', data)
+    return response.data
+  },
+  deleteDynamicGroup: async (groupId: string) => {
+    const response = await api.delete<{ success: boolean; group: DeviceDynamicGroup }>(
+      `/apps/device-management/devices/dynamic-groups/${groupId}/`,
+    )
     return response.data
   },
   setDynamicGroupStatus: async (groupId: string, status: string) => {

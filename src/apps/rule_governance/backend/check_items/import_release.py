@@ -354,43 +354,8 @@ def _compatibility(version: CollectionImplementationVersionRecord, template: Par
 def assemble_bundles(
     db: Any, implementation_version_id: str, *, session_scope: Any, actor: str, reason: str, now: datetime
 ) -> list[str]:
-    """Assemble and start a runtime bundle for every version in force this adapter version serves."""
-
-    from src.apps.rule_governance.backend.check_items.runtime_bundle import (
-        CheckItemRuntimeBundleService,
-        RuntimeBundleValidationError,
-    )
-
-    service = CheckItemRuntimeBundleService(session_scope)
-    started, blockers = [], []
-    for row in (
-        db.query(CheckItemImplementationLinkRecord)
-        .join(CheckItemVersionRecord, CheckItemVersionRecord.id == CheckItemImplementationLinkRecord.check_item_version_id)
-        .filter(
-            CheckItemImplementationLinkRecord.implementation_version_id == implementation_version_id,
-            CheckItemVersionRecord.status == "active",
-        )
-    ):
-        selection = {"check_item_version_id": str(row.check_item_version_id),
-                     "implementation_version_id": implementation_version_id}
-        try:
-            preview = service.preview_assembly(**selection)
-            if preview.get("blockers"):
-                raise RuntimeBundleValidationError(
-                    [str(item.get("message") or item.get("code")) for item in preview["blockers"]]
-                )
-            draft = service.assemble(**selection, preview_digest=preview["preview_digest"], actor=actor)
-            service.activate_in_session(
-                db, draft["version_id"], actor=actor, reason=reason, now=now, allow_same_actor=True,
-                audit_action="runtime_bundle_adapter_release",
-            )
-        except RuntimeBundleValidationError as exc:
-            blockers.append("；".join(exc.blockers))
-            continue
-        started.append(str(draft["version_id"]))
-    if blockers:
-        raise ValueError("运行包无法启用：" + "；".join(blockers))
-    return started
+    """Runtime bundles are retired in Gen-4; active adapters take effect directly."""
+    return []
 
 
 def _activate_template(

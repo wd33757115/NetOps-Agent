@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
-  Checkbox,
   Descriptions,
   Drawer,
   Empty,
@@ -41,9 +40,7 @@ import { useAuth } from '@netops/context/AuthContext'
 import {
   parserApi,
   ruleAssetSourceApi,
-  type AdapterProjectionCutoverReadiness,
   type AdapterProjectionPreviewResult,
-  type AdapterProjectionReplayAttestation,
   type CheckItemCatalogChange,
   type CheckItemCatalogCheckItemCandidate,
   type CheckItemCatalogCheckItemDraftInput,
@@ -61,7 +58,7 @@ import CheckItemPicker, { type CheckItemPickerHandle } from './CheckItemPicker'
 import CheckItemReleasePreview from './CheckItemReleasePreview'
 import CheckItemRollbackDialog from './CheckItemRollbackDialog'
 
-type CatalogView = 'catalog' | 'changes' | 'cutover'
+type CatalogView = 'catalog' | 'changes'
 
 interface CheckItemCatalogWorkspaceProps {
   focusChangeId?: string
@@ -121,26 +118,6 @@ interface ImplementationDraftForm {
   preview_record_sets_json?: string
   reason?: string
 }
-
-const emptyReplayAttestation = (): AdapterProjectionReplayAttestation => ({
-  success: false,
-  status: 'pending',
-  collected_sample_count: 0,
-  sample_count: 0,
-  standard_records_verified: false,
-  primary_keys_verified: false,
-  quality_status_verified: false,
-  rule_results_verified: false,
-  evidence_summary_verified: false,
-})
-
-const toReplayAttestation = (
-  value: Partial<AdapterProjectionReplayAttestation> | undefined,
-): AdapterProjectionReplayAttestation => ({
-  ...emptyReplayAttestation(),
-  ...value,
-  evidence_digest: value?.evidence_digest || undefined,
-})
 
 const buildDirectAdapterSpec = (
   values: ImplementationDraftForm,
@@ -408,7 +385,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
   const [selectedChangeId, setSelectedChangeId] = useState<string>()
   const [detailOpen, setDetailOpen] = useState(false)
   const [lifecycleReason, setLifecycleReason] = useState('')
-  const [selectedRolloutCampaignId, setSelectedRolloutCampaignId] = useState<string>()
   const [deletingImplementation, setDeletingImplementation] = useState<
     ParserCheckItem['implementations'][number]
   >()
@@ -426,10 +402,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
     readyForApproval?: boolean
   }>>({})
   const [adapterPreview, setAdapterPreview] = useState<AdapterProjectionPreviewResult>()
-  const [cutoverAttestations, setCutoverAttestations] = useState<
-    Record<string, AdapterProjectionReplayAttestation>
-  >({})
-  const [cutoverReason, setCutoverReason] = useState('')
   const [form] = Form.useForm<ImplementationDraftForm>()
   const navigate = useRuleTaskNavigate()
   const location = useLocation()
@@ -511,16 +483,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
     () => parserApi.previewCheckItemRelease(selectedChangeId || ''),
     { enabled: Boolean(selectedChangeId && detailOpen), refetchOnWindowFocus: false, retry: false },
   )
-  const publicationOptionsQuery = useQuery(
-    ['check-item-catalog-publication-options', selectedChangeId],
-    () => parserApi.catalogPublicationOptions(selectedChangeId || ''),
-    { enabled: Boolean(selectedChangeId && detailOpen) },
-  )
-  const cutoverReadinessQuery = useQuery(
-    ['adapter-projection-cutover-readiness'],
-    () => parserApi.adapterProjectionCutoverReadiness(),
-    { enabled: view === 'cutover' },
-  )
 
   const refreshAll = async () => {
     await Promise.all([
@@ -531,11 +493,8 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
       queryClient.invalidateQueries('check-item-catalog-change'),
       queryClient.invalidateQueries('check-item-catalog-impact'),
       queryClient.invalidateQueries('check-item-release-preview'),
-      queryClient.invalidateQueries('check-item-catalog-publication-options'),
       queryClient.invalidateQueries('check-item-catalog-unclassified-sample-commands'),
-      queryClient.invalidateQueries('adapter-projection-cutover-readiness'),
       queryClient.invalidateQueries('rule-asset-production-units'),
-      queryClient.invalidateQueries('product-check-item-runtime-bundles'),
     ])
   }
 
@@ -612,19 +571,16 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
       changeId,
       impactDigest,
       decision,
-      rolloutCampaignId,
     }: {
       changeId: string
       impactDigest: string
       decision: 'approve' | 'reject'
-      rolloutCampaignId?: string
     }) => parserApi.decideCatalogChange(
       changeId,
       decision,
       {
         reason: lifecycleReason.trim(),
         expected_impact_digest: impactDigest,
-        rollout_campaign_id: decision === 'approve' ? rolloutCampaignId : undefined,
       },
       makeIdempotencyKey(`catalog-${decision}`),
     ),
@@ -632,7 +588,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
       onSuccess: async (_data, variables) => {
         message.success(variables.decision === 'approve' ? '目录资产已发布' : '候选已拒绝')
         setLifecycleReason('')
-        setSelectedRolloutCampaignId(undefined)
         await refreshAll()
       },
       onError: (error) => message.error(queryErrorLabel(error)),
@@ -817,39 +772,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
         setAdapterPreview(result)
         if (result.success) message.success('本地 Projection 回放已完成')
         else message.warning('Projection 回放完成，但存在质量或映射错误')
-      },
-      onError: (error) => message.error(queryErrorLabel(error)),
-    },
-  )
-  const cutoverVerificationMutation = useMutation(
-    (replayByImplementationVersion: Record<string, AdapterProjectionReplayAttestation>) =>
-      parserApi.verifyAdapterProjectionCutoverReadiness(replayByImplementationVersion),
-    { onError: (error) => message.error(queryErrorLabel(error)) },
-  )
-  const cutoverRecordMutation = useMutation(
-    (replayByImplementationVersion: Record<string, AdapterProjectionReplayAttestation>) =>
-      parserApi.recordAdapterProjectionReplayAttestations(
-        replayByImplementationVersion,
-        makeIdempotencyKey('adapter-projection-replay'),
-      ),
-    {
-      onSuccess: async () => {
-        message.success('已将脱敏回放证明写入审计链')
-        await queryClient.invalidateQueries('adapter-projection-cutover-readiness')
-      },
-      onError: (error) => message.error(queryErrorLabel(error)),
-    },
-  )
-  const cutoverAuthorizationMutation = useMutation(
-    ({ digest, reason }: { digest: string; reason: string }) =>
-      parserApi.authorizeAdapterProjectionCutover(
-        { expected_readiness_digest: digest, reason },
-        makeIdempotencyKey('adapter-projection-authorize'),
-      ),
-    {
-      onSuccess: async () => {
-        message.success('全量切换授权已记录；请按部署流程在所有生产 Worker 同步启用退休开关')
-        await queryClient.invalidateQueries('adapter-projection-cutover-readiness')
       },
       onError: (error) => message.error(queryErrorLabel(error)),
     },
@@ -1166,56 +1088,8 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
     }
   }
 
-  const cutoverReport: AdapterProjectionCutoverReadiness | undefined = (
-    cutoverAuthorizationMutation.data?.readiness
-    || cutoverRecordMutation.data
-    || cutoverVerificationMutation.data
-    || cutoverReadinessQuery.data
-  )
-
-  useEffect(() => {
-    if (!cutoverReport) return
-    setCutoverAttestations((current) => {
-      const next = { ...current }
-      for (const route of cutoverReport.routes) {
-        const implementationVersionId = route.implementation_version_id
-        if (!next[implementationVersionId]) {
-          next[implementationVersionId] = toReplayAttestation(route.replay_attestation)
-        }
-      }
-      return next
-    })
-  }, [cutoverReport])
-
-  const setCutoverAttestation = (
-    implementationVersionId: string,
-    patch: Partial<AdapterProjectionReplayAttestation>,
-  ) => {
-    setCutoverAttestations((current) => ({
-      ...current,
-      [implementationVersionId]: {
-        ...toReplayAttestation(current[implementationVersionId]),
-        ...patch,
-      },
-    }))
-  }
-
-  const allCutoverAttestations = (): Record<string, AdapterProjectionReplayAttestation> => (
-    Object.fromEntries((cutoverReport?.routes || []).map((route) => [
-      route.implementation_version_id,
-      toReplayAttestation(cutoverAttestations[route.implementation_version_id]),
-    ]))
-  )
-
-  const persistableCutoverAttestations = (): Record<string, AdapterProjectionReplayAttestation> => (
-    Object.fromEntries(Object.entries(allCutoverAttestations()).filter(([, value]) => (
-      value.success || Boolean(value.evidence_digest)
-    )))
-  )
-
   const selectedChange = changeDetailQuery.data
   const impact = impactQuery.data
-  const publicationOptions = publicationOptionsQuery.data
   const selectedCheckItemCandidate = selectedChange && isCheckItemCandidate(selectedChange.candidate)
     ? selectedChange.candidate
     : undefined
@@ -1228,18 +1102,7 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
     && impact?.impact_digest
     && selectedChange.impact_digest !== impact.impact_digest,
   )
-  const selectedRolloutIsEligible = Boolean(
-    selectedRolloutCampaignId
-    && publicationOptions?.eligible_campaigns.some(
-      (item) => item.campaign_id === selectedRolloutCampaignId,
-    ),
-  )
-  const unresolvedBlockers = (impact?.blockers || []).filter(
-    (item) => !(
-      item.code === 'active_runtime_bundle_requires_rollout'
-      && selectedRolloutIsEligible
-    ),
-  )
+  const unresolvedBlockers = impact?.blockers || []
   const releasePreview = releasePreviewQuery.data
   // A check item that cannot switch as a whole must not be published at all.
   const releaseBlocked = Boolean(releasePreview?.applicable && !releasePreview.releasable)
@@ -1748,249 +1611,9 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
         >
           变更与审批
         </button>
-        {canUseRules && <details className="rule-workspace-tools"><summary>平台管理</summary>        <button
-          type="button"
-          role="tab"
-          className={view === 'cutover' ? 'is-active' : ''}
-          aria-selected={view === 'cutover'}
-          onClick={() => setView('cutover')}
-        >
-          回放与切换
-        </button>
-</details>}
       </div>
 
-      {view === 'cutover' ? (
-        <Space direction="vertical" size={16} style={{ width: '100%', marginTop: 14 }}>
-          <Alert
-            type="info"
-            showIcon
-            message="全量一次切换门禁"
-            description="此处只接收脱敏的回放证明摘要。原始 CLI 继续保存在证据链；所有活动结构化路由均完成 V2 Projection、Parser 和全量回放后，才能签发部署授权。"
-          />
-          {cutoverReadinessQuery.isError && (
-            <Alert
-              type="error"
-              showIcon
-              message="切换就绪度加载失败"
-              description={queryErrorLabel(cutoverReadinessQuery.error)}
-            />
-          )}
-          {cutoverReadinessQuery.isLoading && !cutoverReport ? (
-            <Typography.Text type="secondary">正在清点活动结构化路由...</Typography.Text>
-          ) : cutoverReport ? (
-            <Form component={false} layout="vertical">
-              <Descriptions size="small" column={isMobile ? 1 : 4} bordered>
-                <Descriptions.Item label="活动路由">{cutoverReport.route_count}</Descriptions.Item>
-                <Descriptions.Item label="已就绪">{cutoverReport.ready_route_count}</Descriptions.Item>
-                <Descriptions.Item label="被阻断">{cutoverReport.blocked_route_count}</Descriptions.Item>
-                <Descriptions.Item label="当前摘要">{shortDigest(cutoverReport.digest)}</Descriptions.Item>
-              </Descriptions>
-              <Alert
-                type={cutoverReport.production_cutover_permitted ? 'success' : 'warning'}
-                showIcon
-                message={cutoverReport.production_cutover_permitted
-                  ? '所有活动结构化路由均满足切换硬门槛'
-                  : '尚未满足全量切换硬门槛'}
-                description={cutoverReport.production_cutover_permitted
-                  ? '可由有应用使用权的用户确认部署授权；授权本身不会在单个 API 进程内切换生产运行时。'
-                  : '补齐 V2 Projection、活动 Parser 或完整原始 CLI 回放证明后重新验证。'}
-              />
-              {cutoverReport.cutover_authorization && (
-                <Alert
-                  type={cutoverReport.cutover_authorization.matches_current_readiness ? 'success' : 'warning'}
-                  showIcon
-                  message={cutoverReport.cutover_authorization.matches_current_readiness
-                    ? '当前就绪度已有有效切换授权'
-                    : '历史切换授权已不匹配当前路由清单'}
-                  description={`授权人：${cutoverReport.cutover_authorization.actor || '-'}；摘要：${shortDigest(cutoverReport.cutover_authorization.readiness_digest)}`}
-                />
-              )}
-              {cutoverReport.routes.map((route) => {
-                const implementationVersionId = route.implementation_version_id
-                const attestation = toReplayAttestation(cutoverAttestations[implementationVersionId])
-                return (
-                  <section key={implementationVersionId} className="check-item-catalog-section">
-                    <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                      <Space wrap>
-                        <Typography.Text strong>{implementationVersionId}</Typography.Text>
-                        <Tag color={route.status === 'ready' ? 'success' : 'error'}>
-                          {route.status === 'ready' ? '已就绪' : '被阻断'}
-                        </Tag>
-                        {(cutoverReport.replay_attestation_sources || {})[implementationVersionId] === 'audit' && (
-                          <Tag color="blue">已审计</Tag>
-                        )}
-                      </Space>
-                      <Typography.Text type="secondary">
-                        CheckItem 版本：{route.check_item_version_ids.join('、') || '-'}
-                      </Typography.Text>
-                      <div className="check-item-catalog-form-grid">
-                        <Form.Item label="已采集样本数">
-                          <InputNumber
-                            min={0}
-                            value={attestation.collected_sample_count}
-                            onChange={(value) => setCutoverAttestation(implementationVersionId, {
-                              collected_sample_count: Number(value || 0),
-                            })}
-                            style={{ width: '100%' }}
-                          />
-                        </Form.Item>
-                        <Form.Item label="已回放样本数">
-                          <InputNumber
-                            min={0}
-                            value={attestation.sample_count}
-                            onChange={(value) => setCutoverAttestation(implementationVersionId, {
-                              sample_count: Number(value || 0),
-                            })}
-                            style={{ width: '100%' }}
-                          />
-                        </Form.Item>
-                        <Form.Item label="回放状态">
-                          <Select
-                            value={attestation.status}
-                            onChange={(value) => setCutoverAttestation(implementationVersionId, {
-                              status: value as AdapterProjectionReplayAttestation['status'],
-                            })}
-                            options={[
-                              { value: 'passed', label: '通过' },
-                              { value: 'complete', label: '完成' },
-                              { value: 'ready', label: '就绪' },
-                              { value: 'failed', label: '失败' },
-                              { value: 'blocked', label: '阻断' },
-                              { value: 'pending', label: '待处理' },
-                            ]}
-                          />
-                        </Form.Item>
-                        <Form.Item label="证据摘要 SHA-256">
-                          <Input
-                            value={attestation.evidence_digest || ''}
-                            onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                              evidence_digest: event.target.value.trim() || undefined,
-                            })}
-                            placeholder="64 位摘要；不粘贴原始 CLI"
-                          />
-                        </Form.Item>
-                      </div>
-                      <Space wrap>
-                        <Checkbox
-                          checked={attestation.success}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            success: event.target.checked,
-                            status: event.target.checked ? 'passed' : 'pending',
-                          })}
-                        >
-                          回放通过
-                        </Checkbox>
-                        <Checkbox
-                          checked={attestation.standard_records_verified}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            standard_records_verified: event.target.checked,
-                          })}
-                        >
-                          标准记录
-                        </Checkbox>
-                        <Checkbox
-                          checked={attestation.primary_keys_verified}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            primary_keys_verified: event.target.checked,
-                          })}
-                        >
-                          主键
-                        </Checkbox>
-                        <Checkbox
-                          checked={attestation.quality_status_verified}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            quality_status_verified: event.target.checked,
-                          })}
-                        >
-                          质量状态
-                        </Checkbox>
-                        <Checkbox
-                          checked={attestation.rule_results_verified}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            rule_results_verified: event.target.checked,
-                          })}
-                        >
-                          规则结果
-                        </Checkbox>
-                        <Checkbox
-                          checked={attestation.evidence_summary_verified}
-                          onChange={(event) => setCutoverAttestation(implementationVersionId, {
-                            evidence_summary_verified: event.target.checked,
-                          })}
-                        >
-                          证据摘要
-                        </Checkbox>
-                      </Space>
-                      {route.blockers.map((blocker) => (
-                        <Alert
-                          key={`${implementationVersionId}:${blocker.code}:${blocker.message}`}
-                          type="error"
-                          showIcon
-                          message={blocker.message}
-                        />
-                      ))}
-                    </Space>
-                  </section>
-                )
-              })}
-              <Input.TextArea
-                rows={3}
-                value={cutoverReason}
-                onChange={(event) => setCutoverReason(event.target.value)}
-                placeholder="全量切换授权备注（签发授权时必填）"
-              />
-              <div className="check-item-catalog-actions">
-                <Button
-                  aria-label="验证全量回放证明"
-                  icon={<ReloadOutlined />}
-                  loading={cutoverVerificationMutation.isLoading}
-                  onClick={() => cutoverVerificationMutation.mutate(allCutoverAttestations())}
-                >
-                  验证全量回放证明
-                </Button>
-                <Button
-                  aria-label="写入审计链"
-                  loading={cutoverRecordMutation.isLoading}
-                  onClick={() => {
-                    const attestations = persistableCutoverAttestations()
-                    if (!Object.keys(attestations).length) {
-                      message.error('至少填写一条已完成的回放证明后才能写入审计链')
-                      return
-                    }
-                    cutoverRecordMutation.mutate(attestations)
-                  }}
-                >
-                  写入审计链
-                </Button>
-                <Button
-                  aria-label="签发部署授权"
-                  type="primary"
-                  className="rule-asset-import-button"
-                  icon={<CheckOutlined />}
-                  disabled={!canUseRules || !cutoverReport.production_cutover_permitted}
-                  loading={cutoverAuthorizationMutation.isLoading}
-                  onClick={() => {
-                    if (!cutoverReason.trim()) {
-                      message.error('请填写全量切换授权备注')
-                      return
-                    }
-                    cutoverAuthorizationMutation.mutate({
-                      digest: cutoverReport.digest,
-                      reason: cutoverReason.trim(),
-                    })
-                  }}
-                >
-                  签发部署授权
-                </Button>
-              </div>
-              {!canUseRules && (
-                <Typography.Text type="secondary">回放证明可由工程师提交；最终部署授权需由有应用使用权的用户确认。</Typography.Text>
-              )}
-            </Form>
-          ) : null}
-        </Space>
-      ) : view === 'catalog' ? (
+      {view === 'catalog' ? (
         <Space direction="vertical" size={12} style={{ width: '100%', marginTop: 14 }}>
           {sourceJobScope && (
             <Alert
@@ -2711,7 +2334,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
           setDetailOpen(false)
           setSelectedChangeId(undefined)
           setLifecycleReason('')
-          setSelectedRolloutCampaignId(undefined)
         }}
       >
         {changeDetailQuery.isLoading || impactQuery.isLoading ? (
@@ -2731,9 +2353,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
               <Descriptions.Item label="发布审批人">{selectedChange.decided_by || '-'}</Descriptions.Item>
               <Descriptions.Item label="候选摘要">{shortDigest(selectedChange.payload_digest)}</Descriptions.Item>
               <Descriptions.Item label="影响摘要">{shortDigest(impact.impact_digest)}</Descriptions.Item>
-              {selectedChange.cutover_digest && (
-                <Descriptions.Item label="切换证据">{shortDigest(selectedChange.cutover_digest)}</Descriptions.Item>
-              )}
             </Descriptions>
 
             {selectedChange.asset_kind === 'check_item' && ['draft', 'pending_approval'].includes(selectedChange.status) && (
@@ -2758,12 +2377,10 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
             {impact.blockers.map((item) => (
               <Alert
                 key={item.code}
-                type={item.code === 'active_runtime_bundle_requires_rollout' && selectedRolloutIsEligible ? 'success' : 'error'}
+                type="error"
                 showIcon
-                message={item.code === 'active_runtime_bundle_requires_rollout' && selectedRolloutIsEligible ? '灰度切换证据已就绪' : item.message}
-                description={item.code === 'active_runtime_bundle_requires_rollout' && selectedRolloutIsEligible
-                  ? '批准后将原子切换采集实现与候选 RuntimeBundle。'
-                  : `下一步：${nextActionLabel(item.next_action)}`}
+                message={item.message}
+                description={`下一步：${nextActionLabel(item.next_action)}`}
               />
             ))}
             {impact.warnings.map((item) => (
@@ -2853,31 +2470,6 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
                     ? '发布'
                     : selectedChange.status === 'draft' ? '提交发布审批' : '独立发布决定'}
                 </Typography.Title>
-                {selectedChange.status === 'pending_approval' && publicationOptions?.requires_rollout && (
-                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                    <Typography.Text strong>灰度验证依据</Typography.Text>
-                    <Select
-                      value={selectedRolloutCampaignId}
-                      onChange={setSelectedRolloutCampaignId}
-                      loading={publicationOptionsQuery.isLoading}
-                      placeholder="选择已完成且覆盖本次影响范围的灰度活动"
-                      options={publicationOptions.eligible_campaigns.map((item) => ({
-                        value: item.campaign_id,
-                        label: `${item.name} · ${item.target_count} 个设备检查项`,
-                      }))}
-                      notFoundContent="没有可用于本次切换的已完成灰度活动"
-                      style={{ width: '100%' }}
-                    />
-                    {!publicationOptions.eligible_campaigns.length && (
-                      <Alert
-                        type="warning"
-                        showIcon
-                        message="需要先完成旧、新采集实现双路由灰度"
-                        description="灰度目标必须覆盖本次受影响设备并冻结候选 RuntimeBundle；完成观察阶段后才能批准切换。"
-                      />
-                    )}
-                  </Space>
-                )}
                 <Input.TextArea
                   rows={3}
                   value={lifecycleReason}
@@ -2968,12 +2560,9 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
                           changeId: selectedChange.id,
                           impactDigest: impact.impact_digest,
                           decision: 'approve',
-                          rolloutCampaignId: selectedRolloutCampaignId,
                         })}
                       >
-                        {publicationOptions?.requires_rollout || selectedChange.asset_kind === 'check_item'
-                          ? '批准并切换'
-                          : '批准发布'}
+                        {selectedChange.asset_kind === 'check_item' ? '批准并切换' : '批准发布'}
                       </Button>
                     </>
                   )}

@@ -7,8 +7,7 @@ import {
 
 import CheckItemCatalogWorkspace from './CheckItemCatalogWorkspace'
 import RuleAssetSourceJobsWorkspace from './RuleAssetSourceJobsWorkspace'
-import RuleAssetBundleWorkspace from './RuleAssetBundleWorkspace'
-import OfflineCommandAssetUnits from '../../devices/OfflineCommandAssetUnits'
+import RuleAuthoringStudio from '../../studio/RuleAuthoringStudio'
 import RuleProductionTasks from './RuleProductionTasks'
 
 export type RuleAssetWorkbenchView = 'tasks' | 'commands' | 'sources' | 'catalog' | 'policies'
@@ -21,8 +20,8 @@ interface RuleAssetProductionWorkbenchProps {
   initialSearch?: string
   focusAction?: string
   focusOfflineJobId?: string
+  focusUnitId?: string
   focusRuleSeedJobId?: string
-  focusBundleId?: string
   focusCheckItemVersionId?: string
   focusChangeId?: string
   datasetIds?: string[]
@@ -34,25 +33,15 @@ const RuleAssetProductionWorkbench: React.FC<RuleAssetProductionWorkbenchProps> 
   onViewChange,
   focusAction,
   focusOfflineJobId,
-  focusBundleId,
-  focusCheckItemVersionId,
+  focusUnitId,
   focusChangeId,
   initialSearch,
 }) => {
-  // `commands` used to be a second top-level page for the very same catalog.
-  // Keep accepting it in URLs/callers so old deep links still work, but always
-  // send sample commands to the unified check-item workspace.
   const currentView = view === 'policies' || view === 'commands' ? 'catalog' : view
   const catalogSourceScope = focusAction === 'classify_check_items'
     || focusAction === 'open_check_item_catalog'
-  // Parser/TextFSM is command-evidence work. Keep it reachable from the
-  // unified catalog only for an explicitly selected sample action; it does
-  // not reintroduce a third top-level workspace.
-  const showSourceParserFlow = focusAction === 'parser'
+  const showAuthoringStudio = (focusAction === 'parser' || focusAction === 'studio')
     && Boolean(focusOfflineJobId)
-  // The legacy release workspace is folded into this workbench.  It must
-  // still reach the bundle list when callers have no single bundle to focus.
-  const showBundleReview = focusAction === 'bundle-review' || focusAction === 'release'
 
   return (
     <Space className="parser-production-workspace" direction="vertical" size={16} style={{ width: '100%' }}>
@@ -78,17 +67,11 @@ const RuleAssetProductionWorkbench: React.FC<RuleAssetProductionWorkbenchProps> 
 
       {currentView === 'sources' ? (
         <RuleAssetSourceJobsWorkspace />
-      ) : showSourceParserFlow && focusOfflineJobId ? (
-        <OfflineCommandAssetUnits
+      ) : showAuthoringStudio && focusOfflineJobId ? (
+        <RuleAuthoringStudio
           jobId={focusOfflineJobId}
-          initialSearch={initialSearch}
-          focusAction="parser"
-        />
-      ) : showBundleReview ? (
-        <RuleAssetBundleWorkspace
-          initialSearch={focusCheckItemVersionId || focusOfflineJobId}
-          initialBundleId={focusBundleId}
-          initialCheckItemVersionId={focusCheckItemVersionId}
+          unitId={focusUnitId}
+          initialCommand={initialSearch}
         />
       ) : currentView === 'tasks' ? <RuleProductionTasks /> : (
         <CheckItemCatalogWorkspace

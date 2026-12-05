@@ -81,7 +81,7 @@ _celery_conf: dict = {
         "materialize_patrol_batch_report": {"queue": "netops.patrol"},
         "publish_network_event_outbox": {"queue": "netops.patrol"},
         "reconcile_patrol_runs": {"queue": "netops.patrol"},
-        "preview_offline_patrol_job": {"queue": "netops.ai"},
+        "preview_offline_patrol_job": {"queue": "netops.patrol"},
         "netops.inspection.execute_offline": {"queue": "netops.patrol"},
         "netops.inspection.recover_offline": {"queue": "netops.patrol"},
         "netops.inspection.execute_online": {"queue": "netops.patrol"},
@@ -122,46 +122,8 @@ celery.conf.beat_schedule = {
         "schedule": 30 * 24 * 3600.0,
         "options": {"queue": "netops.default"},
     },
-    "publish-network-event-outbox": {
-        "task": "publish_network_event_outbox",
-        "schedule": 5.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "reconcile-patrol-runs": {
-        "task": "reconcile_patrol_runs",
-        "schedule": 60.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "recover-offline-patrol": {
-        "task": "netops.inspection.recover_offline",
-        "schedule": 60.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "recover-online-patrol": {
-        "task": "netops.inspection.recover_online",
-        "schedule": 60.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "reconcile-patrol-batch-dispatches": {
-        "task": "reconcile_patrol_batch_dispatches",
-        "schedule": 15.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "reconcile-current-authority-dispatches": {
-        "task": "reconcile_current_authority_dispatches",
-        "schedule": 10.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "cleanup-expired-patrol-outputs": {
-        "task": "cleanup_expired_patrol_outputs",
-        "schedule": 3600.0,
-        "options": {"queue": "netops.patrol"},
-    },
-    "reconcile-patrol-batch-reports": {
-        "task": "reconcile_patrol_batch_reports",
-        "schedule": 30.0,
-        "options": {"queue": "netops.patrol"},
-    },
+    # 巡检周期任务由 src/apps/inspection/app.yaml 自注册并由 AppScheduler 做包指纹门控，
+    # 不再在此处重复静态声明，避免周期分叉或停用期间绕过门控继续派发。
 }
 
 

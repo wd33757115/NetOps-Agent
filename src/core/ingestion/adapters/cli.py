@@ -519,7 +519,7 @@ class CLICommandCollector(IngestionAdapter):
                         )
                         if check_item_mode and failure not in {
                             "policy_denied", "audit_unavailable", "policy_unavailable",
-                            "invalid_request", "output_limit", "policy_match_failed", "invalid_command",
+                            "invalid_request", "policy_match_failed", "invalid_command",
                         }:
                             write_manifest("running")
                             continue

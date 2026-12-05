@@ -17,8 +17,6 @@
 .rules-sidebar nav a small { display: block; margin-top: 4px; font-size: 11px; color: #5e6e83; }
 .rules-sidebar nav a:hover { background: #eaf0f8; }
 .rules-sidebar nav a[aria-current=page] { background: #fff; color: var(--rules-blue); border-color: #dfe7f2; box-shadow: 0 2px 4px #33456606; }
-.rules-settings { border-top: 1px solid #e1e7ef; margin-top: 24px; padding: 18px 8px; }
-.rules-settings .ant-btn { width: 100%; height: 36px; background: transparent; color: #52627b; }
 .rules-sidebar-note { margin-top: auto; padding: 28px 12px 0; color: #5e6e83; font-size: 12px; line-height: 1.8; }
 .rules-sidebar-note p { margin: 8px 0 0; }
 .rules-main { min-width: 0; padding: 32px clamp(24px, 2.5vw, 52px); outline: none; }
@@ -44,6 +42,14 @@
 .rules-app .ant-table-thead > tr > th { background: #f5f7fb; color: #566980; font-size: 12px; font-weight: 500; border-bottom: 1px solid #e4eaf2; }
 .rules-app .ant-table-tbody > tr > td { padding: 16px 14px; border-bottom-color: #e8edf4; }
 .rules-app .ant-table-tbody > tr:hover > td { background: #f8fbff; }
+.rules-app .ant-table-thead > tr > th.ant-table-cell-fix-right,
+.rules-app .ant-table-thead > tr > th.ant-table-cell-fix-left { background: #f5f7fb; }
+.rules-app .ant-table-tbody > tr > td.ant-table-cell-fix-right,
+.rules-app .ant-table-tbody > tr > td.ant-table-cell-fix-left { background: #fff; }
+.rules-app .ant-table-tbody > tr:hover > td.ant-table-cell-fix-right,
+.rules-app .ant-table-tbody > tr:hover > td.ant-table-cell-fix-left { background: #f8fbff; }
+.rules-app .ant-table-cell-fix-right-first { box-shadow: inset 1px 0 0 #e4eaf2; }
+.rules-app .ant-table-cell-fix-right-first::after { box-shadow: inset -10px 0 10px -10px rgba(15, 23, 42, 0.22); }
 .rules-app .ant-table-expanded-row .ant-table-tbody > tr > td { padding: 10px 12px; }
 .rules-app .ant-table-content, .rules-app .ant-table-body { overflow-x: auto; scrollbar-width: thin; scrollbar-color: #c4d0df transparent; }
 .rules-app .ant-empty { padding: 24px 0; }
@@ -66,10 +72,13 @@
 .rules-task-empty > .anticon { font-size: 30px; color: #718cac; }
 .rules-task-empty strong { color: #253248; }
 .rules-task-empty p { margin: 0 0 8px; max-width: 390px; color: #5e6e83; line-height: 1.7; }
-.rules-overlay-content { --parser-action: #1667cb; --parser-text: #253248; --parser-text-secondary: #5e6e83; --parser-line: #e4eaf2; --parser-radius: 8px; color: #253248; }
+.rules-overlay-content { --parser-action: #1667cb; --parser-text: #253248; --parser-text-secondary: #5e6e83; --parser-line: #e4eaf2; --parser-radius: 8px; color: #253248; background: #fff; }
 .rules-overlay-header { padding: 22px 28px !important; border-bottom: 1px solid #e4eaf2 !important; background: #f8fafd; }
 .rules-overlay-header .ant-drawer-title, .rules-overlay-header .ant-modal-title { font-size: 18px; color: #253248; }
-.rules-overlay-body { padding: 24px 28px !important; line-height: 1.7; }
+.rules-overlay-body { padding: 24px 28px !important; line-height: 1.7; background: #fff; overflow-x: hidden; }
+.rules-overlay-body .ant-descriptions-view { overflow-x: auto; }
+.ant-picker-dropdown { z-index: 1100 !important; }
+.ant-picker-dropdown .ant-picker-panel-container { background: #ffffff !important; box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14); }
 .rules-overlay-footer { padding: 16px 28px !important; border-top: 1px solid #e4eaf2; background: #fafbfd; }
 .rules-overlay-content .ant-descriptions-bordered .ant-descriptions-item-label { background: #f5f7fb; }
 .rules-overlay-content .ant-table-thead > tr > th { background: #f5f7fb; color: #52627b; }
@@ -89,7 +98,6 @@
   .rules-sidebar nav { flex-direction: row; overflow-x: auto; gap: 5px; padding: 3px; scrollbar-width: thin; }
   .rules-nav-label, .rules-sidebar nav a small, .rules-sidebar-note { display: none; }
   .rules-sidebar nav a { flex-shrink: 0; gap: 7px; padding: 9px 12px; font-size: 13px; }
-  .rules-settings { margin: 12px 4px 0; padding: 10px 0 0; }.rules-settings .ant-btn { width: auto; height: 32px; font-size: 12px; }
   .rules-main { padding: 22px 16px; }.rules-page-heading, .rules-content .rule-task-heading { align-items: flex-start; gap: 16px; }
   .rules-content .rule-task-heading h2, .rules-content .check-item-catalog-toolbar h2, .rules-content .product-workspace-header h4, .rules-page-heading h2 { font-size: 24px; }
   .rules-content .patrol-history__header > .ant-space > .ant-space-item:first-child > .ant-typography { font-size: 24px; }

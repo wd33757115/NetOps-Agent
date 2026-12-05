@@ -39,13 +39,11 @@ SPECS = {
     'comparison_version': Spec(m.TextComparisonProfileVersionRecord, 'profile_id version mode profile_json', 'profile_id', 'profile_id'),
     'link': Spec(m.CheckItemImplementationLinkRecord, 'check_item_version_id implementation_version_id priority required', 'check_item_version_id implementation_version_id'),
     'parser_binding': Spec(m.CollectionImplementationParserBindingRecord, 'implementation_version_id canonical_command parser_template_id record_set binding_role output_signature', 'implementation_version_id canonical_command record_set binding_role'),
-    'assessment': Spec(m.AssessmentPolicyProfileRecord, 'check_item_id observation_type policy_role name description', 'check_item_id observation_type policy_role name'),
-    'assessment_version': Spec(m.AssessmentPolicyVersionRecord, 'profile_id check_item_version_id version policy_json', 'profile_id', 'profile_id'),
 }
 TABLE_KIND = {s.model.__tablename__: k for k, s in SPECS.items()}
 VERSION_KINDS = {k for k, s in SPECS.items() if 'version' in s.columns}
-PUBLIC_KINDS = ['check_version', 'parser', 'policy_version', 'event_version', 'implementation_version', 'comparison_version', 'identity_version', 'assessment_version']
-LABELS = dict(zip(PUBLIC_KINDS, ['检查项', 'TextFSM', 'Change 策略', '状态 / 事件规则', '采集实现', '文本比较', '实体标识', '评估策略']))
+PUBLIC_KINDS = ['check_version', 'parser', 'policy_version', 'event_version', 'implementation_version', 'comparison_version', 'identity_version']
+LABELS = dict(zip(PUBLIC_KINDS, ['检查项', 'TextFSM', 'Change 策略', '状态 / 事件规则', '采集实现', '文本比较', '实体标识']))
 PARSER_CONTRACT_FIELDS = frozenset('entity_type entity category primary_keys primary_key_defaults required_fields optional_fields validators allow_empty empty_patterns ignore_fields presence record_sets record_set_relations source_parser_spec parser_spec state_semantics textfsm_dialect'.split())
 EMBEDDED = {'template_id': 'parser', 'parser_template_id': 'parser', 'check_item_id': 'check',
             'check_item_version_id': 'check_version', 'implementation_version_id': 'implementation_version',
@@ -120,12 +118,11 @@ class Graph:
                     impl = self.db.get(m.CollectionImplementationVersionRecord, link.implementation_version_id)
                     if impl and (impl.status == 'active' or (row.status != 'active' and impl.status == 'draft')):
                         self.add('link', link.id)
-                for child in ['policy_version', 'event_version', 'assessment_version']:
+                for child in ['policy_version', 'event_version']:
                     for version in self.db.query(SPECS[child].model).filter(
                             SPECS[child].model.check_item_version_id == row.id,
                             SPECS[child].model.status == ('active' if row.status == 'active' else 'draft')).all():
                         self.add(child, version.id)
-                self.runtime_recipes(row.id)
             elif kind == 'implementation_version':
                 for link in self.db.query(m.CheckItemImplementationLinkRecord).filter_by(implementation_version_id=row.id).all():
                     check = self.db.get(m.CheckItemVersionRecord, link.check_item_version_id)
@@ -133,30 +130,3 @@ class Graph:
                         self.add('link', link.id)
                 self.children('parser_binding', 'implementation_version_id', row.id)
         return [self.assets[key] for key in sorted(self.assets)]
-
-    def runtime_recipes(self, check_id):
-        kinds = {'parser_template': 'parser',
-                 'change_policy': 'policy_version', 'event_rule': 'event_version',
-                 'current_state_rule': 'event_version', 'comparison_profile': 'comparison_version',
-                 'identity_policy': 'identity_version'}
-        for bundle in self.db.query(m.CheckItemRuntimeBundleVersionRecord).filter(
-                m.CheckItemRuntimeBundleVersionRecord.check_item_version_id == check_id,
-                m.CheckItemRuntimeBundleVersionRecord.status == 'active').all():
-            if bundle.id in self.recipes:
-                continue
-            recipe = {'check': self.add('check_version', check_id),
-                      'implementation': self.add('implementation_version', bundle.implementation_version_id),
-                      'identity': self.add('identity_version', bundle.entity_identity_policy_version_id), 'assets': []}
-            link = self.db.query(m.CheckItemImplementationLinkRecord).filter_by(check_item_version_id=check_id, implementation_version_id=bundle.implementation_version_id).first()
-            if link is None:
-                raise ValueError('运行包检查项与实现的关联缺失')
-            self.add('link', link.id)
-            if bundle.comparison_profile_version_id:
-                recipe['comparison'] = self.add('comparison_version', bundle.comparison_profile_version_id)
-            for asset in self.db.query(m.RuntimeBundleAssetRecord).filter_by(bundle_version_id=bundle.id).all():
-                if asset.asset_type == 'command_adapter_projection':
-                    continue  # Included in the immutable implementation.
-                if asset.asset_type not in kinds:
-                    raise ValueError(f'运行包包含不支持的依赖：{asset.asset_type}')
-                recipe['assets'].append({'role': asset.asset_type, 'asset': self.add(kinds[asset.asset_type], asset.asset_version_id)})
-            self.recipes[bundle.id] = recipe

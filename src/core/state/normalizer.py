@@ -23,29 +23,12 @@ from src.core.check_items.command_adapter import (
     execute_adapter,
     is_direct_projection_adapter,
 )
-from src.core.observation.record_set_relations import (
-    materialize_record_set_references,
-)
-from src.core.observation.semantic_projection import (
-    SemanticProjectionError,
-    dimension_value_signature,
-    project_value,
-    resolve_dimensions,
-)
-from src.core.parser.key_contract import EntityKeyError, build_entity_key
+from src.core.observation.semantic_projection import SemanticProjectionError
+from src.core.parser.key_contract import EntityKeyError
 from src.core.parser.repository import ParserTemplateRepository
-from src.core.parser.value_types import is_unassigned_ip, is_unavailable_value
 from src.core.patrol.command_splitter import canonicalize_command
 from src.core.state.domain import StateObservation
-from src.core.state.observation_applicability import (
-    APPLICABILITY_CONTEXT_KEY,
-    applicability_context_fields,
-)
 from src.core.state.repository import StateRepository
-
-DEFAULT_IGNORE_FIELDS = {"uptime"}
-EMPTY_PLACEHOLDERS = {"", "-", "--", "n/a", "na", "none", "null"}
-PLACEHOLDER_NORMALIZED_FIELDS = {"description"}
 
 
 class ObservationContractVersionError(ValueError):
@@ -155,56 +138,6 @@ def _records(value: Any) -> list[dict[str, Any]]:
     return [{"value": value}]
 
 
-def _value_parts(value: Any) -> tuple[str | None, float | None, str]:
-    if value is None:
-        return None, None, "null"
-    if isinstance(value, bool):
-        return str(value).lower(), float(int(value)), "boolean"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value), float(value), "number"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True), None, "json"
-    text = str(value)
-    try:
-        number = float(text.strip().rstrip("%"))
-    except (TypeError, ValueError):
-        number = None
-    return text, number, "string"
-
-
-def _normalize_observation_value(
-    field_name: str,
-    value: Any,
-    *,
-    validator: dict[str, Any] | None = None,
-) -> Any:
-    field = str(field_name).strip().lower()
-    validator_type = str((validator or {}).get("type") or "").lower()
-    if isinstance(value, str):
-        text = value.strip()
-        if field in PLACEHOLDER_NORMALIZED_FIELDS and text.lower() in EMPTY_PLACEHOLDERS:
-            return ""
-        if is_unavailable_value(text, (validator or {}).get("unavailable_tokens")):
-            return None
-        if validator_type in {"number", "percent"}:
-            numeric_text = text.rstrip("%").strip()
-            try:
-                return float(numeric_text)
-            except ValueError:
-                return text
-        if validator_type == "ip_or_unassigned":
-            if is_unassigned_ip(text):
-                return text.lower()
-            try:
-                if "/" in text:
-                    return ipaddress.ip_interface(text).with_prefixlen
-                return ipaddress.ip_address(text).compressed
-            except ValueError:
-                return text
-        return text
-    return value
-
-
 def _digest(parts: list[Any]) -> str:
     encoded = json.dumps(
         parts,
@@ -218,23 +151,6 @@ def _digest(parts: list[Any]) -> str:
 
 
 
-
-
-def _looks_like_header_artifact(
-    record: dict[str, Any],
-    *,
-    entity_type: str,
-    primary_keys: list[str],
-) -> bool:
-    if entity_type not in {"interface_l2", "interface_l3"}:
-        return False
-    if primary_keys != ["interface"]:
-        return False
-    interface = str(record.get("interface") or "").strip().lower()
-    if interface in {"interface", "port", "name", "interface name", "port name"}:
-        return True
-    status = str(record.get("status") or "").strip().lower()
-    return interface in {"ifname", "intf"} and status in {"status", "link"}
 
 
 def _reconcile_snapshot_observations(
@@ -265,6 +181,107 @@ def _reconcile_snapshot_observations(
     return list(by_observation_id.values())
 
 
+def _raw_hash_observations(
+    snapshot: dict[str, Any],
+    *,
+    mode: str,
+    source: str,
+    dataset_id: str | None,
+    parser_failure_text_comparison: bool,
+) -> list[StateObservation]:
+    raw_hash = str(snapshot.get("raw_text_hash") or "").strip()
+    if not raw_hash:
+        return []
+    metadata_json = dict(snapshot.get("metadata_json") or {})
+    external_device_id = str(snapshot["device_id"])
+    state_device_id = str(snapshot.get("inventory_device_id") or external_device_id)
+    entity_type = "raw_command_output"
+    entity_key = json.dumps(
+        [canonicalize_command(snapshot["canonical_command"])],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    observation_type = "raw.command.hash"
+    state_key = _digest([state_device_id, entity_type, entity_key, observation_type, ""])
+    observation_key = _digest(
+        [snapshot["id"], state_device_id, entity_type, entity_key, "raw_text_hash", "", raw_hash]
+    )
+    observation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, observation_key))
+    execution_item_id = str(snapshot.get("execution_item_id") or "")
+    command_ordinal = int(metadata_json.get("command_ordinal") or 0)
+    fact_order_key = f"{command_ordinal:020d}|{execution_item_id}|{observation_id}"
+    return [
+        StateObservation(
+            observation_id=observation_id,
+            idempotency_key=observation_key,
+            state_key=state_key,
+            run_id=snapshot["run_id"],
+            snapshot_id=snapshot["id"],
+            dataset_id=dataset_id,
+            mode=mode,
+            source=source,
+            source_type=str(snapshot.get("source_type") or "cli"),
+            evidence_id=snapshot.get("evidence_id"),
+            schema_id=snapshot.get("schema_id") or snapshot.get("parser_template_id"),
+            device_id=state_device_id,
+            vendor=snapshot.get("vendor"),
+            model=snapshot.get("model"),
+            canonical_command=snapshot["canonical_command"],
+            entity_type=entity_type,
+            entity_key=entity_key,
+            field_name="raw_text_hash",
+            observation_type=observation_type,
+            semantic_type="sha256",
+            unit=None,
+            dimensions={},
+            dimension_signature="",
+            value=raw_hash,
+            value_text=raw_hash,
+            value_number=None,
+            value_type="string",
+            observation_kind="state",
+            observed_at=str(snapshot["observed_at"]),
+            parser_template_id=snapshot.get("parser_template_id"),
+            parser_version=snapshot.get("parser_version"),
+            contract_version=None,
+            execution_item_id=execution_item_id,
+            fact_order_key=fact_order_key,
+            confidence=1.0,
+            metadata={
+                "canonical_command": snapshot["canonical_command"],
+                "primary_keys": [],
+                "source_entity_type": entity_type,
+                "source_entity_key": entity_key,
+                "canonical_entity_type": entity_type,
+                "entity_identity_fields": [],
+                "canonical_identity": None,
+                "evidence_id": snapshot.get("evidence_id"),
+                "source_type": str(snapshot.get("source_type") or "cli"),
+                "external_device_id": external_device_id,
+                "inventory_device_id": snapshot.get("inventory_device_id"),
+                "execution_item_id": snapshot.get("execution_item_id"),
+                "collection_item_id": metadata_json.get("collection_item_id"),
+                "command_ordinal": metadata_json.get("command_ordinal"),
+                "historical_backfill": bool(metadata_json.get("historical_backfill")),
+                "backfill_job_id": metadata_json.get("backfill_job_id"),
+                "identity_status": (
+                    "inventory_bound" if snapshot.get("inventory_device_id") else "external_fallback"
+                ),
+                "observation_type": observation_type,
+                "semantic_type": "sha256",
+                "availability": "available",
+                "parser_contract_version": snapshot.get("contract_version"),
+                "unstructured_comparison": {
+                    "profile": metadata_json.get("comparison_profile"),
+                    "profile_version": metadata_json.get("comparison_profile_version"),
+                },
+                "parser_failure_text_comparison": parser_failure_text_comparison,
+                "dimensions": {},
+            },
+        )
+    ]
+
+
 def observations_from_snapshot(
     snapshot: dict[str, Any],
     *,
@@ -275,566 +292,39 @@ def observations_from_snapshot(
     _contract_override: dict[str, Any] | None = None,
     _record_set_name: str | None = None,
 ) -> list[StateObservation]:
+    del observation_contract_version, _record_set_name
     metadata_json = dict(snapshot.get("metadata_json") or {})
     parse_status = str(snapshot.get("parse_status") or "")
-    parser_failure_text_comparison = parse_status in {
-        "template_missing",
-        "parse_failed",
-    }
+    parser_failure_text_comparison = parse_status in {"template_missing", "parse_failed"}
     raw_text_comparison = (
         metadata_json.get("handling") == "raw_hash_diff"
         or parser_failure_text_comparison
     )
-    structured = snapshot.get("structured_json")
-    if (
-        structured is None
-        and raw_text_comparison
-        and snapshot.get("raw_text_hash")
-    ):
-        structured = [{"raw_text_hash": snapshot.get("raw_text_hash")}]
-    if structured is None:
-        return []
     if raw_text_comparison:
-        contract = {
-            "entity_type": "raw_command_output",
-            "primary_keys": [],
-            "state_semantics": {
-                "raw_text_hash": {
-                    "observation_type": "raw.command.hash",
-                    "semantic_type": "sha256",
-                }
-            },
-        }
-    else:
-        if _contract_override is None:
-            adapter_projection = _adapter_projection(
-                snapshot,
-                mode=mode,
-                source=source,
-                dataset_id=dataset_id,
-            )
-            if adapter_projection is not None:
-                return adapter_projection[0]
-            raise LegacyObservationRuntimeRetiredError("缺少检查项 command-adapter/v2 命令适配器，无法生成标准数据")
-        contract = dict(_contract_override)
-        record_sets = [
-            dict(item)
-            for item in contract.get("record_sets") or ()
-            if isinstance(item, dict)
-        ]
-        if record_sets:
-            if isinstance(structured, dict) and isinstance(
-                structured.get("record_sets"), dict
-            ):
-                structured_sets = dict(structured["record_sets"])
-            elif isinstance(structured, dict) and all(
-                str(item.get("name") or "") in structured for item in record_sets
-            ):
-                structured_sets = structured
-            elif len(record_sets) == 1:
-                structured_sets = {
-                    str(record_sets[0].get("name") or "default"): structured
-                }
-            else:
-                raise ValueError(
-                    "multi-record ObservationContract requires structured_json.record_sets"
-                )
-            structured_sets, record_sets = materialize_record_set_references(
-                contract=contract,
-                structured_sets=structured_sets,
-            )
-            observations: list[StateObservation] = []
-            for record_set in record_sets:
-                name = str(record_set.get("name") or "").strip()
-                if not name:
-                    raise ValueError("ObservationContract record set requires name")
-                child_snapshot = dict(snapshot)
-                child_snapshot["structured_json"] = structured_sets.get(name, [])
-                child_contract = {
-                    **contract,
-                    **record_set,
-                    "schema_id": contract.get("schema_id"),
-                    "contract_id": contract.get("contract_id"),
-                    "contract_version": contract.get("contract_version"),
-                    "contract_sha256": contract.get("contract_sha256"),
-                    "record_sets": [],
-                }
-                observations.extend(
-                    observations_from_snapshot(
-                        child_snapshot,
-                        mode=mode,
-                        source=source,
-                        dataset_id=dataset_id,
-
-                        _contract_override=child_contract,
-                        _record_set_name=name,
-                    )
-                )
-            return _reconcile_snapshot_observations(observations)
-    source_entity_type = str(contract.get("entity_type") or "record")
-    entity_type = str(
-        contract.get("canonical_entity_type") or source_entity_type
+        return _raw_hash_observations(
+            snapshot,
+            mode=mode,
+            source=source,
+            dataset_id=dataset_id,
+            parser_failure_text_comparison=parser_failure_text_comparison,
+        )
+    if snapshot.get("structured_json") is None:
+        return []
+    if _contract_override is not None:
+        raise LegacyObservationRuntimeRetiredError(
+            "V1 ObservationContract 运行时已彻底退役，请使用 command-adapter/v2"
+        )
+    adapter_projection = _adapter_projection(
+        snapshot,
+        mode=mode,
+        source=source,
+        dataset_id=dataset_id,
     )
-    primary_keys = [str(key) for key in contract.get("primary_keys") or []]
-    primary_key_names = {
-        key.strip().casefold() for key in primary_keys if key.strip()
-    }
-    entity_identity_fields = [
-        str(key)
-        for key in contract.get("entity_identity_fields") or []
-        if str(key).strip()
-    ]
-    entity_dimensions = dict(contract.get("entity_dimensions") or {})
-    ignore_fields = {str(field).strip().lower() for field in contract.get("ignore_fields") or []}
-    ignore_fields.update(DEFAULT_IGNORE_FIELDS)
-    state_semantics = dict(contract.get("state_semantics") or {})
-    validators = dict(contract.get("validators") or {})
-    observations: list[StateObservation] = []
-    external_device_id = str(snapshot["device_id"])
-    state_device_id = str(snapshot.get("inventory_device_id") or external_device_id)
-
-    def emits_empty_value(field_name: str) -> bool:
-        normalized_name = str(field_name).strip().lower()
-        semantics = state_semantics.get(field_name) or state_semantics.get(
-            normalized_name
-        )
-        return bool(
-            isinstance(semantics, dict)
-            and semantics.get("emit_when_empty") is True
-        )
-
-    def emits_state_observation(field_name: str) -> bool:
-        normalized_name = str(field_name).strip().lower()
-        semantics = state_semantics.get(field_name) or state_semantics.get(
-            normalized_name
-        )
-        if not isinstance(semantics, dict):
-            return True
-        if semantics.get("ignore") is True or semantics.get("monitor") is False:
-            return False
-        comparison_role = str(
-            semantics.get("comparison_role") or ""
-        ).strip()
-        return not comparison_role or comparison_role == "observation"
-
-    def append_observation(
-        *,
-        record: dict[str, Any],
-        normalized_record: dict[str, Any],
-        entity_key: str,
-        source_entity_key: str,
-        canonical_identity: dict[str, Any] | None,
-        field_name: str,
-        raw_value: Any,
-        value_index: int | None,
-    ) -> None:
-        normalized_field_name = str(field_name).strip().lower()
-        validator = validators.get(field_name) or validators.get(normalized_field_name)
-        if not isinstance(validator, dict):
-            validator = {}
-        validator_type = str(validator.get("type") or "").lower()
-        unavailable_token = (
-            str(raw_value).strip()
-            if is_unavailable_value(raw_value, validator.get("unavailable_tokens"))
-            else None
-        )
-        source_value = _normalize_observation_value(
-            str(field_name),
-            raw_value,
-            validator=validator,
-        )
-        field_semantics = state_semantics.get(field_name) or state_semantics.get(
-            normalized_field_name
-        )
-        if not isinstance(field_semantics, dict):
-            field_semantics = {}
-        field_semantics = dict(field_semantics)
-        if validator_type == "percent":
-            field_semantics.setdefault("semantic_type", "percentage")
-            field_semantics.setdefault("unit", "%")
-        elif validator_type == "ip_or_unassigned":
-            field_semantics.setdefault("semantic_type", "ip_address")
-        value = project_value(
-            field_name=normalized_field_name,
-            source_value=source_value,
-            normalized_record=normalized_record,
-            field_semantics=field_semantics,
-            value_index=value_index,
-        )
-        context_fields = set(
-            applicability_context_fields(field_semantics.get("applicability"))
-        )
-        context_fields.update(
-            str(item)
-            for item in field_semantics.get("context_fields") or []
-            if str(item).strip()
-        )
-        threshold_references = {
-            str(role): dict(reference)
-            for role, reference in dict(
-                field_semantics.get("threshold_references") or {}
-            ).items()
-            if isinstance(reference, dict)
-        }
-        observation_context = None
-        if context_fields or threshold_references:
-            observation_context = {}
-            for context_field in context_fields:
-                context_validator = validators.get(context_field)
-                if not isinstance(context_validator, dict):
-                    context_validator = {}
-                context_value = normalized_record.get(context_field)
-                if value_index is not None and isinstance(context_value, list):
-                    context_value = (
-                        context_value[value_index]
-                        if value_index < len(context_value)
-                        else None
-                    )
-                observation_context[context_field] = _normalize_observation_value(
-                    context_field,
-                    context_value,
-                    validator=context_validator,
-                )
-            threshold_fields = sorted(
-                {
-                    str(reference.get("context_key") or reference.get("field_name") or "")
-                    for reference in threshold_references.values()
-                    if str(reference.get("field_name") or "").strip()
-                }
-            )
-            runtime_threshold_fields: list[str] = []
-            threshold_reference_sources: dict[str, Any] = {}
-            for role, raw_reference in threshold_references.items():
-                source_field = str(
-                    raw_reference.get("runtime_field_name")
-                    or raw_reference.get("field_name")
-                    or ""
-                ).strip()
-                context_key = str(
-                    raw_reference.get("context_key") or source_field
-                ).strip()
-                if not source_field or not context_key:
-                    continue
-                source_value = normalized_record.get(source_field)
-                if source_value in (None, ""):
-                    continue
-                reference_validator = raw_reference.get("validator")
-                if not isinstance(reference_validator, dict):
-                    reference_validator = validators.get(
-                        str(raw_reference.get("field_name") or "")
-                    )
-                if not isinstance(reference_validator, dict):
-                    reference_validator = {}
-                source_value = _normalize_observation_value(
-                    str(raw_reference.get("field_name") or source_field),
-                    source_value,
-                    validator=reference_validator,
-                )
-                if source_value in (None, ""):
-                    continue
-                observation_context[context_key] = source_value
-                runtime_threshold_fields.append(context_key)
-                threshold_reference_sources[str(role)] = {
-                    key: raw_reference.get(key)
-                    for key in (
-                        "source",
-                        "record_set_name",
-                        "relation_name",
-                        "field_name",
-                    )
-                    if raw_reference.get(key) is not None
-                }
-            populated_thresholds = [
-                field
-                for field in threshold_fields
-                if observation_context.get(field) not in (None, "")
-            ]
-            populated_thresholds = sorted(
-                set(runtime_threshold_fields or populated_thresholds)
-            )
-            if populated_thresholds:
-                observation_context["threshold_source"] = "device_output"
-                observation_context["threshold_confidence"] = "authoritative"
-                observation_context["threshold_fields"] = populated_thresholds
-                if threshold_reference_sources:
-                    observation_context["threshold_reference_sources"] = (
-                        threshold_reference_sources
-                    )
-        dimensions = resolve_dimensions(
-            field_semantics.get("dimensions"),
-            normalized_record,
-            value_index=value_index,
-        )
-        dimension_signature = dimension_value_signature(dimensions)
-        value_text, value_number, value_type = _value_parts(value)
-        observation_type = (
-            str(field_semantics.get("observation_type"))
-            if field_semantics.get("observation_type")
-            else None
-        )
-        semantic_field = observation_type or normalized_field_name
-        state_key = _digest(
-            [
-                state_device_id,
-                entity_type,
-                entity_key,
-                semantic_field,
-                dimension_signature,
-            ]
-        )
-        observation_key = _digest(
-            [
-                snapshot["id"],
-                state_device_id,
-                entity_type,
-                entity_key,
-                semantic_field,
-                dimension_signature,
-                value,
-            ]
-        )
-        observation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, observation_key))
-        execution_item_id = str(snapshot.get("execution_item_id") or "")
-        command_ordinal = int(
-            (snapshot.get("metadata_json") or {}).get("command_ordinal") or 0
-        )
-        fact_order_key = f"{command_ordinal:020d}|{execution_item_id}|{observation_id}"
-        observations.append(
-            StateObservation(
-                observation_id=observation_id,
-                idempotency_key=observation_key,
-                state_key=state_key,
-                run_id=snapshot["run_id"],
-                snapshot_id=snapshot["id"],
-                dataset_id=dataset_id,
-                mode=mode,
-                source=source,
-                source_type=str(snapshot.get("source_type") or "cli"),
-                evidence_id=snapshot.get("evidence_id"),
-                schema_id=(
-                    contract.get("schema_id")
-                    or snapshot.get("schema_id")
-                    or snapshot.get("parser_template_id")
-                ),
-                device_id=state_device_id,
-                vendor=snapshot.get("vendor"),
-                model=snapshot.get("model"),
-                canonical_command=snapshot["canonical_command"],
-                entity_type=entity_type,
-                entity_key=entity_key,
-                field_name=str(field_name),
-                observation_type=observation_type,
-                semantic_type=(
-                    str(field_semantics.get("semantic_type"))
-                    if field_semantics.get("semantic_type")
-                    else None
-                ),
-                unit=(
-                    str(
-                        field_semantics.get("canonical_unit")
-                        or field_semantics.get("unit")
-                    )
-                    if (
-                        field_semantics.get("canonical_unit")
-                        or field_semantics.get("unit")
-                    )
-                    else None
-                ),
-                dimensions=dimensions,
-                dimension_signature=dimension_signature,
-                value=value,
-                value_text=value_text,
-                value_number=value_number,
-                value_type=value_type,
-                observation_kind="state",
-                observed_at=str(snapshot["observed_at"]),
-                parser_template_id=snapshot.get("parser_template_id"),
-                parser_version=snapshot.get("parser_version"),
-                contract_version=contract.get("contract_version"),
-                execution_item_id=execution_item_id,
-                fact_order_key=fact_order_key,
-                confidence=1.0,
-                metadata={
-                    "canonical_command": snapshot["canonical_command"],
-                    "primary_keys": primary_keys,
-                    "source_entity_type": source_entity_type,
-                    "source_entity_key": source_entity_key,
-                    "canonical_entity_type": entity_type,
-                    "entity_identity_fields": entity_identity_fields,
-                    "canonical_identity": canonical_identity,
-                    "evidence_id": snapshot.get("evidence_id"),
-                    "source_type": str(snapshot.get("source_type") or "cli"),
-                    "external_device_id": external_device_id,
-                    "inventory_device_id": snapshot.get("inventory_device_id"),
-                    "execution_item_id": snapshot.get("execution_item_id"),
-                    "collection_item_id": (
-                        (snapshot.get("metadata_json") or {}).get("collection_item_id")
-                    ),
-                    "command_ordinal": (
-                        (snapshot.get("metadata_json") or {}).get("command_ordinal")
-                    ),
-                    "historical_backfill": bool(
-                        (snapshot.get("metadata_json") or {}).get("historical_backfill")
-                    ),
-                    "backfill_job_id": (
-                        (snapshot.get("metadata_json") or {}).get("backfill_job_id")
-                    ),
-                    "identity_status": (
-                        "inventory_bound"
-                        if snapshot.get("inventory_device_id")
-                        else "external_fallback"
-                    ),
-                    "observation_type": field_semantics.get("observation_type"),
-                    "semantic_type": field_semantics.get("semantic_type"),
-                    "unit": field_semantics.get("unit"),
-                    "canonical_unit": field_semantics.get("canonical_unit"),
-                    "source_value": source_value if value != source_value else None,
-                    "availability": "unavailable" if unavailable_token else "available",
-                    "unavailable_token": unavailable_token,
-                    "parser_contract_version": snapshot.get("contract_version"),
-                    "observation_contract_id": contract.get("contract_id"),
-                    "observation_contract_version": contract.get("contract_version"),
-                    "observation_contract_digest": contract.get("contract_sha256"),
-                    "unstructured_comparison": {
-                        "profile": (snapshot.get("metadata_json") or {}).get(
-                            "comparison_profile"
-                        ),
-                        "profile_version": (snapshot.get("metadata_json") or {}).get(
-                            "comparison_profile_version"
-                        ),
-                    }
-                    if raw_text_comparison
-                    else None,
-                    "parser_failure_text_comparison": parser_failure_text_comparison,
-                    "semantics": field_semantics,
-                    "dimensions": dimensions,
-                    "dimension_signature": dimension_signature,
-                    "record_set_name": _record_set_name,
-                    "value_index": value_index + 1 if value_index is not None else None,
-                    APPLICABILITY_CONTEXT_KEY: observation_context,
-                },
-            )
-        )
-
-    for record in _records(structured):
-        if _looks_like_header_artifact(
-            record,
-            entity_type=source_entity_type,
-            primary_keys=primary_keys,
-        ):
-            continue
-        normalized_record: dict[str, Any] = {}
-        for record_field, record_value in record.items():
-            normalized_name = str(record_field).strip().lower()
-            record_validator = validators.get(record_field) or validators.get(
-                normalized_name
-            )
-            if not isinstance(record_validator, dict):
-                record_validator = {}
-            if isinstance(record_value, list):
-                normalized_value = [
-                    _normalize_observation_value(
-                        str(record_field),
-                        item,
-                        validator=record_validator,
-                    )
-                    for item in record_value
-                ]
-            else:
-                normalized_value = _normalize_observation_value(
-                    str(record_field),
-                    record_value,
-                    validator=record_validator,
-                )
-            normalized_record[record_field] = normalized_value
-            normalized_record.setdefault(normalized_name, normalized_value)
-        source_entity_key = build_entity_key(record, primary_keys)
-        canonical_identity: dict[str, Any] | None = None
-        if entity_dimensions:
-            from src.core.check_items.identity import normalize_entity_identity
-
-            resolved_identity = resolve_dimensions(
-                entity_dimensions,
-                normalized_record,
-                context={"device_id": state_device_id},
-            )
-            identity_fields = entity_identity_fields or list(
-                entity_dimensions
-            )
-            if (
-                len(identity_fields) != len(set(identity_fields))
-                or set(identity_fields) != set(resolved_identity)
-            ):
-                raise SemanticProjectionError(
-                    "entity_identity_fields must uniquely match entity_dimensions"
-                )
-            identity_decision = normalize_entity_identity(
-                entity_type=entity_type,
-                identity_values=resolved_identity,
-                primary_keys=identity_fields,
-            )
-            entity_key = identity_decision.entity_key
-            canonical_identity = {
-                "values": identity_decision.values,
-                "policy_id": identity_decision.policy_id,
-                "policy_version": identity_decision.policy_version,
-                "policy_digest": identity_decision.policy_digest,
-                "matched_policy_index": identity_decision.matched_policy_index,
-            }
-        else:
-            entity_key = source_entity_key
-        if raw_text_comparison:
-            # Text is command-scoped: all empty-primary-key records must not
-            # collapse into a single raw hash for the entire device.
-            entity_key = json.dumps(
-                [canonicalize_command(snapshot["canonical_command"])],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        for field_name in sorted(record):
-            normalized_field_name = str(field_name).strip().lower()
-            if (
-                normalized_field_name in ignore_fields
-                or normalized_field_name in primary_key_names
-                or not emits_state_observation(str(field_name))
-            ):
-                continue
-            raw_value = record.get(field_name)
-            if isinstance(raw_value, list):
-                for value_index, item in enumerate(raw_value):
-                    if (
-                        item is None
-                        or (isinstance(item, str) and not item.strip())
-                    ) and not emits_empty_value(str(field_name)):
-                        continue
-                    append_observation(
-                        record=record,
-                        normalized_record=normalized_record,
-                        entity_key=entity_key,
-                        source_entity_key=source_entity_key,
-                        canonical_identity=canonical_identity,
-                        field_name=str(field_name),
-                        raw_value=item,
-                        value_index=value_index,
-                    )
-                continue
-            if (
-                raw_value is None
-                or (isinstance(raw_value, str) and not raw_value.strip())
-            ) and not emits_empty_value(str(field_name)):
-                continue
-            append_observation(
-                record=record,
-                normalized_record=normalized_record,
-                entity_key=entity_key,
-                source_entity_key=source_entity_key,
-                canonical_identity=canonical_identity,
-                field_name=str(field_name),
-                raw_value=raw_value,
-                value_index=None,
-            )
-    return _reconcile_snapshot_observations(observations)
-
+    if adapter_projection is not None:
+        return adapter_projection[0]
+    raise LegacyObservationRuntimeRetiredError(
+        "缺少检查项 command-adapter/v2 命令适配器，无法生成标准数据"
+    )
 
 def _build_snapshot_normalization(
     repository: StateRepository,

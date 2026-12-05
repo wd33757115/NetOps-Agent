@@ -354,13 +354,7 @@ class AdapterFieldService:
 def _switch(
     db: Any, context: dict[str, Any], template_text: str, fields: list[str], *, actor: str, now: datetime
 ) -> dict[str, Any]:
-    """Template, adapter version and runtime bundles move together inside the caller's transaction."""
-
-    from src.apps.rule_governance.backend.check_items.catalog_governance import _joined
-    from src.apps.rule_governance.backend.check_items.runtime_bundle import (
-        CheckItemRuntimeBundleService,
-        RuntimeBundleValidationError,
-    )
+    """Template and adapter version move together inside the caller's transaction."""
 
     implementation_id, check_item_id = context["adapter"].id, context["item"].id
     adapter = (
@@ -561,53 +555,13 @@ def _switch(
                 created_at=now,
             ))
     db.flush()
-
-    # 3. Every runtime bundle the old adapter version carried is rebuilt on the new one.
-    carried = (
-        db.query(CheckItemRuntimeBundleVersionRecord)
-        .filter(
-            CheckItemRuntimeBundleVersionRecord.status == "active",
-            CheckItemRuntimeBundleVersionRecord.implementation_version_id == str(old.id),
-        )
-        .all()
-    )
-    service = CheckItemRuntimeBundleService(lambda: _joined(db))
-    bundles, blockers = [], []
-    for bundle_row in carried:
-        selection = {
-            "check_item_version_id": str(bundle_row.check_item_version_id),
-            "implementation_version_id": candidate.version_id,
-        }
-        try:
-            preview = service.preview_assembly(**selection)
-            if preview.get("blockers"):
-                raise RuntimeBundleValidationError(
-                    [str(item.get("message") or item.get("code")) for item in preview["blockers"]]
-                )
-            draft = service.assemble(**selection, preview_digest=preview["preview_digest"], actor=actor)
-            service.activate_in_session(
-                db,
-                draft["version_id"],
-                actor=actor,
-                reason=f"补字段：{'、'.join(fields)}",
-                now=now,
-                allow_same_actor=True,
-                audit_action="runtime_bundle_adapter_fields",
-            )
-        except RuntimeBundleValidationError as exc:
-            blockers.append("；".join(exc.blockers))
-            continue
-        bundles.append(str(draft["version_id"]))
-    if blockers:
-        raise AdapterFieldsError("运行包无法切到新的适配器版本，没有做任何改动：" + "；".join(blockers))
-    db.flush()
     return {
         "template_id": new_template_id,
         "previous_template_id": str(template.id),
         "implementation_version_id": candidate.version_id,
         "implementation_version": int(candidate.version),
         "previous_implementation_version": int(old.version),
-        "runtime_bundle_version_ids": bundles,
+        "runtime_bundle_version_ids": [],
     }
 
 

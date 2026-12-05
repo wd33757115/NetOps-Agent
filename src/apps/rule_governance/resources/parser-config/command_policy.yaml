@@ -144,3 +144,4 @@ commands:
   display clock: {enabled: true, asset_mode: observation_only}
   show clock: {enabled: false, handling: raw_only}
   screen-length disable: {enabled: false, handling: not_applicable}
+  screen-length 0 temporary: {enabled: false, handling: not_applicable}

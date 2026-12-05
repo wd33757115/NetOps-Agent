@@ -4,8 +4,6 @@ from src.infrastructure.db.models import (
     OfflinePatrolJobRecord,
     ParserControlSetting,
     ParserTemplateJob,
-    RolloutOutboxRecord,
-    RolloutStageExecutionRecord,
     WorkflowRun,
     WorkflowStepRecord,
 )
@@ -64,21 +62,6 @@ def drain():
                     "failed",
                     "应用停用，已保留导入证据，请检查后重新执行",
                 )
-        for stage in (
-            db.query(RolloutStageExecutionRecord)
-            .filter(
-                RolloutStageExecutionRecord.status.in_(
-                    ["queued", "running", "capturing", "evaluating"]
-                )
-            )
-            .with_for_update()
-            .all()
-        ):
-            stage.status, stage.failure_code = "failed", "app_disabled"
-            stage.fencing_token = int(stage.fencing_token or 0) + 1
-        db.query(RolloutOutboxRecord).filter(
-            RolloutOutboxRecord.status.in_(["pending", "publishing"])
-        ).update({"status": "cancelled"})
         for run in (
             db.query(WorkflowRun)
             .filter(WorkflowRun.template_name.in_(RETIRED_WORKFLOWS))
@@ -124,15 +107,6 @@ def pending():
             )
             .count()
         )
-        stages = (
-            db.query(RolloutStageExecutionRecord)
-            .filter(
-                RolloutStageExecutionRecord.status.in_(
-                    ["queued", "running", "capturing", "evaluating"]
-                )
-            )
-            .count()
-        )
         from .check_items.adapter_field_service import active_trials
 
-        return controls + parsers + legacy + sources + stages + active_trials()
+        return controls + parsers + legacy + sources + active_trials()

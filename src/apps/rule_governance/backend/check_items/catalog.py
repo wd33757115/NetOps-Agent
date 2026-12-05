@@ -415,21 +415,6 @@ def validate_check_item_definition(item: CheckItemDefinition) -> None:
         errors.append(
             f"{item.id}.canonical_contract.observations is required for structured results"
         )
-    from src.core.check_items.report_projection import (
-        load_report_projection_catalog,
-        normalize_projection_ref,
-    )
-
-    projection_ref = normalize_projection_ref(item.report_projection)
-    if projection_ref != "auto@1":
-        profile = load_report_projection_catalog().get(projection_ref)
-        if profile is None:
-            errors.append(f"{item.id} references unknown report projection {projection_ref}")
-        elif profile.check_item_id != item.id:
-            errors.append(
-                f"{item.id} cannot use report projection {projection_ref}: "
-                "check item mismatch"
-            )
     if errors:
         raise ValueError("invalid check item definition: " + "; ".join(errors))
     _validate_evidence_policies(

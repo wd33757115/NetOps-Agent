@@ -19,18 +19,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.apps.rule_governance.backend.check_items.adapter_projection_migration import (
-    AdapterProjectionCutoverInventoryService,
     generate_projection_candidate,
 )
-from src.apps.rule_governance.backend.check_items.rollout_execution import (
-    RolloutStageExecutionService,
-)
-from src.apps.rule_governance.backend.check_items.rollout_legacy import (
-    LegacyRouteError,
-    RolloutLegacyRouteService,
-)
 from src.apps.rule_governance.backend.parser.assets import TemplateAssetStore, safe_slug
-from src.apps.rule_governance.backend.parser.backfill import ParserBackfillService
 from src.apps.rule_governance.backend.parser.bootstrap import bootstrap_shared_templates
 from src.apps.rule_governance.backend.parser.dialect_audit import TextFSMDialectAuditService
 from src.apps.rule_governance.backend.parser.discovery_assets import bootstrap_discovery_assets
@@ -54,13 +45,8 @@ from src.apps.rule_governance.backend.parser.repository import (
     parser_semantic_review_activation_errors,
 )
 from src.apps.rule_governance.backend.parser.runtime import ParserRuntime
-from src.apps.rule_governance.backend.parser.semantic_catalog import load_semantic_catalog
 from src.apps.rule_governance.backend.parser.tasks import dispatch_ready_parser_jobs
 from src.apps.rule_governance.backend.parser.worker import PARSER_EXECUTION_TASK
-from src.apps.rule_governance.backend.parser.value_mapping_config import (
-    parser_value_mapping_view,
-    save_value_mapping_document,
-)
 from src.apps.rule_governance.backend.parser.work_queue import ParserWorkQueueService
 from src.apps.rule_governance.backend.rule_control import (
     RuleAssetApprovalService,
@@ -68,35 +54,18 @@ from src.apps.rule_governance.backend.rule_control import (
     RuleGenerationJobStateError,
     RuntimeRuleAssetSeedService,
 )
-from src.apps.rule_governance.backend.rule_control.bundles import RuleAssetBundleService
 from src.apps.rule_governance.backend.rule_control.command_asset_units import (
     RuleAssetCommandUnitService,
-)
-from src.apps.rule_governance.backend.rule_control.engineering_revision import (
-    RuleAssetEngineeringRevisionError,
-    RuleAssetEngineeringRevisionService,
 )
 from src.apps.rule_governance.backend.access import app_user
 from src.auth.models import CurrentUser
 from src.core.celery_tasks.celery_app import celery
 from src.core.check_items import (
-    AssessmentPolicyAssetService,
-    AssessmentPolicyConflictError,
-    AssessmentPolicyMigrationService,
-    AssetGapRepository,
     CanonicalRuleContextService,
     CatalogGovernanceConflictError,
     CheckItemCatalogGovernanceService,
     CheckItemCatalogRepository,
-    CheckItemEffectivePlanService,
-    CheckItemRuntimeBundleService,
-    EffectivePlanRequest,
     PatrolProfileCheckItemRepository,
-    RolloutCampaignService,
-    RolloutValidationError,
-    RuntimeBundleValidationError,
-    build_inventory_snapshot,
-    build_target_manifest,
     check_item_display_description,
     check_item_display_name,
     load_canonical_catalog,
@@ -196,11 +165,6 @@ def _required_reason(value: str | None, *, action: str) -> str:
     return reason
 
 
-def _raise_assessment_policy_error(exc: ValueError) -> None:
-    if isinstance(exc, AssessmentPolicyConflictError):
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    status_code = 404 if "not found" in str(exc).casefold() else 422
-    raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
 class ParserDispatchControlRequest(BaseModel):
@@ -273,10 +237,6 @@ class ParserSpecSuggestionRequest(BaseModel):
     reason: str | None = None
     revision_instruction: str | None = Field(default=None, max_length=4000)
     check_item_id: str | None = Field(default=None, max_length=128)
-
-
-class ParserValueMappingUpdateRequest(BaseModel):
-    scoped_value_mappings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ParserManualCandidateRequest(BaseModel):
@@ -747,22 +707,6 @@ class RolloutRoutingDecisionRequest(BaseModel):
     comparison_context_digest: str
 
 
-def _raise_rollout_error(exc: RolloutValidationError) -> None:
-    status_code = {
-        "not_found": 404,
-        "separation_of_duties": 409,
-        "idempotency_conflict": 409,
-        "new_campaign_required": 409,
-        "rollout_blocked": 409,
-    }.get(exc.code, 422)
-    raise HTTPException(
-        status_code=status_code,
-        detail={
-            "message": "渐进发布操作被阻断",
-            "code": exc.code,
-            "blockers": list(exc.blockers),
-        },
-    ) from exc
 
 
 def _raise_catalog_governance_error(exc: ValueError) -> None:
@@ -868,34 +812,6 @@ def _adapter_projection_context(
             "field_contract": field_contract,
         },
     }
-
-
-@router.get("/value-mappings")
-def get_parser_value_mappings(
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return parser_value_mapping_view()
-    except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@router.put("/value-mappings")
-def update_parser_value_mappings(
-    payload: ParserValueMappingUpdateRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        save_value_mapping_document(
-            {
-                "version": 2,
-                "scoped_value_mappings": payload.scoped_value_mappings,
-            }
-        )
-        load_semantic_catalog.cache_clear()
-        return parser_value_mapping_view()
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/asset-production/units")
@@ -1994,64 +1910,14 @@ def rollback_template(
     return item.to_dict()
 
 
-@router.get("/backfills")
-def list_parser_backfills(
-    status: str | None = None,
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return ParserBackfillService().list_jobs_page(
-        status=status,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
 
 
-@router.get("/backfills/{job_id}")
-def get_parser_backfill(job_id: str):
-    item = ParserBackfillService().get_job(job_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="Parser backfill job not found")
-    return item
 
 
-@router.post("/backfills")
-def create_parser_backfill(request: Request, payload: ParserBackfillCreateRequest):
-    try:
-        return ParserBackfillService().create_job(
-            template_id=payload.template_id,
-            requested_by=_authenticated_actor(request),
-            filters=payload.filters,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/backfills/{job_id}/dry-run")
-def execute_parser_backfill_dry_run(job_id: str):
-    try:
-        return ParserBackfillService().execute_dry_run(job_id)
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/backfills/{job_id}/commit")
-def commit_parser_backfill(
-    job_id: str,
-    request: Request,
-    payload: ParserBackfillCommitRequest,
-):
-    try:
-        return ParserBackfillService().commit(
-            job_id,
-            actor=_authenticated_actor(request),
-            reason=str(payload.reason or "").strip(),
-            analyze_changes=payload.analyze_changes,
-        )
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/templates/{template_id}/reject")
@@ -2258,19 +2124,6 @@ def list_device_profiles(
     )
 
 
-@router.get("/identity-signatures")
-def list_identity_signatures(
-    status: str | None = "confirmed",
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return ParserMetadataRepository().list_identity_signatures_page(
-        status=status,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
 
 
 @router.get("/coverage")
@@ -2284,7 +2137,7 @@ def parser_coverage(by_effective_plan: bool = False):
     open_job_type_counts = jobs_repository.open_job_type_counts()
     open_job_count = sum(job_status_counts.get(status, 0) for status in OPEN_JOB_STATUSES)
     backlog = jobs_repository.backlog_summary()
-    backfill_status_counts = ParserBackfillService().status_counts()
+    backfill_status_counts: dict[str, int] = {}
     rule_generation_status_counts = RuleGenerationJobRepository().status_counts()
     governance = ParserGovernanceProjectionRepository().governance_alert_summary()
     dialect_audit = TextFSMDialectAuditService().audit()
@@ -2358,155 +2211,6 @@ def _project_asset_gap(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/asset-gaps")
-def list_asset_gaps(
-    status: str | None = "open",
-    check_item_id: str | None = None,
-    search: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-):
-    page = AssetGapRepository().list_page(
-        status=status,
-        check_item_id=check_item_id,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
-    page["items"] = [
-        _project_asset_gap(dict(item)) for item in page.get("items") or []
-    ]
-    return page
-
-
-@router.get("/asset-gaps/{gap_id}")
-def get_asset_gap(gap_id: str):
-    item = AssetGapRepository().get(gap_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="asset gap not found")
-    return _project_asset_gap(item)
-
-
-@router.post("/asset-gaps/{gap_id}/resolve")
-def resolve_asset_gap(
-    gap_id: str,
-    request: Request,
-    payload: CommandProfileLifecycleRequest,
-):
-    try:
-        return {
-            "success": True,
-            "item": _project_asset_gap(
-                AssetGapRepository().resolve(
-                    gap_id,
-                    actor=_authenticated_actor(request),
-                    note=_required_reason(
-                        payload.reason,
-                        action="asset gap resolution",
-                    ),
-                )
-            ),
-        }
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/rule-gaps/from-changes")
-def rule_gaps_from_changes(days: int = 90, limit: int = 200):
-    from src.apps.rule_governance.backend.rule_control.change_gap_analysis import (
-        ChangeGapAnalysisService,
-    )
-
-    return ChangeGapAnalysisService().analyze(days=days, limit=limit)
-
-
-@router.post("/rule-gaps/seed-jobs")
-def seed_rule_gaps_from_changes(
-    http_request: Request,
-    days: int = 90,
-    limit: int = 20,
-):
-    del http_request, days, limit
-    raise HTTPException(
-        status_code=409,
-        detail=(
-            "生产 Change 缺口只用于定位证据，不能直接创建规则生成任务；"
-            "请先在 Parser 控制面导入明确的离线规则样本。"
-        ),
-    )
-
-
-@router.get("/rule-generation-jobs")
-def list_rule_generation_jobs(
-    job_type: str | None = None,
-    status: str | None = None,
-    action: str | None = None,
-    asset_type: str | None = None,
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return RuleGenerationJobRepository().list_jobs_page(
-        job_type=job_type,
-        status=status,
-        action=action,
-        asset_type=asset_type,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/rule-asset-bundles")
-def list_rule_asset_bundles(
-    status: str | None = None,
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return RuleAssetBundleService().list_bundles(
-        status=status,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/rule-asset-bundles/{bundle_id}")
-def get_rule_asset_bundle(bundle_id: str):
-    try:
-        return RuleAssetBundleService().get_bundle(bundle_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.get("/rule-asset-bundles/{bundle_id}/engineering-draft")
-def get_rule_asset_bundle_engineering_draft(bundle_id: str):
-    try:
-        return RuleAssetEngineeringRevisionService().get_draft(bundle_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.post("/rule-asset-bundles/{bundle_id}/engineering-review")
-def review_rule_asset_bundle(
-    bundle_id: str,
-    request: Request,
-    payload: RuleAssetEngineeringReviewRequest,
-):
-    try:
-        current_user = _authenticated_user(request)
-        return RuleAssetEngineeringRevisionService().review(
-            bundle_id,
-            decision=payload.decision,
-            actor=str(current_user.username or current_user.user_id).strip(),
-            reason=payload.reason,
-            allow_same_actor=True,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 
@@ -2519,21 +2223,24 @@ def review_rule_asset_bundle(
 
 
 
-@router.get("/replay-reports")
-def list_replay_reports(
-    success: bool | None = None,
-    asset_type: str | None = None,
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return RuleGenerationJobRepository().list_replay_reports_page(
-        success=success,
-        asset_type=asset_type,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 @router.get("/approval-audit")
@@ -2558,34 +2265,8 @@ def list_rule_asset_approval_audit(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/agent-loop-attempts")
-def list_rule_asset_agent_loop_attempts(
-    asset_type: str | None = None,
-    stage: str | None = None,
-    success: bool | None = None,
-    search: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-):
-    return RuleGenerationJobRepository().list_agent_loop_attempts_page(
-        asset_type=asset_type,
-        stage=stage,
-        success=success,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
 
 
-
-
-@router.get("/catalog/adapter-projections/cutover-readiness")
-def get_adapter_projection_cutover_readiness(
-    _user: CurrentUser = Depends(app_user),
-):
-    """Read-only hard-gate report for the all-at-once V2 cutover."""
-
-    return AdapterProjectionCutoverInventoryService().readiness()
 
 
 @router.post("/catalog/adapter-projections/candidates")
@@ -2660,78 +2341,6 @@ def validate_adapter_projection_candidate(
         _raise_adapter_projection_error(exc)
 
 
-@router.post("/catalog/adapter-projections/cutover-readiness")
-def verify_adapter_projection_cutover_readiness(
-    payload: AdapterProjectionCutoverReadinessRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    """Evaluate a complete replay attestation without persisting a mapping asset."""
-
-    return AdapterProjectionCutoverInventoryService().readiness(
-        replay_by_implementation_version={
-            implementation_version_id: attestation.model_dump()
-            for implementation_version_id, attestation in (
-                payload.replay_by_implementation_version.items()
-            )
-        }
-    )
-
-
-@router.post("/catalog/adapter-projections/replay-attestations")
-def record_adapter_projection_replay_attestations(
-    payload: AdapterProjectionCutoverReadinessRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    """Persist sanitized all-route replay proof in the existing audit chain."""
-
-    try:
-        return AdapterProjectionCutoverInventoryService().record_replay_attestations(
-            replay_by_implementation_version={
-                implementation_version_id: attestation.model_dump()
-                for implementation_version_id, attestation in (
-                    payload.replay_by_implementation_version.items()
-                )
-            },
-            actor=_authenticated_actor(request),
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_adapter_projection_error(exc)
-
-
-@router.post(
-    "/catalog/adapter-projections/cutover-authorization",
-    dependencies=[Depends(app_user)],
-)
-def authorize_adapter_projection_cutover(
-    payload: AdapterProjectionCutoverAuthorizationRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    """Record the final human authorization after every route passes."""
-
-    try:
-        return AdapterProjectionCutoverInventoryService().authorize_cutover(
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            expected_readiness_digest=payload.expected_readiness_digest,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_adapter_projection_error(exc)
-
-
 @router.get("/change-policies")
 def list_change_policies(
     status: str | None = None,
@@ -2753,1003 +2362,86 @@ def list_change_policies(
 
 
 
-@router.get("/assessment-policies")
-def list_assessment_policy_profiles(
-    page: int = 1,
-    page_size: int = 25,
-    search: str | None = None,
-    check_item_id: str | None = None,
-    observation_type: str | None = None,
-    policy_role: str | None = None,
-    status: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyAssetService().list_profiles(
-            page=page,
-            page_size=page_size,
-            search=search,
-            check_item_id=check_item_id,
-            observation_type=observation_type,
-            policy_role=policy_role,
-            status=status,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/versions")
-def create_assessment_policy_version(
-    payload: AssessmentPolicyVersionCreateRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().create_version(
-            check_item_id=payload.check_item_id,
-            check_item_version_id=payload.check_item_version_id,
-            observation_type=payload.observation_type,
-            policy_role=payload.policy_role,
-            name=payload.name,
-            description=payload.description,
-            profile_id=payload.profile_id,
-            policy=payload.policy,
-            evidence_refs=payload.evidence_refs,
-            provenance=payload.provenance,
-            valid_from=payload.valid_from,
-            valid_until=payload.valid_until,
-            created_by=_authenticated_actor(request),
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.get("/assessment-policies/versions/{version_id}")
-def get_assessment_policy_version(
-    version_id: str,
-    _user: CurrentUser = Depends(app_user),
-):
-    item = AssessmentPolicyAssetService().get_version(version_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="assessment policy version not found")
-    return item
-
-
-@router.get("/assessment-policies/profiles/{profile_id}/versions")
-def list_assessment_policy_profile_versions(
-    profile_id: str,
-    page: int = 1,
-    page_size: int = 25,
-    status: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyAssetService().list_profile_versions(
-            profile_id,
-            page=page,
-            page_size=page_size,
-            status=status,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/versions/{version_id}/submit")
-def submit_assessment_policy_version(
-    version_id: str,
-    payload: AssessmentPolicyLifecycleRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().submit(
-            version_id,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/versions/{version_id}/semantic-review",
-    dependencies=[Depends(app_user)],
-)
-def review_assessment_policy_semantics(
-    version_id: str,
-    payload: AssessmentPolicyReviewRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().semantic_review(
-            version_id,
-            decision=payload.decision,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/versions/{version_id}/publication-review",
-    dependencies=[Depends(app_user)],
-)
-def review_assessment_policy_publication(
-    version_id: str,
-    payload: AssessmentPolicyReviewRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().publication_review(
-            version_id,
-            decision=payload.decision,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/versions/{version_id}/revoke",
-    dependencies=[Depends(app_user)],
-)
-def revoke_assessment_policy_version(
-    version_id: str,
-    payload: AssessmentPolicyLifecycleRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().revoke(
-            version_id,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/versions/{version_id}/bindings",
-    dependencies=[Depends(app_user)],
-)
-def bind_assessment_policy_version(
-    version_id: str,
-    payload: AssessmentPolicyBindingRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().bind(
-            version_id,
-            binding_type=payload.binding_type,
-            scope=payload.scope,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            valid_from=payload.valid_from,
-            valid_until=payload.valid_until,
-            replaces_binding_id=payload.replaces_binding_id,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policy-bindings/{binding_id}/end",
-    dependencies=[Depends(app_user)],
-)
-def end_assessment_policy_binding(
-    binding_id: str,
-    payload: AssessmentPolicyLifecycleRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyAssetService().end_binding(
-            binding_id,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/resolution-preview")
-def preview_assessment_policy_resolution(
-    payload: AssessmentPolicyResolutionPreviewRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyAssetService().preview_resolution(
-            check_item_version_id=payload.check_item_version_id,
-            device=payload.device,
-            observation=payload.observation,
-            rule=payload.rule,
-            policy_effective_at=payload.policy_effective_at,
-            include_legacy=payload.include_legacy,
-            runtime_bundle_version_id=payload.runtime_bundle_version_id,
-            runtime_bundle_digest=payload.runtime_bundle_digest,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/versions/{version_id}/impact-preview")
-def preview_assessment_policy_target_impact(
-    version_id: str,
-    payload: AssessmentPolicyImpactPreviewRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyAssetService().preview_target_impact(
-            version_id,
-            binding_type=payload.binding_type,
-            proposed_scope=payload.proposed_scope,
-            target_selector=payload.target_selector,
-            policy_effective_at=payload.policy_effective_at,
-            page=payload.page,
-            page_size=payload.page_size,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/migration/inventory",
-    dependencies=[Depends(app_user)],
-)
-def inventory_legacy_assessment_policies(
-    payload: AssessmentPolicyMigrationInventoryRequest,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyMigrationService().inventory_legacy_sources(
-            actor=_authenticated_actor(request),
-            check_item_ids=payload.check_item_ids,
-            include_execution_snapshots=payload.include_execution_snapshots,
-            after_execution_id=payload.after_execution_id,
-            execution_page_size=payload.execution_page_size,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.get("/assessment-policies/migration/sources")
-def list_legacy_assessment_policy_sources(
-    page: int = 1,
-    page_size: int = 25,
-    search: str | None = None,
-    conversion_status: str | None = None,
-    source_type: str | None = None,
-    check_item_id: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyMigrationService().list_sources(
-            page=page,
-            page_size=page_size,
-            search=search,
-            conversion_status=conversion_status,
-            source_type=source_type,
-            check_item_id=check_item_id,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/migration/sources/{source_id}/draft")
-def draft_legacy_assessment_policy_source(
-    source_id: str,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyMigrationService().create_draft_from_source(
-            source_id,
-            actor=_authenticated_actor(request),
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post("/assessment-policies/migration/shadow-compare")
-def compare_assessment_policy_shadow(
-    payload: AssessmentPolicyShadowCompareRequest,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyMigrationService().compare_shadow(
-            check_item_version_id=payload.check_item_version_id,
-            device=payload.device,
-            observation=payload.observation,
-            rule=payload.rule,
-            actor=_authenticated_actor(request),
-            policy_effective_at=payload.policy_effective_at,
-            runtime_bundle_version_id=payload.runtime_bundle_version_id,
-            runtime_bundle_digest=payload.runtime_bundle_digest,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.get("/assessment-policies/migration/shadow-results")
-def list_assessment_policy_shadow_results(
-    page: int = 1,
-    page_size: int = 25,
-    comparison_status: str | None = None,
-    check_item_id: str | None = None,
-    device_id: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyMigrationService().list_shadow_results(
-            page=page,
-            page_size=page_size,
-            comparison_status=comparison_status,
-            check_item_id=check_item_id,
-            device_id=device_id,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/migration/cutovers",
-    dependencies=[Depends(app_user)],
-)
-def activate_assessment_policy_cutover(
-    payload: AssessmentPolicyCutoverRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyMigrationService().activate_cutover(
-            check_item_version_id=payload.check_item_version_id,
-            device_id=payload.device_id,
-            shadow_result_ids=payload.shadow_result_ids,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.post(
-    "/assessment-policies/migration/cutovers/{cutover_id}/rollback",
-    dependencies=[Depends(app_user)],
-)
-def rollback_assessment_policy_cutover(
-    cutover_id: str,
-    payload: AssessmentPolicyCutoverRollbackRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return AssessmentPolicyMigrationService().rollback_cutover(
-            cutover_id,
-            actor=_authenticated_actor(request),
-            reason=payload.reason,
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.get("/assessment-policies/migration/cutovers")
-def list_assessment_policy_cutovers(
-    page: int = 1,
-    page_size: int = 25,
-    status: str | None = None,
-    resolver_mode: str | None = None,
-    check_item_id: str | None = None,
-    device_id: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return AssessmentPolicyMigrationService().list_cutovers(
-            page=page,
-            page_size=page_size,
-            status=status,
-            resolver_mode=resolver_mode,
-            check_item_id=check_item_id,
-            device_id=device_id,
-        )
-    except ValueError as exc:
-        _raise_assessment_policy_error(exc)
-
-
-@router.get("/check-item-runtime-bundles/health")
-def get_check_item_runtime_bundle_health(
-    page: int = 1,
-    page_size: int = 25,
-    search: str | None = None,
-    status: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return CheckItemRuntimeBundleService().catalog_health(
-            page=page,
-            page_size=page_size,
-            search=search,
-            status=status,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/check-item-runtime-bundles/assembly-preview")
-def preview_check_item_runtime_bundle_assembly(
-    payload: RuntimeBundleAssemblyRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return CheckItemRuntimeBundleService().preview_assembly(
-            check_item_version_id=payload.check_item_version_id,
-            implementation_version_id=payload.implementation_version_id,
-            parser_template_ids=payload.parser_template_ids,
-            change_policy_version_ids=payload.change_policy_version_ids,
-            event_rule_version_ids=payload.event_rule_version_ids,
-            comparison_profile_version_id=payload.comparison_profile_version_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/check-item-runtime-bundles/assemble")
-def assemble_check_item_runtime_bundle(
-    payload: RuntimeBundleAssembleRequest,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return CheckItemRuntimeBundleService().assemble(
-            check_item_version_id=payload.check_item_version_id,
-            implementation_version_id=payload.implementation_version_id,
-            preview_digest=payload.preview_digest,
-            actor=_authenticated_actor(request),
-            parser_template_ids=payload.parser_template_ids,
-            change_policy_version_ids=payload.change_policy_version_ids,
-            event_rule_version_ids=payload.event_rule_version_ids,
-            comparison_profile_version_id=payload.comparison_profile_version_id,
-        )
-    except RuntimeBundleValidationError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "运行包装配被阻断",
-                "blockers": list(exc.blockers),
-            },
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/check-item-runtime-bundles/{version_id}")
-def get_check_item_runtime_bundle(
-    version_id: str,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        item = CheckItemRuntimeBundleService().get_version(version_id)
-    except RuntimeBundleValidationError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "运行包依赖已失效",
-                "blockers": list(exc.blockers),
-            },
-        ) from exc
-    if item is None:
-        raise HTTPException(status_code=404, detail="runtime bundle version not found")
-    return item
-
-
-@router.post(
-    "/check-item-runtime-bundles/{version_id}/activate",
-    dependencies=[Depends(app_user)],
-)
-def activate_check_item_runtime_bundle(
-    version_id: str,
-    payload: RuntimeBundleLifecycleRequest,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    _authenticated_user(request)
-    try:
-        return CheckItemRuntimeBundleService().activate(
-            version_id,
-            actor=_authenticated_actor(request),
-            reason=payload.reason.strip(),
-            allow_same_actor=True,
-        )
-    except RuntimeBundleValidationError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "运行包发布被阻断",
-                "blockers": list(exc.blockers),
-            },
-        ) from exc
-    except ValueError as exc:
-        status_code = 404 if "not found" in str(exc).casefold() else 422
-        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
-
-
-@router.post(
-    "/check-item-runtime-bundles/{version_id}/rollback",
-    dependencies=[Depends(app_user)],
-)
-def rollback_check_item_runtime_bundle(
-    version_id: str,
-    payload: RuntimeBundleLifecycleRequest,
-    request: Request,
-    _idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return CheckItemRuntimeBundleService().rollback(
-            version_id,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="runtime bundle rollback",
-            ),
-        )
-    except RuntimeBundleValidationError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "运行包回滚被阻断",
-                "blockers": list(exc.blockers),
-            },
-        ) from exc
-    except ValueError as exc:
-        status_code = 404 if "not found" in str(exc).casefold() else 422
-        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
-
-
-@router.get("/check-item-rollout-campaigns")
-def list_check_item_rollout_campaigns(
-    page: int = 1,
-    page_size: int = 25,
-    status: str | None = None,
-    search: str | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    return RolloutCampaignService().list(
-        page=page,
-        page_size=page_size,
-        status=status,
-        search=search,
-    )
-
-
-@router.get("/check-item-rollout-legacy-routes")
-def list_check_item_rollout_legacy_routes(
-    page: int = 1,
-    page_size: int = 25,
-    status: Literal["active", "deprecated"] | None = None,
-    _user: CurrentUser = Depends(app_user),
-):
-    return RolloutLegacyRouteService().list(
-        page=page,
-        page_size=page_size,
-        status=status,
-    )
-
-
-@router.post(
-    "/check-item-rollout-legacy-routes",
-    status_code=201,
-    dependencies=[Depends(app_user)],
-)
-def create_check_item_rollout_legacy_route(
-    payload: RolloutLegacyRouteCreateRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutLegacyRouteService().create_runtime_bundle_route(
-            route_name=payload.route_name,
-            runtime_bundle_version_id=payload.runtime_bundle_version_id,
-            actor=_authenticated_actor(request),
-            idempotency_key=idempotency_key,
-        )
-    except LegacyRouteError as exc:
-        raise HTTPException(
-            status_code=(
-                404 if exc.code.endswith("_missing") else 409
-            ),
-            detail={
-                "message": "旧链路基线适配器登记被阻断",
-                "code": exc.code,
-                "blockers": [str(exc)],
-            },
-        ) from exc
-
-
-@router.post(
-    "/check-item-rollout-legacy-routes/{route_id}/deprecate",
-    dependencies=[Depends(app_user)],
-)
-def deprecate_check_item_rollout_legacy_route(
-    route_id: str,
-    payload: RolloutLegacyRouteLifecycleRequest,
-    request: Request,
-):
-    try:
-        return RolloutLegacyRouteService().deprecate(
-            route_id,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="legacy rollout route deprecation",
-            ),
-        )
-    except LegacyRouteError as exc:
-        raise HTTPException(
-            status_code=(
-                404 if exc.code.endswith("_missing") else 409
-            ),
-            detail={
-                "message": "旧链路基线适配器停用被阻断",
-                "code": exc.code,
-                "blockers": [str(exc)],
-            },
-        ) from exc
-
-
-@router.post("/check-item-rollout-campaigns")
-def create_check_item_rollout_campaign(
-    payload: RolloutCampaignCreateRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().create(
-            name=payload.name,
-            description=payload.description,
-            actor=_authenticated_actor(request),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.get("/check-item-rollout-campaigns/{campaign_id}")
-def get_check_item_rollout_campaign(
-    campaign_id: str,
-    _user: CurrentUser = Depends(app_user),
-):
-    item = RolloutCampaignService().get(campaign_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="rollout campaign not found")
-    return item
-
-
-@router.post("/check-item-rollout-campaigns/{campaign_id}/freeze")
-def freeze_check_item_rollout_campaign(
-    campaign_id: str,
-    payload: RolloutCampaignFreezeRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().freeze_target(
-            campaign_id,
-            target_manifest=payload.target_manifest,
-            runtime_bundle_refs=payload.runtime_bundle_refs,
-            comparison_context_ids=payload.comparison_context_ids,
-            baseline_window=payload.baseline_window,
-            thresholds=payload.thresholds,
-            rollback_plan=payload.rollback_plan,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="rollout target freeze",
-            ),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.post(
-    "/check-item-rollout-campaigns/{campaign_id}/start",
-    status_code=202,
-)
-def start_check_item_rollout_stage(
-    campaign_id: str,
-    payload: RolloutCampaignLifecycleRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().start_stage(
-            campaign_id,
-            actor=_authenticated_actor(request),
-            actor_user_id=_authenticated_user(request).user_id,
-            reason=_required_reason(
-                payload.reason,
-                action="rollout stage start",
-            ),
-            idempotency_key=idempotency_key,
-            execution_mode=payload.execution_mode,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.get("/check-item-rollout-campaigns/{campaign_id}/executions")
-def list_check_item_rollout_stage_executions(
-    campaign_id: str,
-    _user: CurrentUser = Depends(app_user),
-):
-    if RolloutCampaignService().get(campaign_id) is None:
-        raise HTTPException(status_code=404, detail="rollout campaign not found")
-    return {
-        "items": RolloutStageExecutionService().list_for_campaign(
-            campaign_id
-        )
-    }
-
-
-@router.get(
-    "/check-item-rollout-campaigns/{campaign_id}/executions/{execution_id}"
-)
-def get_check_item_rollout_stage_execution(
-    campaign_id: str,
-    execution_id: str,
-    _user: CurrentUser = Depends(app_user),
-):
-    item = RolloutStageExecutionService().get(execution_id)
-    if item is None or str(item.get("campaign_id") or "") != campaign_id:
-        raise HTTPException(
-            status_code=404,
-            detail="rollout stage execution not found",
-        )
-    return item
-
-
-@router.post(
-    "/check-item-rollout-campaigns/{campaign_id}/approve",
-    dependencies=[Depends(app_user)],
-)
-def approve_check_item_rollout_stage(
-    campaign_id: str,
-    payload: RolloutCampaignApprovalRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().approve_stage(
-            campaign_id,
-            actor=_authenticated_actor(request),
-            comment=_required_reason(
-                payload.comment,
-                action="rollout stage approval",
-            ),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.post("/check-item-rollout-campaigns/{campaign_id}/pause")
-def pause_check_item_rollout_campaign(
-    campaign_id: str,
-    payload: RolloutCampaignLifecycleRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().pause(
-            campaign_id,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="rollout campaign pause",
-            ),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.post("/check-item-rollout-campaigns/{campaign_id}/resume")
-def resume_check_item_rollout_campaign(
-    campaign_id: str,
-    payload: RolloutCampaignResumeRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().resume(
-            campaign_id,
-            observed_digests=payload.observed_digests,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="rollout campaign resume",
-            ),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.post(
-    "/check-item-rollout-campaigns/{campaign_id}/rollback",
-    dependencies=[Depends(app_user)],
-)
-def rollback_check_item_rollout_campaign(
-    campaign_id: str,
-    payload: RolloutCampaignRollbackRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-):
-    try:
-        return RolloutCampaignService().rollback(
-            campaign_id,
-            evidence_refs=payload.evidence_refs,
-            actor=_authenticated_actor(request),
-            reason=_required_reason(
-                payload.reason,
-                action="rollout campaign rollback",
-            ),
-            idempotency_key=idempotency_key,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
-
-
-@router.post(
-    "/check-item-rollout-campaigns/{campaign_id}/routing-decision"
-)
-def resolve_check_item_rollout_routing(
-    campaign_id: str,
-    payload: RolloutRoutingDecisionRequest,
-    _user: CurrentUser = Depends(app_user),
-):
-    try:
-        return RolloutCampaignService().routing_decision(
-            campaign_id,
-            device_id=payload.device_id,
-            check_item_version_id=payload.check_item_version_id,
-            target_manifest_digest=payload.target_manifest_digest,
-            runtime_bundle_digest=payload.runtime_bundle_digest,
-            comparison_context_digest=payload.comparison_context_digest,
-        )
-    except RolloutValidationError as exc:
-        _raise_rollout_error(exc)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 @router.post("/runtime-assets/seed-builtin")
@@ -3765,97 +2457,6 @@ def seed_builtin_runtime_rule_assets(
     )
 
 
-@router.post("/rule-generation-jobs")
-def create_rule_generation_job(request: Request, payload: RuleGenerationJobCreateRequest):
-    try:
-        if payload.status != "draft":
-            raise ValueError("rule generation jobs must be created as draft")
-        return RuleGenerationJobRepository().create_job(
-            job_type=payload.job_type,
-            source_ref=payload.source_ref,
-            asset_ref=payload.asset_ref,
-            asset_type=payload.asset_type,
-            asset_id=payload.asset_id,
-            asset_version_id=payload.asset_version_id,
-            asset_digest=payload.asset_digest,
-            payload=payload.payload,
-            validation_report=payload.validation_report,
-            approval_required=payload.approval_required,
-            created_by=_authenticated_actor(request),
-            status=payload.status,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/rule-generation-jobs/{job_id}")
-def get_rule_generation_job(job_id: str):
-    item = RuleGenerationJobRepository().get_job(job_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="rule generation job not found")
-    return item
-
-
-@router.get("/rule-generation-jobs/{job_id}/preview")
-def preview_rule_generation_job(job_id: str):
-    try:
-        return RuleGenerationJobRepository().preview_job(job_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.post("/rule-generation-jobs/{job_id}/transition")
-def transition_rule_generation_job(
-    job_id: str,
-    payload: RuleGenerationJobTransitionRequest,
-):
-    raise HTTPException(
-        status_code=409,
-        detail=(
-            "direct rule generation job transitions are disabled; use generation, "
-            "validation, submission, and Rule Asset Bundle approval workflows"
-        ),
-    )
-
-
-@router.post("/rule-generation-jobs/{job_id}/validation-report")
-def attach_rule_generation_validation_report(
-    job_id: str,
-    payload: RuleGenerationJobValidationRequest,
-):
-    raise HTTPException(
-        status_code=409,
-        detail=(
-            "direct validation report attachment is disabled; validation evidence "
-            "must be produced by the governed validation workflow"
-        ),
-    )
-
-
-@router.post(
-    "/rule-generation-jobs/{job_id}/approve",
-    dependencies=[Depends(app_user)],
-)
-def approve_rule_generation_job(
-    job_id: str,
-    request: Request,
-    payload: RuleGenerationJobApprovalRequest | None = None,
-):
-    reason = str(payload.reason or "").strip() if payload else ""
-    try:
-        current_user = _authenticated_user(request)
-        return RuleAssetApprovalService().approve(
-            job_id,
-            actor=str(current_user.username or current_user.user_id).strip(),
-            reason=reason,
-            allow_same_actor=True,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuleGenerationJobStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 
@@ -3870,44 +2471,18 @@ def approve_rule_generation_job(
 
 
 
-@router.post("/rule-generation-jobs/{job_id}/reject")
-def reject_rule_generation_job(
-    job_id: str,
-    request: Request,
-    payload: RuleGenerationJobApprovalRequest | None = None,
-):
-    reason = _required_reason(payload.reason if payload else None, action="rule asset rejection")
-    try:
-        return RuleAssetApprovalService().reject(
-            job_id,
-            actor=_authenticated_actor(request),
-            reason=reason,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuleGenerationJobStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/rule-generation-jobs/{job_id}/deprecate")
-def deprecate_rule_generation_job(
-    job_id: str,
-    request: Request,
-    payload: RuleGenerationJobApprovalRequest | None = None,
-):
-    reason = _required_reason(payload.reason if payload else None, action="rule asset deprecation")
-    try:
-        return RuleAssetApprovalService().deprecate(
-            job_id,
-            actor=_authenticated_actor(request),
-            reason=reason,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuleGenerationJobStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+
+
+
+
+
+
+
+
 
 
 @router.get("/event-rules")
@@ -5122,142 +3697,8 @@ def _profile_check_item_ids(profile_version_id: str | None) -> tuple[str, ...]:
     )
 
 
-def _preview_check_item_profile_impact(
-    *,
-    profile_name: str,
-    profile_version_id: str,
-    check_item_ids: tuple[str, ...],
-    selector: dict[str, Any],
-    devices: list[dict[str, Any]],
-    row_limit: int,
-    mode: str,
-) -> dict[str, Any]:
-    target = build_target_manifest(devices=devices, selector=selector)
-    inventory = build_inventory_snapshot(devices)
-    preview_id = f"profile-impact-{uuid.uuid4()}"
-    plan = CheckItemEffectivePlanService().preview(
-        EffectivePlanRequest(
-            patrol_batch_id=preview_id,
-            devices=tuple(devices),
-            check_item_ids=check_item_ids,
-            profile_version_id=profile_version_id,
-            profile_version_ids_by_device={
-                str(device.get("device_id") or device.get("id") or ""): (
-                    profile_version_id
-                )
-                for device in devices
-            },
-            target_manifest_digest=str(target["digest"]),
-            inventory_snapshot_digest=str(inventory["digest"]),
-            current_observed_at=datetime.now(timezone.utc),
-            actor="profile-impact-preview",
-        )
-    )
-    decisions_by_device: dict[str, list[dict[str, Any]]] = {}
-    actions_by_device: dict[str, list[dict[str, Any]]] = {}
-    for decision in plan.decisions:
-        decisions_by_device.setdefault(
-            str(decision.get("device_id") or ""),
-            [],
-        ).append(dict(decision))
-    for action in plan.collection_actions:
-        actions_by_device.setdefault(
-            str(action.get("device_id") or ""),
-            [],
-        ).append(dict(action))
-
-    rows: list[dict[str, Any]] = []
-    ready_total = 0
-    blocked_total = 0
-    not_applicable_total = 0
-    blocked_devices = 0
-    for device in devices:
-        device_id = str(device.get("device_id") or device.get("id") or "")
-        decisions = decisions_by_device.get(device_id, [])
-        ready = [item for item in decisions if item.get("status") == "resolved"]
-        not_applicable = [
-            item for item in decisions if item.get("status") == "not_applicable"
-        ]
-        blocked = [
-            item
-            for item in decisions
-            if item.get("status") not in {"resolved", "not_applicable"}
-        ]
-        ready_total += len(ready)
-        blocked_total += len(blocked)
-        not_applicable_total += len(not_applicable)
-        if blocked:
-            blocked_devices += 1
-        if len(rows) >= row_limit:
-            continue
-        actions = actions_by_device.get(device_id, [])
-        rows.append(
-            {
-                "device_id": device_id,
-                "device_name": device.get("device_name") or device.get("name"),
-                "ip": device.get("ip") or device.get("management_ip"),
-                "vendor": device.get("vendor"),
-                "model": device.get("model"),
-                "family": device.get("family"),
-                "platform": device.get("platform"),
-                "device_type": device.get("device_type"),
-                "site": device.get("site"),
-                "role": device.get("role"),
-                "groups": device.get("groups") or [],
-                "command_count": len(actions),
-                "check_item_count": len(decisions),
-                "eligible_count": len(decisions) - len(not_applicable),
-                "ready_count": len(ready),
-                "blocked_count": len(blocked),
-                "not_applicable_count": len(not_applicable),
-                "status": "blocked" if blocked else "ready",
-                "violations": [
-                    {
-                        "check_item_id": item.get("check_item_id"),
-                        "status": item.get("status"),
-                        "reason_codes": item.get("reason_codes") or [],
-                        "implementation_version_id": item.get(
-                            "implementation_version_id"
-                        ),
-                    }
-                    for item in blocked
-                ],
-                "plan": {
-                    "profile_name": profile_name,
-                    "profile_version_id": profile_version_id,
-                    "profile_mode": "check_items",
-                    "check_item_ids": list(check_item_ids),
-                    "decisions": decisions,
-                    "collection_items": actions,
-                    "runtime_manifest_digest": plan.manifest_digest,
-                },
-            }
-        )
-    denominator = ready_total + blocked_total
-    return {
-        "success": True,
-        "mode": mode,
-        "profile_mode": "check_items",
-        "profile_name": profile_name,
-        "profile_version_id": profile_version_id,
-        "selector": selector,
-        "command_count": len(plan.collection_actions),
-        "check_item_count": len(check_item_ids),
-        "matched_device_count": len(devices),
-        "evaluated_device_count": len(devices),
-        "returned_device_count": len(rows),
-        "blocked_device_count": blocked_devices,
-        "ready_device_count": len(devices) - blocked_devices,
-        "eligible_command_count": denominator,
-        "ready_command_count": ready_total,
-        "blocked_command_count": blocked_total,
-        "ready_check_item_count": ready_total,
-        "blocked_check_item_count": blocked_total,
-        "not_applicable_check_item_count": not_applicable_total,
-        "coverage_rate": ready_total / denominator if denominator else 1.0,
-        "runtime_manifest_digest": plan.manifest_digest,
-        "rows": rows,
-    }
+def _preview_check_item_profile_impact(**_kwargs: Any) -> dict[str, Any]:
+    raise ValueError("检查项型巡检配置已退役，请改用命令集配置")
 
 
 @router.post("/command-profiles/impact-preview")

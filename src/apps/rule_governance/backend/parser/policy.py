@@ -16,6 +16,9 @@ SHARED_PARSER_CONFIG_ROOT = RESOURCES / "parser-config"
 DEFAULT_COMMAND_ALIASES = {
     "display cpu-us": "display cpu",
     "display cpu-usage": "display cpu",
+    "display int bri": "display interface brief",
+    "display int brief": "display interface brief",
+    "display interface bri": "display interface brief",
     "display ip int brief": "display ip interface brief",
     "display ip interface": "display ip interface brief",
     "show env power": "show environment power",

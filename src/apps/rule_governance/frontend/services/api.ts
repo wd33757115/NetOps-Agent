@@ -8,13 +8,9 @@ import type {
   AdapterFieldsState,
   AdapterProjectionCandidateInput,
   AdapterProjectionCandidateResult,
-  AdapterProjectionCutoverAuthorizationResult,
-  AdapterProjectionCutoverReadiness,
   AdapterProjectionPreviewResult,
-  AdapterProjectionReplayAttestation,
   CanonicalObservationCatalog,
   CanonicalRuleCandidates,
-  CanonicalRuleContext,
   CheckItemCatalogChange,
   CheckItemCatalogCheckItemDeleteResult,
   CheckItemDeletePreview,
@@ -26,62 +22,32 @@ import type {
   CheckItemCatalogImpact,
   CheckItemCatalogImplementationDeleteResult,
   CheckItemCatalogImplementationDraftInput,
-  CheckItemCatalogPublicationOptions,
   CheckItemProductionGroupPage,
   CheckItemRulePreview,
   CheckItemOverview,
   CheckItemReleasePreview,
   CheckItemRulesInForce,
-  CheckItemRuntimeBundleHealthPage,
-  CheckItemRuntimeBundleHealthStatus,
-  CheckItemRuntimeBundleVersion,
   OfflineCommandAssetUnitDetail,
   OfflineCommandAssetUnitPage,
   OfflineRuleAssetPipeline,
-  ParserAgentLoopAttempt,
   ParserApprovalAuditPage,
-  ParserAssetGap,
   ParserBackfillJob,
   ParserChangePolicy,
   ParserCheckItem,
   ParserCommandAlias,
   ParserCommandProfile,
-  ParserCommandProfileBinding,
   ParserCommandProfileImpactPreview,
   ParserCoverage,
   ParserDatasetCoverage,
-  ParserDeviceProfile,
-  ParserDispatchControl,
-  ParserEffectivePlanPreview,
   ParserEventRule,
-  ParserEventRuleReplayResult,
-  ParserEventRuleTestResult,
   ParserGenerationAttempt,
-  ParserIdentitySignature,
   ParserImportPreview,
   ParserJobItem,
   ParserPage,
   ParserPageParams,
-  ParserReplayReport,
-  ParserRuleAssetBundle,
-  ParserRuleAssetBundlePage,
-  ParserRuleAssetEngineeringDraft,
-  ParserRuleGenerationJob,
-  ParserRuleGenerationJobPreview,
   ParserTemplateComparison,
-  ParserTemplateExport,
   ParserTemplateItem,
   ParserTemplatePreview,
-  ParserValueMappingConfig,
-  ParserValueMappingRule,
-  ParserWorkItem,
-  RolloutCampaign,
-  RolloutCampaignFreezePayload,
-  RolloutCampaignPage,
-  RolloutCampaignStatus,
-  RolloutStageExecution,
-  RuntimeBundleAssemblyPayload,
-  RuntimeBundleAssemblyPreview
 } from '@netops/services/api'
 
 export const parserApi = {
@@ -93,20 +59,6 @@ export const parserApi = {
   }): Promise<{ succeeded: number; failed: number; results: Array<{ id: string; success: boolean; error?: string }> }> => (
     await api.post('/parser/published-assets/bulk-action/', data)
   ).data,
-  getValueMappings: async (): Promise<ParserValueMappingConfig> => {
-    const response = await api.get<ParserValueMappingConfig>('/parser/value-mappings/')
-    return response.data
-  },
-  updateValueMappings: async (data: {
-    scoped_value_mappings: ParserValueMappingRule[]
-  }): Promise<ParserValueMappingConfig> => {
-    const response = await api.put<ParserValueMappingConfig>('/parser/value-mappings/', data)
-    return response.data
-  },
-  workItems: async (params: ParserPageParams = {}): Promise<ParserPage<ParserWorkItem>> => {
-    const response = await api.get<ParserPage<ParserWorkItem>>('/parser/work-items/', { params })
-    return response.data
-  },
   templates: async (params: ParserPageParams = {}): Promise<ParserPage<ParserTemplateItem>> => {
     const response = await api.get<ParserPage<ParserTemplateItem>>('/parser/templates/', { params })
     return response.data
@@ -119,277 +71,12 @@ export const parserApi = {
     const response = await api.get<ParserPage<ParserBackfillJob>>('/parser/backfills/', { params })
     return response.data
   },
-  createBackfill: async (data: {
-    template_id: string
-    filters?: Record<string, unknown>
-  }) => (await api.post<ParserBackfillJob>('/parser/backfills/', data)).data,
-  dryRunBackfill: async (id: string) => (
-    await api.post(`/parser/backfills/${id}/dry-run/`)
-  ).data,
-  commitBackfill: async (id: string, data: { reason: string }) => (
-    await api.post(`/parser/backfills/${id}/commit/`, data)
-  ).data,
-  sanitizeJob: async (id: string) => (
-    await api.post(`/parser/jobs/${id}/sanitize/`)
-  ).data,
-  ruleGenerationJobs: async (params: ParserPageParams = {}): Promise<ParserPage<ParserRuleGenerationJob>> => {
-    const response = await api.get<ParserPage<ParserRuleGenerationJob>>('/parser/rule-generation-jobs/', { params })
-    return response.data
-  },
-  ruleAssetBundles: async (params: {
-    status?: string
-    search?: string
-    limit?: number
-    offset?: number
-  } = {}): Promise<ParserRuleAssetBundlePage> => {
-    const response = await api.get<ParserRuleAssetBundlePage>('/parser/rule-asset-bundles/', { params })
-    return response.data
-  },
-  ruleAssetBundle: async (id: string): Promise<ParserRuleAssetBundle> => {
-    const response = await api.get<ParserRuleAssetBundle>(`/parser/rule-asset-bundles/${id}/`)
-    return response.data
-  },
-  ruleAssetEngineeringDraft: async (id: string): Promise<ParserRuleAssetEngineeringDraft> => {
-    const response = await api.get<ParserRuleAssetEngineeringDraft>(
-      `/parser/rule-asset-bundles/${id}/engineering-draft/`,
-    )
-    return response.data
-  },
-  reviewRuleAssetBundle: async (
-    id: string,
-    data: { decision: 'accepted' | 'revision_requested'; reason?: string },
-  ) => (await api.post(`/parser/rule-asset-bundles/${id}/engineering-review/`, data)).data,
-  assetGaps: async (params: ParserPageParams = {}): Promise<ParserPage<ParserAssetGap>> => (
-    await api.get<ParserPage<ParserAssetGap>>('/parser/asset-gaps/', { params })
-  ).data,
-  resolveAssetGap: async (id: string, reason: string) => (
-    await api.post(`/parser/asset-gaps/${id}/resolve/`, { reason })
-  ).data,
-  ruleGapsFromChanges: async (params: { days?: number; limit?: number } = {}) => (
-    await api.get<{
-      days: number
-      total_no_event?: number
-      by_reason?: Record<string, number>
-      by_field?: Record<string, number>
-      by_command?: Record<string, number>
-      gaps?: Array<Record<string, unknown>>
-      items?: Array<Record<string, unknown>>
-      [key: string]: unknown
-    }>('/parser/rule-gaps/from-changes/', { params })
-  ).data,
   changePolicies: async (params: ParserPageParams = {}): Promise<ParserPage<ParserChangePolicy>> => {
     const response = await api.get<ParserPage<ParserChangePolicy>>('/parser/change-policies/', { params })
     return response.data
   },
-  checkItemRuntimeBundleHealth: async (params: {
-    page?: number
-    page_size?: number
-    search?: string
-    status?: CheckItemRuntimeBundleHealthStatus
-  } = {}): Promise<CheckItemRuntimeBundleHealthPage> => {
-    const response = await api.get<CheckItemRuntimeBundleHealthPage>(
-      '/parser/check-item-runtime-bundles/health/',
-      { params },
-    )
-    return response.data
-  },
-  previewCheckItemRuntimeBundle: async (
-    data: RuntimeBundleAssemblyPayload,
-  ): Promise<RuntimeBundleAssemblyPreview> => {
-    const response = await api.post<RuntimeBundleAssemblyPreview>(
-      '/parser/check-item-runtime-bundles/assembly-preview/',
-      data,
-    )
-    return response.data
-  },
-  assembleCheckItemRuntimeBundle: async (
-    data: RuntimeBundleAssemblyPayload & { preview_digest: string },
-    idempotencyKey: string,
-  ): Promise<CheckItemRuntimeBundleVersion> => {
-    const response = await api.post<CheckItemRuntimeBundleVersion>(
-      '/parser/check-item-runtime-bundles/assemble/',
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  getCheckItemRuntimeBundle: async (
-    versionId: string,
-  ): Promise<CheckItemRuntimeBundleVersion> => {
-    const response = await api.get<CheckItemRuntimeBundleVersion>(
-      `/parser/check-item-runtime-bundles/${versionId}/`,
-    )
-    return response.data
-  },
-  activateCheckItemRuntimeBundle: async (
-    versionId: string,
-    reason: string,
-    idempotencyKey: string,
-  ): Promise<CheckItemRuntimeBundleVersion> => {
-    const response = await api.post<CheckItemRuntimeBundleVersion>(
-      `/parser/check-item-runtime-bundles/${versionId}/activate/`,
-      { reason },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  rollbackCheckItemRuntimeBundle: async (
-    versionId: string,
-    reason: string,
-    idempotencyKey: string,
-  ): Promise<CheckItemRuntimeBundleVersion> => {
-    const response = await api.post<CheckItemRuntimeBundleVersion>(
-      `/parser/check-item-runtime-bundles/${versionId}/rollback/`,
-      { reason },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  rolloutCampaigns: async (params: {
-    page?: number
-    page_size?: number
-    status?: RolloutCampaignStatus
-    search?: string
-  } = {}): Promise<RolloutCampaignPage> => {
-    const response = await api.get<RolloutCampaignPage>(
-      '/parser/check-item-rollout-campaigns/',
-      { params },
-    )
-    return response.data
-  },
-  getRolloutCampaign: async (campaignId: string): Promise<RolloutCampaign> => {
-    const response = await api.get<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/`,
-    )
-    return response.data
-  },
-  createRolloutCampaign: async (
-    data: { name: string; description?: string },
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      '/parser/check-item-rollout-campaigns/',
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  freezeRolloutCampaign: async (
-    campaignId: string,
-    data: RolloutCampaignFreezePayload,
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/freeze/`,
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  startRolloutStage: async (
-    campaignId: string,
-    reason: string,
-    idempotencyKey: string,
-    executionMode: 'snapshot_replay' | 'live_capture' = 'snapshot_replay',
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/start/`,
-      { reason, execution_mode: executionMode },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  rolloutStageExecutions: async (
-    campaignId: string,
-  ): Promise<{ items: RolloutStageExecution[] }> => {
-    const response = await api.get<{ items: RolloutStageExecution[] }>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/executions/`,
-    )
-    return response.data
-  },
-  getRolloutStageExecution: async (
-    campaignId: string,
-    executionId: string,
-  ): Promise<RolloutStageExecution & Record<string, unknown>> => {
-    const response = await api.get<RolloutStageExecution & Record<string, unknown>>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/executions/${executionId}/`,
-    )
-    return response.data
-  },
-  approveRolloutStage: async (
-    campaignId: string,
-    comment: string,
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/approve/`,
-      { comment },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  pauseRolloutCampaign: async (
-    campaignId: string,
-    reason: string,
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/pause/`,
-      { reason },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  resumeRolloutCampaign: async (
-    campaignId: string,
-    data: { observed_digests: Record<string, string>; reason: string },
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/resume/`,
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  rollbackRolloutCampaign: async (
-    campaignId: string,
-    data: {
-      evidence_refs: Array<Record<string, unknown> | string>
-      reason: string
-    },
-    idempotencyKey: string,
-  ): Promise<RolloutCampaign> => {
-    const response = await api.post<RolloutCampaign>(
-      `/parser/check-item-rollout-campaigns/${campaignId}/rollback/`,
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-    return response.data
-  },
-  replayReports: async (params: ParserPageParams = {}): Promise<ParserPage<ParserReplayReport>> => {
-    const response = await api.get<ParserPage<ParserReplayReport>>('/parser/replay-reports/', { params })
-    return response.data
-  },
   approvalAudit: async (params: ParserPageParams = {}): Promise<ParserApprovalAuditPage> => {
     const response = await api.get<ParserApprovalAuditPage>('/parser/approval-audit/', { params })
-    return response.data
-  },
-  agentLoopAttempts: async (params: ParserPageParams = {}): Promise<ParserPage<ParserAgentLoopAttempt>> => {
-    const response = await api.get<ParserPage<ParserAgentLoopAttempt>>('/parser/agent-loop-attempts/', { params })
-    return response.data
-  },
-  approveRuleGenerationJob: async (id: string, data: { reason: string }) => (
-    await api.post(`/parser/rule-generation-jobs/${id}/approve/`, data)
-  ).data,
-  rejectRuleGenerationJob: async (id: string, data: { reason: string }) => (
-    await api.post(`/parser/rule-generation-jobs/${id}/reject/`, data)
-  ).data,
-  deprecateRuleGenerationJob: async (id: string, data: { reason: string }) => (
-    await api.post(`/parser/rule-generation-jobs/${id}/deprecate/`, data)
-  ).data,
-  previewRuleGenerationJob: async (id: string) => {
-    const response = await api.get<ParserRuleGenerationJobPreview>(`/parser/rule-generation-jobs/${id}/preview/`)
     return response.data
   },
   job: async (id: string) => {
@@ -437,14 +124,6 @@ export const parserApi = {
     const response = await api.get<ParserPage<ParserCommandAlias>>('/parser/aliases/', { params })
     return response.data
   },
-  deviceProfiles: async (params: ParserPageParams = {}): Promise<ParserPage<ParserDeviceProfile>> => {
-    const response = await api.get<ParserPage<ParserDeviceProfile>>('/parser/device-profiles/', { params })
-    return response.data
-  },
-  identitySignatures: async (params: ParserPageParams = {}): Promise<ParserPage<ParserIdentitySignature>> => {
-    const response = await api.get<ParserPage<ParserIdentitySignature>>('/parser/identity-signatures/', { params })
-    return response.data
-  },
   coverage: async (params: { by_effective_plan?: boolean } = {}) => {
     const response = await api.get<ParserCoverage>('/parser/coverage/', { params })
     return response.data
@@ -457,10 +136,6 @@ export const parserApi = {
     const response = await api.get<ParserTemplateComparison>(`/parser/templates/${id}/comparison/`)
     return response.data
   },
-  exportTemplates: async (status = 'active') => {
-    const response = await api.get<ParserTemplateExport>('/parser/templates/export/', { params: { status } })
-    return response.data
-  },
   datasets: async (datasetIds: string[] = []) => {
     const response = await api.get<{ items: ParserDatasetCoverage[] }>('/parser/datasets/', {
       params: datasetIds.length ? { dataset_ids: datasetIds.join(',') } : undefined,
@@ -469,9 +144,6 @@ export const parserApi = {
   },
   previewImport: async (data: { source_path: string; dataset_id?: string }) => (
     await api.post<ParserImportPreview>('/parser/import-preview/', data)
-  ).data,
-  executeImport: async (data: { source_path: string; dataset_id?: string }) => (
-    await api.post('/parser/import-execute/', data)
   ).data,
   semanticReview: async (
     id: string,
@@ -486,7 +158,6 @@ export const parserApi = {
   ).data,
   reject: async (id: string, reason: string) => (await api.post(`/parser/templates/${id}/reject/`, { reason })).data,
   deprecate: async (id: string, reason: string) => (await api.post(`/parser/templates/${id}/deprecate/`, { reason })).data,
-  retryJob: async (id: string) => (await api.post(`/parser/jobs/${id}/retry/`)).data,
   retryAndDispatchJob: async (id: string) => (
     await api.post(`/parser/jobs/${id}/retry-dispatch/`)
   ).data,
@@ -494,60 +165,10 @@ export const parserApi = {
   recoverJob: async (id: string, reason?: string) => (
     await api.post(`/parser/jobs/${id}/recover/`, reason ? { reason } : {})
   ).data,
-  deleteJob: async (id: string, reason: string) => (
-    await api.delete(`/parser/jobs/${id}/`, { data: { reason } })
-  ).data,
-  bulkDeleteJobs: async (job_ids: string[], reason: string) => (
-    await api.post('/parser/jobs/bulk-delete/', { job_ids, reason })
-  ).data,
   dispatchJob: async (id: string) => (await api.post(`/parser/jobs/${id}/dispatch/`)).data,
   dispatch: async () => (await api.post('/parser/dispatch/')).data,
-  dispatchControl: async () => {
-    const response = await api.get<ParserDispatchControl>('/parser/dispatch-control/')
-    return response.data
-  },
-  setDispatchControl: async (enabled: boolean, reason: string) => (
-    await api.post<ParserDispatchControl>('/parser/dispatch-control/', { enabled, reason })
-  ).data,
-  bootstrap: async () => (await api.post('/parser/bootstrap/')).data,
   eventRules: async (params: ParserPageParams = {}): Promise<ParserPage<ParserEventRule>> => {
     const response = await api.get<ParserPage<ParserEventRule>>('/parser/event-rules/', { params })
-    return response.data
-  },
-  bootstrapEventRules: async (reason: string) => (
-    await api.post('/parser/event-rules/bootstrap/', { reason })
-  ).data,
-  upsertEventRule: async (data: {
-    name: string
-    event_type: string
-    severity: string
-    condition: Record<string, unknown>
-    description?: string
-    status?: string
-  }) => (await api.post('/parser/event-rules/', data)).data,
-  deprecateEventRule: async (versionId: string, reason: string) =>
-    (await api.post(`/parser/event-rules/${versionId}/deprecate/`, { reason })).data,
-  testEventRule: async (data: {
-    condition: Record<string, unknown>
-    samples: Array<Record<string, unknown>>
-  }): Promise<ParserEventRuleTestResult> => {
-    const response = await api.post<ParserEventRuleTestResult>('/parser/event-rules/test/', data)
-    return response.data
-  },
-  replayEventRules: async (data: {
-    candidate_rules: Array<{
-      name?: string
-      rule_id?: string
-      version?: number
-      event_type: string
-      severity?: string
-      condition: Record<string, unknown>
-      description?: string
-    }>
-    limit?: number
-    include_active_collisions?: boolean
-  }): Promise<ParserEventRuleReplayResult> => {
-    const response = await api.post<ParserEventRuleReplayResult>('/parser/event-rules/replay/', data)
     return response.data
   },
   commandProfiles: async (params: ParserPageParams = {}): Promise<ParserPage<ParserCommandProfile>> => {
@@ -574,18 +195,6 @@ export const parserApi = {
   ).data,
   canonicalObservations: async (): Promise<CanonicalObservationCatalog> => (
     await api.get<CanonicalObservationCatalog>('/parser/catalog/canonical-observations/')
-  ).data,
-  checkItemRuleContext: async (checkItemVersionId: string): Promise<CanonicalRuleContext> => (
-    await api.get<CanonicalRuleContext>(
-      `/parser/catalog/check-item-versions/${checkItemVersionId}/rule-context/`,
-    )
-  ).data,
-  generateCheckItemRuleCandidates: async (
-    checkItemVersionId: string,
-  ): Promise<CanonicalRuleCandidates> => (
-    await api.post<CanonicalRuleCandidates>(
-      `/parser/catalog/check-item-versions/${checkItemVersionId}/rule-candidates/`,
-    )
   ).data,
   createCheckItemRuleCandidateDrafts: async (
     checkItemVersionId: string,
@@ -715,39 +324,6 @@ export const parserApi = {
       data,
     )
   ).data,
-  adapterProjectionCutoverReadiness: async (): Promise<AdapterProjectionCutoverReadiness> => (
-    await api.get<AdapterProjectionCutoverReadiness>(
-      '/parser/catalog/adapter-projections/cutover-readiness/',
-    )
-  ).data,
-  verifyAdapterProjectionCutoverReadiness: async (
-    replayByImplementationVersion: Record<string, AdapterProjectionReplayAttestation>,
-  ): Promise<AdapterProjectionCutoverReadiness> => (
-    await api.post<AdapterProjectionCutoverReadiness>(
-      '/parser/catalog/adapter-projections/cutover-readiness/',
-      { replay_by_implementation_version: replayByImplementationVersion },
-    )
-  ).data,
-  recordAdapterProjectionReplayAttestations: async (
-    replayByImplementationVersion: Record<string, AdapterProjectionReplayAttestation>,
-    idempotencyKey: string,
-  ): Promise<AdapterProjectionCutoverReadiness> => (
-    await api.post<AdapterProjectionCutoverReadiness>(
-      '/parser/catalog/adapter-projections/replay-attestations/',
-      { replay_by_implementation_version: replayByImplementationVersion },
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-  ).data,
-  authorizeAdapterProjectionCutover: async (
-    data: { expected_readiness_digest: string; reason: string },
-    idempotencyKey: string,
-  ): Promise<AdapterProjectionCutoverAuthorizationResult> => (
-    await api.post<AdapterProjectionCutoverAuthorizationResult>(
-      '/parser/catalog/adapter-projections/cutover-authorization/',
-      data,
-      { headers: { 'Idempotency-Key': idempotencyKey } },
-    )
-  ).data,
   deleteCollectionImplementation: async (
     implementationId: string,
     reason: string | undefined,
@@ -763,13 +339,6 @@ export const parserApi = {
   ).data,
   previewCatalogChange: async (changeId: string): Promise<CheckItemCatalogImpact> => (
     await api.post<CheckItemCatalogImpact>(`/parser/catalog/changes/${changeId}/impact-preview/`)
-  ).data,
-  catalogPublicationOptions: async (
-    changeId: string,
-  ): Promise<CheckItemCatalogPublicationOptions> => (
-    await api.get<CheckItemCatalogPublicationOptions>(
-      `/parser/catalog/changes/${changeId}/publication-options/`,
-    )
   ).data,
   previewCheckItemRelease: async (changeId: string): Promise<CheckItemReleasePreview> => (
     await api.post<CheckItemReleasePreview>(`/parser/catalog/changes/${changeId}/release-preview/`)
@@ -797,26 +366,8 @@ export const parserApi = {
       headers: { 'Idempotency-Key': idempotencyKey },
     })
   ).data,
-  getPatrolProfileCheckItems: async (profileVersionId: string) => (
-    await api.get(`/parser/command-profiles/${profileVersionId}/check-items/`)
-  ).data,
-  setPatrolProfileCheckItems: async (profileVersionId: string, checkItemIds: string[]) => (
-    await api.put(`/parser/command-profiles/${profileVersionId}/check-items/`, {
-      check_item_ids: checkItemIds,
-    })
-  ).data,
   activateCommandProfile: async (profileVersionId: string, reason: string) =>
     (await api.post(`/parser/command-profiles/${profileVersionId}/activate/`, { reason })).data,
-  deprecateCommandProfile: async (profileVersionId: string, reason: string) =>
-    (await api.post(`/parser/command-profiles/${profileVersionId}/deprecate/`, { reason })).data,
-  rollbackCommandProfile: async (profileVersionId: string, reason: string) =>
-    (await api.post(`/parser/command-profiles/${profileVersionId}/rollback/`, { reason })).data,
-  deleteCommandProfile: async (profileVersionId: string, reason: string) =>
-    (await api.delete(`/parser/command-profiles/${profileVersionId}/`, { data: { reason } })).data,
-  commandProfileBindings: async (params: ParserPageParams = {}): Promise<ParserPage<ParserCommandProfileBinding>> => {
-    const response = await api.get<ParserPage<ParserCommandProfileBinding>>('/parser/command-profile-bindings/', { params })
-    return response.data
-  },
   upsertCommandProfileBinding: async (data: {
     profile_version_id: string
     selector: Record<string, unknown>
@@ -841,14 +392,6 @@ export const parserApi = {
       '/parser/command-profiles/impact-preview/',
       data,
     )
-    return response.data
-  },
-  effectivePlanPreview: async (data: {
-    device: Record<string, unknown>
-    action?: string
-    mode?: string
-  }) => {
-    const response = await api.post<ParserEffectivePlanPreview>('/parser/effective-plan-preview/', data)
     return response.data
   },
 }

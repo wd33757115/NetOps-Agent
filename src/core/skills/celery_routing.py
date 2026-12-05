@@ -21,11 +21,8 @@ ROLE_QUEUE_MAP: dict[str, str] = {
     "change-detector": "netops.patrol",
     "event-builder": "netops.patrol",
     "patrol-raw-ingestor": "netops.ai",
-    "patrol-attested-offline-replay": "netops.patrol",
     "report-generator": "netops.patrol",
     "textfsm-generator": "netops.ai",
-    "change-policy-generator": "netops.ai",
-    "event-rule-generator": "netops.ai",
     "official-document-writing": "netops.ai",
     "official_document": "netops.ai",
 }

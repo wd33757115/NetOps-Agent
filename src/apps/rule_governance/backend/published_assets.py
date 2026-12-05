@@ -3,14 +3,12 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.infrastructure.db.postgres import get_db_session
 from src.infrastructure.db.models import (
     AuditLogRecord, ParserTemplate,
     ChangePolicyRecord, ChangePolicyVersionRecord, EventRuleRecord, EventRuleVersionRecord,
-    CheckItemRuntimeBundleRecord, CheckItemRuntimeBundleVersionRecord, RuntimeBundleAssetRecord,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,20 +57,6 @@ class PublishedAssetService:
             if row.status not in {'active', 'deprecated'}:
                 raise ValueError('仅可操作已发布或已停用的资产')
             previous = row.status
-            predicates = [and_(RuntimeBundleAssetRecord.asset_type.in_(types),
-                               RuntimeBundleAssetRecord.asset_version_id == asset_id)]
-            bundle_ids = db.query(RuntimeBundleAssetRecord.bundle_version_id).filter(or_(*predicates))
-            bundles = (db.query(CheckItemRuntimeBundleVersionRecord)
-                       .filter(CheckItemRuntimeBundleVersionRecord.id.in_(bundle_ids),
-                               CheckItemRuntimeBundleVersionRecord.status == 'active')
-                       .order_by(CheckItemRuntimeBundleVersionRecord.id).with_for_update().all())
-            for bundle in bundles:
-                bundle.status, bundle.deprecated_at = 'deprecated', now
-            db.flush()
-            for bundle_id in sorted({b.bundle_id for b in bundles}):
-                root = db.query(CheckItemRuntimeBundleRecord).filter_by(id=bundle_id).with_for_update().one()
-                if not db.query(CheckItemRuntimeBundleVersionRecord).filter_by(bundle_id=bundle_id, status='active').first():
-                    root.status, root.updated_at = 'deprecated', now
             row.status, row.deprecated_at = target, now
             if hasattr(row, 'updated_at'):
                 row.updated_at = now
@@ -84,16 +68,13 @@ class PublishedAssetService:
                 root.current_version = active.version if active else 0
                 root.status = 'active' if active else 'deprecated'
                 root.updated_at = now
-            # Retrying a successful stop does not duplicate the audit trail, but
-            # still repairs any stale active bundle reference encountered above.
-            if previous != target or bundles:
+            if previous != target:
                 db.add(AuditLogRecord(
                     id=str(uuid.uuid4()), username=actor, user_id=actor,
                     action=f'published_asset_{action}', resource_type=types[0], resource_id=asset_id,
-                    detail={'kind': kind, 'reason': reason, 'from_status': previous, 'to_status': target,
-                            'retired_runtime_bundle_version_ids': [b.id for b in bundles]},
+                    detail={'kind': kind, 'reason': reason, 'from_status': previous, 'to_status': target},
                     status='success', created_at=now,
                 ))
             db.flush()
             return {'id': asset_id, 'success': True, 'status': target,
-                    'retired_bundle_count': len(bundles), 'unchanged': previous == target}
+                    'retired_bundle_count': 0, 'unchanged': previous == target}

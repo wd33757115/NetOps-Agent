@@ -195,51 +195,6 @@ def associate_rule_asset_source_command_unit_check_item(
             "parser_job_id": result.get("parser_job_id"),
         },
     )
-    if payload.auto_continue:
-        from src.core.rule_control.command_autopilot import CommandAutopilotService
-        try:
-            result["autopilot"] = CommandAutopilotService().control(job_id, unit_id, action="start", actor=user.username,
-                actor_user_id=user.user_id, authorize_publish=True)
-        except ValueError as exc:
-            # The manual binding has succeeded; do not invite a duplicate binding retry.
-            result["autopilot_error"] = str(exc)
-    return result
-
-
-@asset_source_routes.get("/{job_id}/command-asset-units/{unit_id}/autopilot")
-def get_command_autopilot(job_id: str, unit_id: str, user: CurrentUser = Depends(app_user)):
-    from src.core.rule_control.command_autopilot import CommandAutopilotService
-    _detail_or_http(job_id, user)
-    return CommandAutopilotService().get(job_id, unit_id)
-
-
-@asset_source_routes.post("/{job_id}/command-asset-units/{unit_id}/autopilot")
-def control_command_autopilot(job_id: str, unit_id: str, payload: CommandAutopilotControlRequest,
-                              request: Request, user: CurrentUser = Depends(app_user)):
-    from src.core.rule_control.command_autopilot import CommandAutopilotService
-    _detail_or_http(job_id, user)
-    try:
-        result = CommandAutopilotService().control(job_id, unit_id, action=payload.action, actor=user.username,
-            actor_user_id=user.user_id, authorize_publish=True)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _audit(request, user, "rule_asset_source_autopilot_control", job_id, {"unit_id": unit_id, "action": payload.action})
-    return result
-
-
-@asset_source_routes.put("/{job_id}/command-asset-units/{unit_id}/autopilot/projection")
-def edit_command_autopilot_projection(job_id: str, unit_id: str, payload: CommandAutopilotProjectionRequest,
-                                     request: Request, user: CurrentUser = Depends(app_user)):
-    from src.core.rule_control.command_autopilot import CommandAutopilotService
-    _detail_or_http(job_id, user)
-    try:
-        result = CommandAutopilotService().edit_projection(job_id, unit_id, proposal=payload.proposal,
-            actor=user.username, actor_user_id=user.user_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _audit(request, user, "rule_asset_source_autopilot_edit", job_id, {"unit_id": unit_id})
     return result
 
 

@@ -187,6 +187,11 @@ class StateRepository:
             current_run = db.get(PatrolRun, run_id)
             if current_run is None:
                 return []
+            # 离线巡检/规则回放严禁跨模式拉取在线生产巡检作为基线（离线对比须显式提供 previous_run_id）
+            if str(current_run.source or "") == "offline_import" or str(
+                current_run.run_purpose or ""
+            ) in {"offline_patrol", "rule_asset_replay"}:
+                return []
             # A run cannot compare state on unrelated devices. Use a SQL subquery
             # rather than loading the complete estate's history into each worker.
             current_devices = db.query(StateObservationRecord.device_id).filter(
@@ -209,6 +214,7 @@ class StateRepository:
                 .filter(StateObservationRecord.run_id != run_id)
                 .filter(StateObservationRecord.device_id.in_(current_devices))
                 .filter(StateObservationRecord.mode == current_run.mode)
+                .filter(PatrolRun.source != "offline_import")
                 .filter(PatrolRun.baseline_eligible.is_(True))
                 .filter(PatrolRun.analysis_status == "completed")
                 .filter(PatrolCollectionResult.baseline_eligible.is_(True))

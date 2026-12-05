@@ -384,10 +384,17 @@ class PatrolTool:
                     }
             collector = copy.copy(self.cli_collector)
             collection_device = dict(device)
+            existing_guard = getattr(collector, "continuation_guard", None)
             if concurrency_lease is not None:
-                collector.continuation_guard = lambda: (
-                    self._assert_concurrency_lease(concurrency_lease)
-                )
+                def _combined_guard(
+                    _lease=concurrency_lease,
+                    _existing=existing_guard,
+                ) -> None:
+                    self._assert_concurrency_lease(_lease)
+                    if _existing is not None:
+                        _existing()
+
+                collector.continuation_guard = _combined_guard
                 if isinstance(concurrency_lease, HierarchicalConcurrencyLease):
                     collection_device["concurrency_mode"] = (
                         concurrency_lease.effective_mode

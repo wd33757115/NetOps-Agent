@@ -267,17 +267,10 @@ def archive_skill_executions_task(self, before_days: int | None = None):
     )
     return result
 
-from src.apps.rule_governance.backend.rollout_tasks import (
-    publish_rollout_outbox_task as publish_rollout_outbox_task,
-    execute_rollout_stage_task as execute_rollout_stage_task,
-    reconcile_rollout_live_captures_task as reconcile_rollout_live_captures_task,
-)
-
 from src.apps.inspection.backend.tasks import (
     cleanup_expired_patrol_outputs_task,
     dispatch_patrol_batch_task,
     materialize_patrol_batch_report_task,
-    reconcile_current_authority_dispatches_task,
     reconcile_patrol_batch_dispatches_task,
     reconcile_patrol_batch_reports_task,
 )

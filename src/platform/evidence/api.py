@@ -325,14 +325,16 @@ def build_workspace_router(
             if _api_purpose(request) == "rule_asset_source":
                 from src.apps.rule_governance.backend.source_tasks import preview_source
                 task, queue = preview_source, "app.rule-governance"
+                audit_action = "rule_asset_source_preview"
             else:
-                task, queue = preview_offline_patrol_job, "netops.ai"
+                task, queue = preview_offline_patrol_job, "netops.patrol"
+                audit_action = "offline_patrol_preview"
             task.apply_async(
                 args=[job_id],
                 queue=queue,
                 task_id=task_id,
             )
-            _audit(request, user, "rule_asset_source_preview", job_id, {"celery_task_id": task_id})
+            _audit(request, user, audit_action, job_id, {"celery_task_id": task_id})
             return {
                 "success": True,
                 "job_id": job_id,

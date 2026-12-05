@@ -6,10 +6,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from src.apps.rule_governance.backend.rule_control.replay_gate import (
-    evaluate_historical_replay_gate,
-)
-
 
 def normalize_rule_asset_requirements(
     raw: Mapping[str, Any] | None,
@@ -254,10 +250,12 @@ def evaluate_requirement_replay_gate(
             "mode": "active_asset_equivalence",
             "active_equivalence": active_equivalence,
         }
-    return evaluate_historical_replay_gate(
-        replay_data or None,
-        dict(context_gate) if isinstance(context_gate, Mapping) else None,
-    )
+    errors: list[str] = []
+    if replay_data.get("success") is not True:
+        errors.append("historical replay has not passed")
+    if int(replay_data.get("collision_count") or 0) > 0:
+        errors.append("historical replay has rule collisions")
+    return {"success": not errors, "errors": errors}
 
 
 __all__ = [

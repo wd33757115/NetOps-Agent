@@ -411,6 +411,7 @@ def _resolve_offline_direct_projection_bindings(
                 # Keep the original capture spelling because status queues are
                 # keyed by the command block, not by a parser-policy alias.
                 "command": str(action.get("command") or "").strip(),
+                "status": "complete",
                 # The persistence column is VARCHAR(64); keep the provenance
                 # deterministic without embedding an arbitrary-length CLI.
                 "collection_item_id": action_id,
@@ -530,6 +531,41 @@ def _project_parser_result(
     )
 
 
+def _resolve_device_vendor_model(
+    *,
+    management_ip: str | None,
+    inventory_device_id: str | None = None,
+    identity_by_ip: dict[str, tuple[str, str]] | None = None,
+    fallback_vendor: str | None = None,
+    fallback_model: str | None = None,
+) -> tuple[str | None, str | None, str]:
+    ip_key = str(management_ip or "").strip()
+    if ip_key and identity_by_ip and ip_key in identity_by_ip:
+        csv_vendor, csv_model = identity_by_ip[ip_key]
+        if csv_vendor and csv_model:
+            return csv_vendor, csv_model, "csv_ip"
+    if inventory_device_id:
+        try:
+            from src.platform.inventory.repository import DeviceRepository
+
+            matches = DeviceRepository().get_devices_by_filter(
+                device_id=inventory_device_id,
+                status=None,
+            )
+            if matches:
+                inv_vendor = str(matches[0].get("vendor") or "").strip()
+                inv_model = str(matches[0].get("model") or "").strip()
+                if inv_vendor and inv_model:
+                    return inv_vendor, inv_model, "inventory"
+        except Exception:
+            pass
+    clean_vendor = str(fallback_vendor or "").strip()
+    clean_model = str(fallback_model or "").strip()
+    if clean_vendor and clean_model:
+        return clean_vendor, clean_model, "explicit"
+    return (clean_vendor or None), (clean_model or None), "unresolved"
+
+
 def preview_raw_path(
     *,
     file_path: str | Path,
@@ -537,6 +573,7 @@ def preview_raw_path(
     vendor: str | None = None,
     model: str | None = None,
     metadata: dict[str, Any] | None = None,
+    identity_by_ip: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Analyze an import without writing snapshots or parser jobs."""
     require_postgres_connection()
@@ -554,6 +591,15 @@ def preview_raw_path(
         raise FileNotFoundError(f"patrol source path does not exist: {path}")
     if not files:
         raise ValueError(f"no txt/log patrol files found under: {path}")
+
+    effective_identity_by_ip = identity_by_ip
+    csv_errors: list[dict[str, Any]] = []
+    if effective_identity_by_ip is None and path.is_dir():
+        from .identity_csv import load_identity_csv_from_directory
+
+        loaded_csv = load_identity_csv_from_directory(path)
+        effective_identity_by_ip = loaded_csv["mapping"]
+        csv_errors = loaded_csv["errors"]
 
     runtime = ParserRuntime()
     from src.core.patrol.repository import PatrolSnapshotRepository
@@ -577,7 +623,8 @@ def preview_raw_path(
     devices: set[str] = set()
     commands: set[str] = set()
     file_results: list[dict[str, Any]] = []
-    existing_fingerprints = snapshot_repository.list_import_fingerprints(mode=mode)
+    # 预览只统计本次批次内重复命令，避免全表扫描 CommandSnapshot 引发内存爆炸。
+    existing_fingerprints: set[str] = set()
     for candidate in files:
         text = _read_text_best_effort(candidate)
         file_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
@@ -592,12 +639,23 @@ def preview_raw_path(
         )
         device_id = f"{resolved_name}-{resolved_ip}" if resolved_ip else resolved_name
         blocks = split_cli_capture(text, device_name=resolved_name)
+        file_vendor, file_model, identity_source = _resolve_device_vendor_model(
+            management_ip=resolved_ip,
+            identity_by_ip=effective_identity_by_ip,
+            fallback_vendor=vendor,
+            fallback_model=model,
+        )
         identity = DeviceIdentityResolver().resolve(
             blocks=blocks,
             path=candidate,
-            vendor=vendor,
-            model=model,
+            vendor=file_vendor,
+            model=file_model,
         )
+        identity_issue = None
+        if identity.status != "known":
+            identity_issue = (
+                "filename_ip_missing" if not resolved_ip else "identity_csv_missing_ip"
+            )
         devices.add(device_id)
         statuses: dict[str, int] = {}
         command_results: list[dict[str, Any]] = []
@@ -680,6 +738,8 @@ def preview_raw_path(
                 "vendor": identity.vendor,
                 "model": identity.model,
                 "identity_status": identity.status,
+                "identity_source": identity_source,
+                "identity_issue": identity_issue,
                 "command_count": len(blocks),
                 "statuses": statuses,
                 "commands": command_results,
@@ -695,6 +755,7 @@ def preview_raw_path(
         "device_count": len(devices),
         "command_count": sum(item["command_count"] for item in file_results),
         "unique_commands": len(commands),
+        "identity_csv_errors": csv_errors,
         **totals,
         "files": file_results,
     }
@@ -732,11 +793,17 @@ def import_raw_capture(
     )
     device_id = f"{device_name}-{ip}" if ip else device_name
     blocks = split_cli_capture(text, device_name=device_name)
+    resolved_vendor, resolved_model, _ = _resolve_device_vendor_model(
+        management_ip=ip,
+        inventory_device_id=inventory_device_id,
+        fallback_vendor=vendor,
+        fallback_model=model,
+    )
     identity = DeviceIdentityResolver().resolve(
         blocks=blocks,
         path=path,
-        vendor=vendor,
-        model=model,
+        vendor=resolved_vendor,
+        model=resolved_model,
     )
     vendor = identity.vendor
     model = identity.model
@@ -905,6 +972,13 @@ def import_raw_capture(
     patrol_batch_id = str(
         (metadata or {}).get("patrol_batch_id") or ""
     ).strip()
+    batch_has_runtime_manifest = False
+    if mode == PRODUCTION_MODE and patrol_batch_id:
+        from src.core.patrol.batch_manifest import PatrolBatchManifestRepository
+
+        batch_has_runtime_manifest = PatrolBatchManifestRepository().has_runtime_manifest(
+            patrol_batch_id
+        )
     for (
         block,
         output_fact,
@@ -1029,6 +1103,7 @@ def import_raw_capture(
         if (
             mode == PRODUCTION_MODE
             and patrol_batch_id
+            and batch_has_runtime_manifest
             and inventory_device_id
             and binding_metadata["selected_bindings"]
         ):
@@ -1202,30 +1277,6 @@ def import_raw_capture(
                 for snapshot, _created in persisted_snapshots
             ],
         }
-
-    if qualification_facts_by_execution:
-        from src.core.check_items.execution import (
-            CheckItemExecutionService,
-        )
-
-        execution_service = CheckItemExecutionService()
-        for execution_id, raw_facts in sorted(
-            qualification_facts_by_execution.items()
-        ):
-            facts_by_snapshot_id = {
-                str(item["id"]): item for item in raw_facts
-            }
-            frozen_facts = tuple(
-                facts_by_snapshot_id[snapshot_id]
-                for snapshot_id in sorted(facts_by_snapshot_id)
-            )
-            execution_service.qualify_evidence(
-                execution_id,
-                snapshot_facts=frozen_facts,
-                evidence_refs=tuple(
-                    str(item["id"]) for item in frozen_facts
-                ),
-            )
 
     parsed_blocks = _parse_capture_blocks(
         runtime=runtime,
@@ -1544,25 +1595,6 @@ def import_raw_capture(
             and mode == PARSER_VALIDATION_MODE
         )
         if (
-            (snapshot_created or parser_attached)
-            and mode == PRODUCTION_MODE
-            and parse_status in {"template_missing", "parse_failed"}
-        ):
-            try:
-                from src.core.parser.gap_ledger import ParserGapLedgerService
-
-                ParserGapLedgerService().record_gap(
-                    vendor=identity.vendor or "",
-                    model=identity.model,
-                    family=identity.family,
-                    canonical_command=parsed.canonical_command,
-                    failure_code=parsed.failure_code or parse_status,
-                    run_id=rid,
-                    device_id=device_id,
-                )
-            except Exception:
-                pass
-        if (
             should_create_candidate
             and (
                 parsed.failure_code in candidate_failure_codes
@@ -1771,20 +1803,35 @@ def import_raw_path(
     observed_at: str | None = None,
     metadata: dict[str, Any] | None = None,
     inventory_bindings: dict[str, str | None] | None = None,
+    identity_by_ip: dict[str, tuple[str, str]] | None = None,
+    collector_complete: bool | None = None,
 ) -> dict[str, Any]:
     """Import one capture file or every txt/log capture in a directory."""
     path = Path(file_path)
+    effective_identity_by_ip = identity_by_ip
+    if effective_identity_by_ip is None and path.is_dir():
+        from .identity_csv import load_identity_csv_from_directory
+
+        effective_identity_by_ip = load_identity_csv_from_directory(path)["mapping"]
     if path.is_file():
         text = _read_text_best_effort(path)
         resolved_name, resolved_ip, _ = _resolve_capture_device(path=path, text=text)
         external_id = f"{resolved_name}-{resolved_ip}" if resolved_ip else resolved_name
+        inv_id = (inventory_bindings or {}).get(external_id)
+        file_vendor, file_model, _ = _resolve_device_vendor_model(
+            management_ip=resolved_ip,
+            inventory_device_id=inv_id,
+            identity_by_ip=effective_identity_by_ip,
+            fallback_vendor=vendor,
+            fallback_model=model,
+        )
         return import_raw_capture(
             file_path=path,
             db_path=db_path,
             mode=mode,
             run_id=run_id,
-            vendor=vendor,
-            model=model,
+            vendor=file_vendor,
+            model=file_model,
             observed_at=observed_at,
             metadata={
                 **(metadata or {}),
@@ -1792,7 +1839,8 @@ def import_raw_path(
                     (metadata or {}).get("source_relative_path") or path.name
                 ),
             },
-            inventory_device_id=(inventory_bindings or {}).get(external_id),
+            inventory_device_id=inv_id,
+            collector_complete=collector_complete,
         )
     if not path.is_dir():
         raise FileNotFoundError(f"巡检数据路径不存在: {path}")
@@ -1835,13 +1883,21 @@ def import_raw_path(
             text = _read_text_best_effort(candidate)
             resolved_name, resolved_ip, _ = _resolve_capture_device(path=candidate, text=text)
             external_id = f"{resolved_name}-{resolved_ip}" if resolved_ip else resolved_name
+            inv_id = (inventory_bindings or {}).get(external_id)
+            file_vendor, file_model, _ = _resolve_device_vendor_model(
+                management_ip=resolved_ip,
+                inventory_device_id=inv_id,
+                identity_by_ip=effective_identity_by_ip,
+                fallback_vendor=vendor,
+                fallback_model=model,
+            )
             result = import_raw_capture(
                 file_path=candidate,
                 db_path=db_path,
                 mode=mode,
                 run_id=rid,
-                vendor=vendor,
-                model=model,
+                vendor=file_vendor,
+                model=file_model,
                 observed_at=observed_at,
                 metadata={
                     "source_directory": str(path),
@@ -1849,7 +1905,8 @@ def import_raw_path(
                     **(metadata or {}),
                     "source_relative_path": candidate.relative_to(path).as_posix(),
                 },
-                inventory_device_id=(inventory_bindings or {}).get(external_id),
+                inventory_device_id=inv_id,
+                collector_complete=collector_complete,
                 finalize_run=False,
             )
             result["source_file"] = str(candidate)
