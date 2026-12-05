@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_
 
-from src.core.check_items.report_contract import (
+from src.core.patrol.report_purpose import (
     SHADOW_VALIDATION,
     normalize_report_purpose,
     report_purpose_is_consistent_with_source,
@@ -354,8 +354,15 @@ class PatrolBatchManifestRepository:
             )
             if batch is None or batch.archived or batch.dispatch_status in {"completed", "partial", "cancelled", "revoked", "failed"}:
                 return []
-            if (batch.patrol_mode == "production" and batch.launch_mode == "direct"
-                    and not batch.runtime_manifest_id):
+            if (
+                batch.patrol_mode == "production"
+                and batch.launch_mode == "direct"
+                and not batch.runtime_manifest_id
+                and (
+                    batch.source_authority_request_id
+                    or batch.workflow_name == "patrol-attested-offline-current"
+                )
+            ):
                 return []
             rows = (
                 db.query(PatrolBatchDeviceRecord)
@@ -781,14 +788,15 @@ class PatrolBatchManifestRepository:
                 ):
                     return False
                 payload = dict(runtime_manifest.manifest_json or {})
-                # 取消的设备没有执行记录也不会再有：结算门禁按"实际会执行的
-                # 设备×检查项"配对，把派发前/派发中被取消的设备从期望集剔除。
+                # 取消的设备可能已被 freeze/fail_device 写入 cancelled 执行记录，
+                # 也可能尚未创建记录：非取消设备必须全部存在且处于终态，已取消设备
+                # 若存在记录也须处于终态，不能因已取消记录仍在 actual_pairs 中卡死结算。
                 cancelled_devices = {
                     str(row.device_id)
                     for row in targets
                     if str(row.dispatch_status or "") == "cancelled"
                 }
-                expected_pairs = {
+                all_expected_pairs = {
                     (
                         str(device_id),
                         str(check_item_version_id),
@@ -796,8 +804,12 @@ class PatrolBatchManifestRepository:
                     for device_id, version_ids in dict(
                         payload.get("device_check_item_versions") or {}
                     ).items()
-                    if str(device_id) not in cancelled_devices
                     for check_item_version_id in version_ids or []
+                }
+                required_pairs = {
+                    pair
+                    for pair in all_expected_pairs
+                    if pair[0] not in cancelled_devices
                 }
                 executions = (
                     db.query(CheckExecutionRecord)
@@ -814,7 +826,11 @@ class PatrolBatchManifestRepository:
                     )
                     for item in executions
                 }
-                if not expected_pairs or actual_pairs != expected_pairs:
+                if (
+                    not all_expected_pairs
+                    or not required_pairs.issubset(actual_pairs)
+                    or not actual_pairs.issubset(all_expected_pairs)
+                ):
                     return False
                 terminal_statuses = {
                     "completed",
@@ -875,31 +891,37 @@ class PatrolBatchManifestRepository:
                     if terminal_count != len(workflow_run_ids):
                         return False
             else:
-                if not targets or any(
-                    not target.workflow_run_id
-                    and str(target.dispatch_status or "")
-                    not in {"failed", "cancelled"}
-                    for target in targets
-                ):
-                    return False
-                run_ids = [
-                    str(target.workflow_run_id)
-                    for target in targets
-                    if target.workflow_run_id
-                ]
-                terminal_count = (
-                    db.query(func.count(WorkflowRun.id))
-                    .filter(
-                        WorkflowRun.id.in_(run_ids),
-                        WorkflowRun.status.in_(
-                            ["completed", "failed", "cancelled"]
-                        ),
+                if batch.launch_mode == "direct":
+                    from src.apps.inspection.backend.online_reads import all_targets_terminal
+
+                    if not targets or not all_targets_terminal(db, targets):
+                        return False
+                else:
+                    if not targets or any(
+                        not target.workflow_run_id
+                        and str(target.dispatch_status or "")
+                        not in {"failed", "cancelled"}
+                        for target in targets
+                    ):
+                        return False
+                    run_ids = [
+                        str(target.workflow_run_id)
+                        for target in targets
+                        if target.workflow_run_id
+                    ]
+                    terminal_count = (
+                        db.query(func.count(WorkflowRun.id))
+                        .filter(
+                            WorkflowRun.id.in_(run_ids),
+                            WorkflowRun.status.in_(
+                                ["completed", "failed", "cancelled"]
+                            ),
+                        )
+                        .scalar()
+                        or 0
                     )
-                    .scalar()
-                    or 0
-                )
-                if terminal_count != len(run_ids):
-                    return False
+                    if terminal_count != len(run_ids):
+                        return False
             batch.report_status = "queued"
             batch.report_requested_at = now
             batch.report_completed_at = None
@@ -1008,7 +1030,7 @@ class PatrolBatchManifestRepository:
                         ["completed", "partial", "cancelled"]
                     ),
                     or_(
-                        PatrolBatchRecord.launch_mode == "workflow",
+                        PatrolBatchRecord.launch_mode.in_(["workflow", "direct"]),
                         PatrolBatchRecord.runtime_manifest_id.is_not(None),
                     ),
                 )
@@ -1140,13 +1162,7 @@ class PatrolBatchManifestRepository:
                     )
         if not failures:
             return
-        from src.core.check_items import CheckItemRunFinalizer
-
-        finalizer = CheckItemRunFinalizer()
-        finalizer.fail_devices(
-            patrol_batch_id=patrol_batch_id,
-            failures=failures,
-        )
+        return
 
     def mark_report_status(
         self,
@@ -1198,114 +1214,6 @@ class PatrolBatchManifestRepository:
                 request.report_manifest_id = batch.report_manifest_id
                 request.report_manifest_digest = batch.report_manifest_digest
             return True
-
-    def record_launch(
-        self,
-        *,
-        result: dict[str, Any],
-        ready_rows: list[dict[str, Any]],
-        skipped_errors: list[dict[str, Any]],
-        target_snapshot: dict[str, Any],
-    ) -> None:
-        now = datetime.now(timezone.utc)
-        batch_id = str(result["patrol_batch_id"])
-        launched_by_device = {
-            str(item.get("device_id") or ""): item
-            for item in (result.get("runs") or result.get("tasks") or [])
-        }
-        targets: dict[str, dict[str, Any]] = {}
-        for row in ready_rows:
-            device_id = str(row.get("device_id") or "")
-            if not device_id:
-                continue
-            launched = launched_by_device.get(device_id, {})
-            targets[device_id] = {
-                "device_id": device_id,
-                "device_name": row.get("device_name"),
-                "management_ip": row.get("ip"),
-                "selection_status": "launched",
-                "preflight_status": "ready",
-                "failure_code": None,
-                "error_message": None,
-                "workflow_run_id": launched.get("workflow_run_id"),
-                "execution_plan_id": launched.get("execution_plan_id"),
-                "celery_task_id": launched.get("celery_task_id"),
-                "dispatch_status": "dispatched",
-                "dispatched_at": now,
-            }
-        for error in skipped_errors:
-            device_id = str(error.get("device_id") or "")
-            if not device_id:
-                continue
-            connection_issues = error.get("connection_issues") or []
-            first_issue = connection_issues[0] if connection_issues else {}
-            targets[device_id] = {
-                "device_id": device_id,
-                "device_name": error.get("device_name"),
-                "management_ip": error.get("ip"),
-                "selection_status": "skipped",
-                "preflight_status": "failed",
-                "failure_code": error.get("failure_code") or first_issue.get("failure_code"),
-                "error_message": error.get("error") or first_issue.get("message"),
-                "workflow_run_id": None,
-                "execution_plan_id": None,
-                "celery_task_id": None,
-                "dispatch_status": "skipped",
-                "dispatched_at": None,
-            }
-
-        target_type = str(
-            target_snapshot.get("target_type") or "filters"
-        )
-        governed_report_purpose = normalize_report_purpose(
-            result.get("report_purpose"),
-            default=SHADOW_VALIDATION,
-        )
-        patrol_mode = str(result.get("mode") or "production")
-        if not report_purpose_is_consistent_with_source(
-            report_purpose=governed_report_purpose,
-            patrol_mode=patrol_mode,
-            target_type=target_type,
-        ):
-            raise ValueError(
-                "report purpose is inconsistent with the patrol source"
-            )
-
-        with get_db_session() as db:
-            db.add(
-                PatrolBatchRecord(
-                    patrol_batch_id=batch_id,
-                    workflow_name=str(result.get("workflow_name") or "patrol-change-event"),
-                    launch_mode=str(result.get("launch_mode") or "workflow"),
-                    patrol_mode=patrol_mode,
-                    report_purpose=governed_report_purpose,
-                    ticket_id=result.get("ticket_id"),
-                    target_type=target_type,
-                    target_label=str(target_snapshot.get("target_label") or "当前筛选条件"),
-                    selector_json=dict(target_snapshot.get("selector") or {}),
-                    target_count=int(result.get("target_count") or len(targets)),
-                    launched_count=int(result.get("launched_count") or 0),
-                    skipped_count=int(result.get("skipped_count") or 0),
-                    save_baseline=bool(result.get("save_baseline")),
-                    dispatch_status="completed",
-                    dispatch_requested_at=now,
-                    dispatch_started_at=now,
-                    dispatch_completed_at=now,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-            db.flush()
-            for target in targets.values():
-                db.add(
-                    PatrolBatchDeviceRecord(
-                        id=str(uuid.uuid4()),
-                        patrol_batch_id=batch_id,
-                        created_at=now,
-                        updated_at=now,
-                        **target,
-                    )
-                )
 
     def list_batches(
         self, *, limit: int = 20, include_archived: bool = False

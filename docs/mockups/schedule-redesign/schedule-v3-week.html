@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>日程 · 效果图 v3（周视图）</title>
+<link rel="stylesheet" href="v3-base.css">
+<script src="v3-data.js"></script>
+<style>
+  .wv{flex:1;min-width:0;display:flex;flex-direction:column}
+  .mx{display:grid;grid-template-columns:212px repeat(7,1fr);grid-template-rows:74px repeat(6,minmax(56px,1fr)) 32px repeat(3,minmax(62px,1fr));flex:1;min-height:0}
+  .mx > div{border-bottom:1px solid var(--hair);border-right:1px solid var(--hair);min-width:0}
+  .mx > div:nth-child(8n){border-right:none}
+  .wv-ft{height:38px;padding:0 18px;border-top:1px solid var(--line);background:#fcfbf9;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+  .lg{display:flex;align-items:center;gap:16px}
+  .lg span{display:inline-flex;align-items:center;gap:6px}
+  .lg .now-mk{width:2px;height:10px;background:var(--acc);border-radius:1px}
+
+  /* 列头 */
+  .hd{height:74px;padding:10px 12px 9px;display:flex;flex-direction:column;justify-content:space-between;background:#fff}
+  .hd.corner{justify-content:flex-end;gap:3px}
+  .hd.corner b{font-size:13px;font-weight:600}
+  .hd.corner small{font-size:11px;color:var(--faint)}
+  .hd .top{display:flex;align-items:baseline;justify-content:space-between}
+  .hd .w{font-size:11.5px;color:var(--muted);letter-spacing:1px}
+  .hd .dn{font:300 30px/1 var(--num);letter-spacing:-1px}
+  .hd.dim .dn{color:var(--faint)}
+  .hd .sm{font-size:11px;color:var(--faint);display:flex;align-items:center;gap:5px}
+  .hd .sm.bad{color:var(--bad);font-weight:600}
+  .hd .sm.stop{color:var(--stop);font-weight:600}
+  .hd.we,.cell.we{background:var(--wkend)}
+  .hd.today{background:linear-gradient(180deg,#eef0fc,#f7f8fe)}
+  .hd.today .dn{color:var(--acc);font-weight:400}
+  .hd.today .w{color:var(--acc);font-weight:600}
+  .hd.today .w:after{content:" · 今天"}
+  .hd.today{box-shadow:inset 0 -2px 0 var(--acc)}
+
+  /* 任务名列 */
+  .tn{padding:0 14px 0 16px;display:flex;flex-direction:column;justify-content:center;gap:3px;position:relative}
+  .tn b{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tn small{font-size:11px;color:var(--faint);white-space:nowrap}
+  .sel.tn{background:#f7f8fe}
+  .sel.tn:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--acc)}
+  .sel.cell{background:#fafbff}
+  .sep{grid-column:1 / -1;height:34px;display:flex;align-items:center;gap:10px;padding:0 16px;font-size:11px;color:var(--muted);letter-spacing:1px;background:#fcfbf9}
+  .sep i{font-style:normal;color:var(--faint);letter-spacing:0}
+
+  /* 单元格 */
+  .cell{padding:8px 10px;display:flex;flex-direction:column;justify-content:center;gap:4px}
+  .cell.today{background:#f8f9ff}
+  .cell.sel.today{background:#f1f3fe}
+  .chip{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 8px 0 7px;border-radius:6px;font:400 12.5px var(--num);color:var(--ink);background:#f6f5f1}
+  .chip:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--ok)}
+  .chip.fail{background:var(--bad-soft);color:var(--bad);box-shadow:inset 0 0 0 1px var(--bad-line);font-weight:500}
+  .chip.fail:before{background:var(--bad)}
+  .chip.stop{background:var(--stop-soft);color:#93600f}
+  .chip.stop:before{background:var(--stop);border-radius:1px}
+  .chip.plan{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--acc-line)}
+  .chip.plan:before{background:transparent;box-shadow:inset 0 0 0 1.2px #8f9ae6}
+  .chip.focus{box-shadow:0 0 0 2px #fff,0 0 0 3.5px var(--bad)}
+  .none{color:#d5d2ca;font-size:12px;padding-left:4px}
+
+  .bar{display:flex;height:14px;border-radius:3px;overflow:hidden}
+  .bar i{flex:1;background:var(--ok);opacity:.78}
+  .bar.gap i{margin-right:1px} .bar.gap i:last-child{margin-right:0}
+  .bar i.skip{background:var(--skip);opacity:1;flex:2.2}
+  .bar i.plan{background:#e3e6f8;opacity:1}
+  .bar i.fail{background:var(--bad);opacity:1}
+  .bar i.now{background:var(--acc);opacity:1;flex:0 0 2px}
+  .bl{display:flex;justify-content:space-between;font:400 11px var(--num);color:var(--faint)}
+  .bl b{font-weight:500;color:var(--body)}
+  .hatch{height:100%;margin:-8px -10px;background:repeating-linear-gradient(-45deg,transparent 0 5px,#efece6 5px 6px);display:flex;align-items:center;padding-left:10px}
+
+  /* 右侧：任务档案 */
+  .ins{padding:0}
+  .tp{padding:18px 20px 16px;border-bottom:1px solid var(--hair)}
+  .tp .meta{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}
+  .live{display:inline-flex;align-items:center;gap:5px;color:var(--ok);font-weight:600}
+  .live:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+  .tp h2{font-size:19px;font-weight:600;letter-spacing:.2px;margin-top:9px}
+  .nx{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
+  .nx b{font:300 46px/0.82 var(--num);letter-spacing:-1.5px}
+  .nx span{font-size:12px;color:var(--muted);padding-bottom:1px}
+  .nx span em{display:block;font-style:normal;color:var(--acc);font-weight:600;margin-bottom:3px}
+  .blk{padding:14px 20px;border-bottom:1px solid var(--hair)}
+  .rel{display:grid;grid-template-columns:26px repeat(7,1fr);gap:5px;margin-top:10px;align-items:center}
+  .rel .lb{font:400 10.5px var(--num);color:var(--faint);text-align:center}
+  .rel .sq{height:18px;border-radius:5px;background:var(--ok);opacity:.85}
+  .rel .sq.fail{background:var(--bad);opacity:1}
+  .rel .sq.plan{background:transparent;box-shadow:inset 0 0 0 1px var(--acc-line);opacity:1}
+  .rel .sq.today{outline:1.5px solid var(--acc);outline-offset:1px}
+  .rr{display:grid;grid-template-columns:96px 1fr auto;align-items:center;height:30px;font-size:12px;border-bottom:1px dashed var(--hair)}
+  .rr:last-child{border-bottom:none}
+  .rr.hot{background:var(--bad-soft);margin:0 -20px;padding:0 20px;border-bottom-color:var(--bad-line)}
+  .rr .t{font:400 12.5px var(--num);color:var(--body)}
+  .rr .d{font:400 12px var(--num);color:var(--muted);text-align:right}
+  .rr .e{color:var(--bad);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:8px}
+  .ins .acts{margin-top:auto;padding:14px 20px 18px}
+</style>
+</head>
+<body>
+<aside class="side"></aside>
+<main>
+  <header class="head">
+    <div class="mon">49</div>
+    <div class="mon-meta">
+      <h1>第 49 周 <span>11.30 – 12.06</span></h1>
+      <p>日程 · 平台共享，汇总所有人的定时任务计划与执行结果 · 北京时间 UTC+8</p>
+    </div>
+    <div class="tools">
+      <div class="nv"><span>‹</span><span>本周</span><span>›</span></div>
+      <div class="seg"><a href="schedule-v3-month.html" style="text-decoration:none;color:inherit"><span>月</span></a><span class="on">周</span><a href="schedule-v3-list.html" style="text-decoration:none;color:inherit"><span>列表</span></a></div>
+      <div class="flt">执行人 <em>全部</em><script>document.write(CHEV)</script></div>
+      <div class="flt">状态 <em>全部</em><script>document.write(CHEV)</script></div>
+    </div>
+  </header>
+  <div class="stats" id="stats"></div>
+  <div class="body">
+    <section class="panel wv">
+      <div class="mx" id="mx"></div>
+      <div class="wv-ft">
+        <div class="lg">
+          <span><i class="dt"></i>成功</span>
+          <span><i class="dt fail"></i>失败</span>
+          <span><i class="dt stop"></i>已停止</span>
+          <span><i class="dt skip"></i>已跳过</span>
+          <span><i class="dt plan"></i>计划中</span>
+          <span><i class="now-mk"></i>此刻 20:38</span>
+        </div>
+        <span>点击任意执行时段查看明细 · 高频任务按 24 小时浓缩展示</span>
+      </div>
+    </section>
+    <aside class="panel ins" id="ins"></aside>
+  </div>
+</main>
+<script>
+renderSide();
+const days=[...Array(7)].map((_,i)=>new Date(2026,10,30+i));
+const mx=document.getElementById('mx');
+const SEL='dmz';
+let wk={runs:0,ok:0,fail:0,stop:0,plan:0};
+// 列头
+let html=`<div class="hd corner"><b>任务 · 9 项</b><small>按每日首次执行排序</small></div>`;
+days.forEach(d=>{
+  const k=key(d), today=k===NOW_DAY, future=k>NOW_DAY, we=d.getDay()%6===0, dim=d.getMonth()!==11;
+  let f=0,s=0,done=0,plan=0;
+  T.forEach(t=>runsOf(t,d).forEach(r=>{
+    if(r.s==='plan'){plan++;wk.plan++;return}
+    done++;wk.runs++; if(r.s==='fail'){f++;wk.fail++} else if(r.s==='stop'){s++;wk.stop++} else wk.ok++;
+  }));
+  const sm=f?`<span class="sm bad"><i class="dt fail"></i>${f} 失败</span>`:s?`<span class="sm stop"><i class="dt stop"></i>${s} 已停止</span>`
+    :future?`<span class="sm">计划 ${plan}</span>`:today?`<span class="sm">${done} / ${done+plan}</span>`:`<span class="sm">✓ ${done}</span>`;
+  html+=`<div class="hd${today?' today':''}${we?' we':''}${dim?' dim':''}"><div class="top"><span class="w">${WD[d.getDay()]}</span></div>
+    <div class="top"><span class="dn">${d.getDate()}</span>${sm}</div></div>`;
+});
+// 行
+const daily=T.filter(t=>!t.hf), hf=T.filter(t=>t.hf);
+function row(t){
+  const sel=t.id===SEL?' sel':'';
+  let h=`<div class="tn${sel}"><b>${t.name}${t.pausedFrom?'<span class="pz">已暂停</span>':''}</b><small>${t.who} · ${t.freq}</small></div>`;
+  days.forEach(d=>{
+    const k=key(d), rs=runsOf(t,d), cls=(k===NOW_DAY?' today':'')+(d.getDay()%6===0?' we':'')+sel;
+    let inner='';
+    if(t.hf){
+      if(t.pausedFrom && k>=t.pausedFrom) inner=`<div class="hatch">${k===t.pausedFrom?'<span class="pz">12/02 起暂停</span>':''}</div>`;
+      else{
+        const bars=[];rs.forEach((r,i)=>{ if(k===NOW_DAY&&i>0&&rs[i-1].s!=='plan'&&r.s==='plan') bars.push('<i class="now"></i>'); bars.push(`<i class="${r.s==='ok'?'':r.s}"></i>`)});
+        const done=rs.filter(r=>r.s!=='plan').length, bad=rs.filter(r=>r.s==='skip'||r.s==='fail').length;
+        inner=`<div class="bar${rs.length<=24?' gap':''}">${bars.join('')}</div>
+          <div class="bl"><span>${done===0?`计划 ${rs.length}`:done<rs.length?`<b>${done}</b> / ${rs.length}`:`<b>${done}</b> 次`}</span><span>${bad?bad+' 跳过':''}</span></div>`;
+      }
+    } else if(!rs.length) inner='<span class="none">—</span>';
+    else inner=rs.map(r=>`<span class="chip ${r.s==='ok'?'':r.s}${r.s==='fail'&&t.id===SEL?' focus':''}">${hm(r.m)}</span>`).join('');
+    h+=`<div class="cell${cls}">${inner}</div>`;
+  });
+  return h;
+}
+html+=daily.map(row).join('');
+html+=`<div class="sep">高频任务<i>· 每格一条 24 小时执行带，竖线为现在</i></div>`;
+html+=hf.map(row).join('');
+mx.innerHTML=html;
+
+document.getElementById('stats').innerHTML=`
+  <div class="st"><label>本周已执行</label><b>${wk.runs.toLocaleString()}<small> 次</small></b></div>
+  <div class="st"><label>成功率</label><b>${(wk.ok/wk.runs*100).toFixed(1)}<small>%</small></b></div>
+  <div class="st bad"><label>失败</label><b>${wk.fail}</b></div>
+  <div class="st"><label>已停止</label><b>${wk.stop}</b></div>
+  <div class="st"><label>本周待执行</label><b>${wk.plan}</b></div>
+  <div class="nextup"><i class="pulse"></i>下一次 <b>22:00</b><strong>DMZ 区连通性巡检</strong>· 1 小时 22 分后</div>`;
+
+// 右侧：任务档案（选中行 = DMZ 区连通性巡检）
+const t=T.find(x=>x.id===SEL);
+let rel='<span></span>'+days.map(d=>`<span class="lb">${WD[d.getDay()].slice(1)}</span>`).join('');
+let okc=0,tot=0;const hist=[];
+t.at.forEach(m=>{
+  rel+=`<span class="lb">${hm(m).slice(0,2)}</span>`;
+  days.forEach(d=>{const r=runsOf(t,d).find(x=>x.m===m);
+    if(r.s!=='plan'){tot++; if(r.s==='ok')okc++; hist.push({d,m,s:r.s});}
+    rel+=`<span class="sq ${r.s==='ok'?'':r.s}${key(d)===NOW_DAY&&r.s!=='plan'&&m===840?' today':''}"></span>`;});
+});
+hist.sort((a,b)=>b.d-a.d||b.m-a.m);
+const rows=hist.slice(0,7).map(h=>`<div class="rr${h.s==='fail'?' hot':''}"><span class="t">${h.d.getMonth()+1}/${h.d.getDate()} ${hm(h.m)}</span>
+  ${h.s==='fail'?`<span style="display:flex;align-items:center;min-width:0"><span class="pill fail">失败</span><span class="e">USG-1 SSH 握手超时</span></span>`:`<span><span class="pill ok">成功</span></span>`}
+  <span class="d">${h.s==='fail'?'0:42':'1:'+(44+h.m%9)}</span></div>`).join('');
+document.getElementById('ins').innerHTML=`
+  <div class="tp">
+    <div class="meta"><span class="live">启用中</span>· 张伟创建，以其权限执行</div>
+    <h2>${t.name}</h2>
+    <div class="nx"><b class="num">22:00</b><span><em>下一次执行</em>今天 · 1 小时 22 分后</span></div>
+  </div>
+  <div class="blk"><div class="kv">
+    <span>频率</span><em>${t.freq} <span class="num" style="color:var(--faint)">0 6,14,22 * * *</span></em>
+    <span>动作</span><em>在线巡检</em>
+    <span>范围</span><em>DMZ 区 · USG-1 / CE-1 等 4 台</em>
+  </div></div>
+  <div class="blk">
+    <div class="sec"><span>本周执行</span><span><b class="num" style="color:var(--ink);font-size:13px">${okc}</b> / ${tot} 成功</span></div>
+    <div class="rel">${rel}</div>
+  </div>
+  <div class="blk" style="border-bottom:none;padding-bottom:4px">
+    <div class="sec" style="margin-bottom:6px"><span>最近执行</span><span>耗时</span></div>${rows}
+  </div>
+  <div class="acts"><span class="btn">暂停任务</span><span class="btn pri">打开定时任务</span></div>`;
+</script>
+</body>
+</html>

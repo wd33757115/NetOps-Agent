@@ -23,6 +23,7 @@ import PatrolCliEvidence, { LazyPatrolCliEvidence } from '@netops/components/dev
 
 interface OfflinePatrolResultPanelProps {
   jobId?: string
+  collectionMode?: 'online' | 'offline'
   canManageRules?: boolean
   purpose?: OfflinePatrolJobPurpose
   report?: OfflinePatrolAnalysisSummary
@@ -56,22 +57,6 @@ const eventTypeLabel: Record<string, string> = {
   transceiver_rx_power_low_recovery: '接收光功率恢复',
   transceiver_tx_power_low: '发送光功率低于设备告警阈值',
   transceiver_tx_power_low_recovery: '发送光功率恢复',
-}
-
-const severityLabel: Record<string, string> = {
-  critical: '严重',
-  major: '重大',
-  warning: '警告',
-  minor: '次要',
-  info: '提示',
-}
-
-const severityColor: Record<string, string> = {
-  critical: 'red',
-  major: 'volcano',
-  warning: 'orange',
-  minor: 'gold',
-  info: 'blue',
 }
 
 export const formatOfflineEntityKey = (value?: string) => {
@@ -176,8 +161,8 @@ const CliEvidenceBlock: React.FC<{
 
 const riskColumns = [
   {
-    title: '等级', dataIndex: 'severity', width: 86,
-    render: (value: string) => <Tag color={severityColor[value] || 'default'}>{severityLabel[value] || value}</Tag>,
+    title: '状态', width: 86,
+    render: () => <Tag color="red">异常</Tag>,
   },
   {
     title: '设备', width: 170,
@@ -223,6 +208,7 @@ const trendColumns = [
 
 const OfflinePatrolResultPanel: React.FC<OfflinePatrolResultPanelProps> = ({
   jobId,
+  collectionMode,
   purpose,
   canManageRules = true,
   report,
@@ -237,6 +223,8 @@ const OfflinePatrolResultPanel: React.FC<OfflinePatrolResultPanelProps> = ({
   onLoadComparisonEvidence,
   onOpenRuleAssets,
 }) => {
+  const isOnline = collectionMode === 'online'
+    || Boolean(jobId && (jobId.startsWith('patrol-batch-') || jobId.startsWith('patrol-current-offline-')))
   const [comparisonEvidence, setComparisonEvidence] = React.useState<
     OfflinePatrolComparisonEvidence | undefined
   >()
@@ -288,8 +276,12 @@ const OfflinePatrolResultPanel: React.FC<OfflinePatrolResultPanelProps> = ({
       <StatusNotice
         type="warning"
         showIcon
-        message="验证与回放生成时间较长"
-        description="已等待 30 秒，任务可能仍在后台处理。可以重新检查结果，不会修改已经生成的规则资产。"
+        message={isOnline ? '在线巡检结果汇总时间较长' : '验证与回放生成时间较长'}
+        description={
+          isOnline
+            ? '已等待 30 秒，后端可能仍在汇总本批次各设备的采集事实与异常结论，可点击重新检查。'
+            : '已等待 30 秒，任务可能仍在后台处理。可以重新检查结果，不会修改已经生成的规则资产。'
+        }
         action={<Button size="small" onClick={retryLoading}>重新检查</Button>}
       />
     )
@@ -300,11 +292,15 @@ const OfflinePatrolResultPanel: React.FC<OfflinePatrolResultPanelProps> = ({
       <StatusNotice
         type="info"
         showIcon
-        message="正在生成验证与回放结果"
+        message={isOnline ? '正在汇总在线巡检结果' : '正在生成验证与回放结果'}
         description={(
           <Space size={8}>
             <Spin size="small" />
-            <span>正在等待后端汇总两个周期的巡检事实、变化和事件，最长等待 30 秒。</span>
+            <span>
+              {isOnline
+                ? '正在等待后端汇总本次在线巡检的设备事实、变化和异常结论，最长等待 30 秒。'
+                : '正在等待后端汇总两个周期的巡检事实、变化和事件，最长等待 30 秒。'}
+            </span>
           </Space>
         )}
         action={<Button size="small" onClick={retryLoading}>重新请求</Button>}
@@ -618,7 +614,6 @@ const OfflinePatrolResultPanel: React.FC<OfflinePatrolResultPanelProps> = ({
           setComparisonEvidenceError(undefined)
           setCliReference(undefined)
         }}
-        width={isMobile ? '100%' : 920}
       >
         {jobId && cliReference && <PatrolCliEvidence key={`${jobId}-${cliReference}`} jobId={jobId}
           reference={cliReference} revision={analysis.revision} />}

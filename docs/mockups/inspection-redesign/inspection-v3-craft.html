@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>网络巡检 · 效果图 v3（精密仪器 × 瑞士编辑部）</title>
+<style>
+  :root{
+    --paper:#f4f3ef; --card:#ffffff; --line:#e4e1d9; --hair:#f0ede7; --sel:#f6f5f0;
+    --obsidian:#191b1f; --obsidian-2:#25282e; --obsidian-line:#2d3038;
+    --ink:#16181c; --body:#373a42; --muted:#7a7d85; --faint:#a9abb0;
+    --acc:#3b4fe0; --acc-soft:#eef0fd;
+    --bad:#d14228; --bad-soft:#fcf1ee; --bad-line:#f2d2ca;
+    --stop:#b87714;
+    --num:"Bahnschrift","DIN Alternate","SF Pro Display","Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0}
+  body{
+    width:1600px;height:1040px;overflow:hidden;display:flex;flex-direction:column;
+    background:var(--paper);color:var(--ink);
+    font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .num{font-family:var(--num);font-variant-numeric:tabular-nums}
+
+  /* ============ 顶部导航条（不动结构，极简克制） ============ */
+  .topbar{
+    height:42px;flex:none;padding:0 24px;
+    display:flex;align-items:center;justify-content:space-between;
+    border-bottom:1px solid var(--line);background:var(--paper);font-size:12.5px;color:var(--muted);
+  }
+  .crumb{display:flex;align-items:center;gap:10px}
+  .crumb a{color:var(--body);text-decoration:none}
+  .crumb i{font-style:normal;color:var(--faint)}
+  .crumb b{color:var(--ink);font-weight:600}
+  .top-link{color:var(--body);text-decoration:none;font-weight:500}
+
+  .shell{flex:1;min-height:0;display:flex}
+
+  /* ============ 侧栏（极净三项） ============ */
+  .side{
+    width:220px;flex:none;padding:22px 12px 16px;
+    display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--paper);
+  }
+  .brand{display:flex;align-items:center;gap:10px;padding:0 8px 26px}
+  .logo{
+    width:30px;height:30px;border-radius:8px;background:var(--obsidian);
+    display:grid;place-items:center;
+  }
+  .logo svg{width:16px;height:16px;stroke:#fff;fill:none;stroke-width:1.5}
+  .brand b{font-size:14px;display:block;letter-spacing:-.2px}
+  .brand small{font:500 9px var(--num);color:var(--faint);letter-spacing:1.8px}
+
+  .s-lbl{font-size:10.5px;color:var(--faint);padding:4px 10px 7px;letter-spacing:1px}
+  .nav{
+    display:flex;align-items:center;gap:10px;height:36px;padding:0 11px;border-radius:9px;
+    font-size:13.5px;color:var(--body);margin-bottom:2px;
+  }
+  .nav svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;flex-shrink:0}
+  .nav.on{
+    background:#fff;color:var(--ink);font-weight:600;
+    box-shadow:0 0 0 1px var(--line),0 2px 6px -2px #1a181012;
+  }
+  .nav .cnt{margin-left:auto;font:400 11.5px var(--num);color:var(--faint)}
+  .nav.on .cnt{color:var(--ink);font-weight:500}
+
+  /* ============ 主区域 ============ */
+  main{flex:1;min-width:0;padding:26px 32px 24px;display:flex;flex-direction:column}
+
+  /* 页头：大呼吸感 + 雕塑感大数字 */
+  .head{display:flex;align-items:flex-end;gap:20px}
+  .hero-n{font:300 80px/0.78 var(--num);letter-spacing:-3.2px;font-stretch:90%;color:var(--ink)}
+  .hero-meta{padding-bottom:2px}
+  .hero-meta h1{font-size:21px;font-weight:600;letter-spacing:.3px;display:flex;align-items:baseline;gap:10px}
+  .hero-meta h1 span{font:400 14px var(--num);color:var(--faint);letter-spacing:.4px}
+  .hero-meta p{font-size:12.5px;color:var(--muted);margin-top:8px}
+
+  .tools{margin-left:auto;display:flex;align-items:center;gap:10px;padding-bottom:2px}
+  .search{
+    width:236px;height:36px;padding:0 13px;border:1px solid var(--line);border-radius:10px;
+    background:#fff;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--faint);
+  }
+  .search svg{width:14px;height:14px;stroke:var(--faint);fill:none;stroke-width:1.6;flex-shrink:0}
+  .ic-btn{
+    width:36px;height:36px;border:1px solid var(--line);border-radius:10px;background:#fff;
+    display:grid;place-items:center;color:var(--body);
+  }
+  .ic-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6}
+  .pri-btn{
+    height:36px;padding:0 18px;border-radius:10px;background:var(--obsidian);color:#fff;
+    font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:7px;letter-spacing:.2px;
+    box-shadow:0 8px 18px -10px #16181c99;
+  }
+
+  /* 合并一层：读数 + 极简筛选直接合二为一，彻底干掉千层饼横条！ */
+  .subbar{
+    display:flex;align-items:center;margin:22px 0 18px;padding-top:15px;
+    border-top:1px solid var(--line);gap:24px;
+  }
+  .kpis{display:flex;align-items:center}
+  .kpi{display:flex;align-items:baseline;gap:7px;padding-right:20px;margin-right:20px;border-right:1px solid var(--line)}
+  .kpi:last-child{border-right:none;padding-right:0;margin-right:0}
+  .kpi span{font-size:12px;color:var(--muted)}
+  .kpi b{font:400 22px var(--num);letter-spacing:-.5px;color:var(--ink)}
+  .kpi b small{font-size:12px;color:var(--muted)}
+  .kpi.bad b{color:var(--bad)}
+
+  .filters{margin-left:auto;display:flex;align-items:center;gap:14px}
+  .ftabs{display:flex;align-items:center;gap:2px}
+  .ftab{
+    height:28px;padding:0 11px;border-radius:999px;font-size:12.5px;color:var(--muted);
+    display:inline-flex;align-items:center;gap:5px;
+  }
+  .ftab.on{background:var(--obsidian);color:#fff;font-weight:500}
+  .ftab em{font-style:normal;font:400 11px var(--num);opacity:.65}
+  .ftab.bad em{color:var(--bad);opacity:1;font-weight:600}
+  .vdiv{width:1px;height:14px;background:var(--line)}
+  .src-seg{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--faint)}
+  .src-seg b{color:var(--ink);font-weight:600;position:relative}
+  .src-seg b:after{content:"";position:absolute;left:0;right:0;bottom:-4px;height:1.5px;background:var(--ink)}
+
+  /* ============ 双栏主体 ============ */
+  .body{flex:1;min-height:0;display:flex;gap:20px}
+  .panel{
+    background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;
+    box-shadow:0 28px 54px -40px #221f1645;
+  }
+
+  /* ============ 左侧：瑞士编年巡检清单（无表头、无重复查看、精密游标刻度） ============ */
+  .list-card{flex:1;min-width:0;display:flex;flex-direction:column}
+  .stream{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+
+  .day-sec{display:grid;grid-template-columns:108px 1fr;border-bottom:1px solid var(--line)}
+  .day-sec:last-child{border-bottom:none;flex:1}
+
+  .day-anchor{
+    padding:18px 12px 14px 22px;border-right:1px solid var(--hair);
+    background:#fcfbf8;display:flex;flex-direction:column;gap:3px;
+  }
+  .day-anchor b{font:300 32px/0.9 var(--num);letter-spacing:-1.4px;color:var(--ink)}
+  .day-anchor small{font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap}
+  .day-anchor.today b{color:var(--ink)}
+  .day-anchor.today small{color:var(--acc);font-weight:600}
+
+  .day-rows{display:flex;flex-direction:column;min-width:0}
+  .row{
+    position:relative;display:grid;grid-template-columns:64px 1fr 188px 92px;
+    align-items:center;gap:18px;padding:0 24px 0 22px;height:76px;
+    border-bottom:1px solid var(--hair);background:#fff;
+  }
+  .row:last-child{border-bottom:none}
+  .row.sel{background:var(--sel)}
+  .row.sel:before{
+    content:"";position:absolute;left:0;top:16px;bottom:16px;width:3px;
+    border-radius:0 3px 3px 0;background:var(--obsidian);
+  }
+
+  .tm{font:300 21px/1 var(--num);letter-spacing:-.6px;color:var(--body)}
+  .row.sel .tm{color:var(--ink);font-weight:400}
+
+  .meta{min-width:0;display:flex;flex-direction:column;gap:4px}
+  .meta .t{display:flex;align-items:center;gap:8px;min-width:0}
+  .meta b{font-size:14px;font-weight:600;color:var(--ink);letter-spacing:-.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag{
+    font-size:10px;padding:0 6px;line-height:17px;border-radius:4px;
+    border:1px solid var(--line);color:var(--muted);letter-spacing:.3px;white-space:nowrap;
+  }
+  .meta p{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* 精密游标刻度（Vernier Ticks）：取代花哨进度条，一眼读取密度与异常 */
+  .gauge{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+  .ticks{display:flex;align-items:center;gap:3px;height:14px}
+  .ticks i{display:block;width:3px;height:12px;border-radius:1.5px;background:#2f323a;opacity:.75}
+  .ticks i.empty{background:#e7e4dc;opacity:1}
+  .ticks i.bad{background:var(--bad);opacity:1;height:14px}
+  .ticks i.acc{background:var(--acc);opacity:1}
+  .ticks i.stop{background:var(--stop);opacity:1}
+  .gtxt{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .gtxt b{font:500 12px var(--num);color:var(--ink)}
+  .gtxt .ebad{color:var(--bad);font-weight:600}
+  .gtxt .eacc{color:var(--acc);font-weight:600}
+
+  /* 状态右列：极净，只在选中行露出一枚圆形指向标 */
+  .rcol{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+  .st{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
+  .st i{width:6px;height:6px;border-radius:50%;background:#c9c6be}
+  .st.bad{color:var(--bad);font-weight:600} .st.bad i{background:var(--bad)}
+  .st.acc{color:var(--acc);font-weight:500} .st.acc i{background:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
+  .st.stop{color:var(--stop);font-weight:500} .st.stop i{background:var(--stop)}
+  .arrow-dot{
+    width:24px;height:24px;border-radius:50%;background:var(--obsidian);color:#fff;
+    display:grid;place-items:center;font-size:12px;flex-shrink:0;
+  }
+
+  .l-foot{
+    height:38px;padding:0 24px;border-top:1px solid var(--line);background:#fcfbf8;
+    display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--faint);flex-shrink:0;
+  }
+
+  /* ============ 右侧：精密检验凭单（哑光黑曜石压头 + 纸白明细） ============ */
+  .ins{width:372px;flex:none;display:flex;flex-direction:column}
+
+  /* 哑光黑曜石顶部：整页的视觉重心锚点！ */
+  .ins-dark{
+    background:var(--obsidian);color:#fff;padding:20px 22px 18px;position:relative;
+  }
+  .ins-dark:after{
+    /* 极细腻的仪器刻度微装饰线 */
+    content:"";position:absolute;left:22px;right:22px;bottom:0;height:1px;
+    background:linear-gradient(90deg,#ffffff1c,transparent);
+  }
+  .id-top{display:flex;align-items:center;justify-content:space-between;font-size:11.5px}
+  .id-st{display:inline-flex;align-items:center;gap:6px;color:#ff846e;font-weight:600}
+  .id-st i{width:6px;height:6px;border-radius:50%;background:#ff664d;box-shadow:0 0 0 4px #ff664d29}
+  .id-code{font:400 11px var(--num);color:#7e828c;letter-spacing:.5px}
+  .ins-dark h2{font-size:18.5px;font-weight:600;margin-top:11px;letter-spacing:.2px;color:#f7f6f2}
+
+  .id-hero{display:flex;align-items:flex-end;gap:14px;margin-top:16px}
+  .id-tm{font:300 48px/0.8 var(--num);letter-spacing:-2px;color:#fff}
+  .id-sub{font-size:11.5px;color:#9397a3;padding-bottom:1px;line-height:1.45}
+  .id-sub strong{display:block;color:#e5e3dc;font-weight:500}
+
+  .ring{margin-left:auto;position:relative;width:54px;height:54px;flex-shrink:0}
+  .ring svg{transform:rotate(-90deg)}
+  .ring div{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+  .ring b{font:500 13px var(--num);color:#fff}
+  .ring small{font-size:9px;color:#8a8e99;margin-top:2px}
+
+  /* 黑头底部紧凑三读数 */
+  .id-k3{
+    display:grid;grid-template-columns:repeat(3,1fr);margin-top:18px;padding-top:14px;
+    border-top:1px solid var(--obsidian-line);
+  }
+  .id-k3 div{padding-right:10px}
+  .id-k3 b{display:block;font:300 24px/1 var(--num);color:#fff}
+  .id-k3 .bad b{color:#ff7861}
+  .id-k3 span{display:block;font-size:10.5px;color:#868a96;margin-top:4px}
+
+  /* 纸白明细区 */
+  .ins-body{flex:1;min-height:0;display:flex;flex-direction:column;background:#fff}
+  .blk{padding:15px 22px;border-bottom:1px solid var(--hair)}
+  .sec{font-size:11px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;letter-spacing:.4px}
+  .sec b{font:500 11.5px var(--num);color:var(--ink)}
+
+  /* 16 节点极简精密点阵 */
+  .matrix{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:10px}
+  .mcell{height:14px;border-radius:3px;background:#2a2d34;opacity:.14}
+  .mcell.ok{background:#2a2d34;opacity:.22}
+  .mcell.bad{background:var(--bad);opacity:1}
+  .mcell.skip{background:transparent;border:1px dashed #d4d0c7;opacity:1}
+
+  .kv{display:grid;grid-template-columns:62px 1fr;row-gap:7px;font-size:12px}
+  .kv span{color:var(--muted)} .kv em{font-style:normal;color:var(--body)}
+
+  .anoms{margin-top:10px;display:flex;flex-direction:column;gap:9px}
+  .anom{
+    padding:10px 12px;border-radius:0 9px 9px 0;
+    border-left:2px solid var(--bad);background:#faf9f6;
+  }
+  .anom .ah{display:flex;align-items:baseline;justify-content:space-between}
+  .anom b{font:600 12.5px var(--num);color:var(--ink)}
+  .anom code{font:400 11px var(--num);color:var(--faint)}
+  .anom p{font-size:11.5px;color:var(--body);margin-top:4px;line-height:1.5}
+
+  .ins-ft{
+    margin-top:auto;padding:14px 22px 18px;border-top:1px solid var(--hair);
+    display:flex;flex-direction:column;gap:10px;background:#fff;
+  }
+  .acts{display:flex;gap:9px}
+  .btn{
+    flex:1;height:36px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;
+    font-size:12.5px;border:1px solid var(--line);background:#fff;color:var(--body);
+  }
+  .btn.pri{background:var(--obsidian);border-color:var(--obsidian);color:#fff;font-weight:600}
+  .ft-link{text-align:center;font-size:11.5px;color:var(--muted);letter-spacing:.2px}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="crumb"><a href="#">← 工作台</a><i>/</i><b>网络巡检</b></div>
+    <a class="top-link" href="#">知识问答 →</a>
+  </div>
+
+  <div class="shell">
+    <aside class="side">
+      <div class="brand">
+        <div class="logo">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 4v4M12 12l5-3.5"/></svg>
+        </div>
+        <div><b>网络巡检</b><small>INSPECTION</small></div>
+      </div>
+
+      <div class="s-lbl">工作区</div>
+      <div class="nav on">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 13h5l1.5 2.5h4L15.5 13h5"/></svg>
+        全部任务<span class="cnt">40</span>
+      </div>
+      <div class="nav">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+        在线巡检<span class="cnt">24</span>
+      </div>
+      <div class="nav">
+        <svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20.5v-15.5A1.5 1.5 0 0 1 6 3.5Z"/><path d="M14 3.5v4h4M8.5 12h7M8.5 16h5"/></svg>
+        离线巡检<span class="cnt">16</span>
+      </div>
+    </aside>
+
+    <main>
+      <header class="head">
+        <div class="hero-n num">40</div>
+        <div class="hero-meta">
+          <h1>巡检任务 <span>DEC 2026</span></h1>
+          <p>汇总在线设备采集与离线文件分析，核对检查项结论、覆盖范围与原始证据</p>
+        </div>
+        <div class="tools">
+          <div class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            搜索范围、任务或工单
+          </div>
+          <div class="ic-btn" title="刷新">
+            <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 9"/><path d="M20 4v5h-5"/></svg>
+          </div>
+          <div class="pri-btn">＋ 新建巡检</div>
+        </div>
+      </header>
+
+      <!-- 单层合并条：左 KPI + 右筛选，彻底告别千层饼 -->
+      <div class="subbar">
+        <div class="kpis">
+          <div class="kpi"><span>进行中</span><b>1</b></div>
+          <div class="kpi bad"><span>存在异常</span><b>5</b></div>
+          <div class="kpi"><span>待处理</span><b>3</b></div>
+          <div class="kpi"><span>平均覆盖</span><b>96.4<small>%</small></b></div>
+        </div>
+
+        <div class="filters">
+          <div class="ftabs">
+            <span class="ftab on">全部 <em>40</em></span>
+            <span class="ftab bad">异常 <em>5</em></span>
+            <span class="ftab">进行中 <em>1</em></span>
+            <span class="ftab">待处理 <em>3</em></span>
+          </div>
+          <span class="vdiv"></span>
+          <div class="src-seg">
+            <b>全部来源</b>
+            <span>在线</span>
+            <span>离线</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="body">
+        <!-- 左侧：编年瑞士清单（无多余表头、无重复查看文字、游标微刻度） -->
+        <section class="panel list-card">
+          <div class="stream">
+            <!-- 今天 12.03 -->
+            <div class="day-sec">
+              <div class="day-anchor today">
+                <b>03</b>
+                <small>今天 · 周四</small>
+              </div>
+              <div class="day-rows">
+                <div class="row">
+                  <span class="tm num">23:35</span>
+                  <div class="meta">
+                    <div class="t"><b>分支机构接入组例行巡检</b><span class="tag">在线</span></div>
+                    <p>48 台设备 · 李静手动发起 · 已耗时 1 分 42 秒</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="acc:11,empty:5"></div>
+                    <div class="gtxt"><span class="eacc num">34 / 48</span><span>台采集中</span></div>
+                  </div>
+                  <div class="rcol"><span class="st acc"><i></i>进行中</span></div>
+                </div>
+
+                <div class="row sel">
+                  <span class="tm num">22:00</span>
+                  <div class="meta">
+                    <div class="t"><b>核心交换机与 DMZ 区巡检</b><span class="tag">在线</span></div>
+                    <p>16 台设备 · 定时触发 · 王东 · 耗时 4 分 18 秒</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:13,bad:2,empty:1"></div>
+                    <div class="gtxt"><span class="ebad">2 台异常</span><span class="num">· 覆盖 94%</span></div>
+                  </div>
+                  <div class="rcol"><span class="st bad"><i></i>异常</span><span class="arrow-dot">→</span></div>
+                </div>
+
+                <div class="row">
+                  <span class="tm num">16:20</span>
+                  <div class="meta">
+                    <div class="t"><b>华东机房 11 月双周期对比</b><span class="tag">离线 · 双周期</span></div>
+                    <p>24 台设备 · 72 份采集文件 · 张伟上传</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:16"></div>
+                    <div class="gtxt"><b>24 / 24</b><span>正常 · 无新增</span></div>
+                  </div>
+                  <div class="rcol"><span class="st"><i></i>已完成</span></div>
+                </div>
+
+                <div class="row">
+                  <span class="tm num">14:05</span>
+                  <div class="meta">
+                    <div class="t"><b>城域出口割接前离线归档</b><span class="tag">离线</span></div>
+                    <p>12 台设备 · 28 份采集文件 · 王东上传</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:10,stop:2,empty:4"></div>
+                    <div class="gtxt"><span>2 份待确认设备映射</span></div>
+                  </div>
+                  <div class="rcol"><span class="st stop"><i></i>待处理</span></div>
+                </div>
+
+                <div class="row">
+                  <span class="tm num">09:00</span>
+                  <div class="meta">
+                    <div class="t"><b>防火墙策略例行巡检</b><span class="tag">在线</span></div>
+                    <p>3 台设备 · 定时触发 · 张伟 · 耗时 2 分 05 秒</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:16"></div>
+                    <div class="gtxt"><b>3 / 3</b><span>正常 · 覆盖 100%</span></div>
+                  </div>
+                  <div class="rcol"><span class="st"><i></i>已完成</span></div>
+                </div>
+
+                <div class="row">
+                  <span class="tm num">02:00</span>
+                  <div class="meta">
+                    <div class="t"><b>实验网 YunShan 设备巡检</b><span class="tag">在线</span></div>
+                    <p>3 台设备 · AR-1 / USG-1 / CE-1 · admin</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:10,bad:6"></div>
+                    <div class="gtxt"><span class="ebad">1 台失败</span><span class="num">· 覆盖 67%</span></div>
+                  </div>
+                  <div class="rcol"><span class="st bad"><i></i>异常</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 昨天 12.02 -->
+            <div class="day-sec">
+              <div class="day-anchor">
+                <b>02</b>
+                <small>昨天 · 周三</small>
+              </div>
+              <div class="day-rows">
+                <div class="row">
+                  <span class="tm num">21:15</span>
+                  <div class="meta">
+                    <div class="t"><b>数据中心出口设备月度巡检</b><span class="tag">在线</span></div>
+                    <p>6 台设备 · 定时触发 · 王东 · 耗时 5 分 12 秒</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:16"></div>
+                    <div class="gtxt"><b>6 / 6</b><span>正常 · 覆盖 100%</span></div>
+                  </div>
+                  <div class="rcol"><span class="st"><i></i>已完成</span></div>
+                </div>
+
+                <div class="row">
+                  <span class="tm num">15:40</span>
+                  <div class="meta">
+                    <div class="t"><b>南区汇聚交换机离线巡检</b><span class="tag">离线</span></div>
+                    <p>18 台设备 · 54 份采集文件 · 李静上传</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:15,empty:1"></div>
+                    <div class="gtxt"><b>17 / 18</b><span>正常 · 1 项缺文件</span></div>
+                  </div>
+                  <div class="rcol"><span class="st"><i></i>已完成</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 12.01 -->
+            <div class="day-sec">
+              <div class="day-anchor">
+                <b>01</b>
+                <small>周二 · 12 月</small>
+              </div>
+              <div class="day-rows">
+                <div class="row" style="flex:1">
+                  <span class="tm num">09:00</span>
+                  <div class="meta">
+                    <div class="t"><b>城域骨干网 OSPF 专项巡检</b><span class="tag">在线</span></div>
+                    <p>10 台设备 · 核心路由层 · 张伟手动发起 · 耗时 3 分 22 秒</p>
+                  </div>
+                  <div class="gauge">
+                    <div class="ticks" data-v="ok:16"></div>
+                    <div class="gtxt"><b>10 / 10</b><span>正常 · 覆盖 100%</span></div>
+                  </div>
+                  <div class="rcol"><span class="st"><i></i>已完成</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="l-foot">
+            <span>在线、离线各取最近 20 项 · 按发起时间倒序</span>
+            <span>刻度代表设备覆盖与结论分布，点击任意行在右侧核对凭单</span>
+          </div>
+        </section>
+
+        <!-- 右侧：哑光黑曜石压头 + 纸白精密凭单 -->
+        <aside class="panel ins">
+          <div class="ins-dark">
+            <div class="id-top">
+              <span class="id-st"><i></i>存在异常</span>
+              <span class="id-code num">ONLINE · #4530-86BA</span>
+            </div>
+            <h2>核心交换机与 DMZ 区巡检</h2>
+            <div class="id-hero">
+              <span class="id-tm num">22:00</span>
+              <div class="id-sub">
+                <strong>今天 · 12 月 3 日</strong>
+                <span>耗时 4 分 18 秒</span>
+              </div>
+              <div class="ring">
+                <svg width="54" height="54" viewBox="0 0 54 54">
+                  <circle cx="27" cy="27" r="22.5" fill="none" stroke="#2d3038" stroke-width="3"/>
+                  <circle cx="27" cy="27" r="22.5" fill="none" stroke="#f4f3ef" stroke-width="3" stroke-linecap="round" stroke-dasharray="132.9 141.4"/>
+                </svg>
+                <div><b>94%</b><small>覆盖</small></div>
+              </div>
+            </div>
+            <div class="id-k3">
+              <div><b class="num">13</b><span>正常设备</span></div>
+              <div class="bad"><b class="num">02</b><span>异常设备</span></div>
+              <div><b class="num">16</b><span>巡检范围</span></div>
+            </div>
+          </div>
+
+          <div class="ins-body">
+            <div class="blk">
+              <div class="sec"><span>设备节点总览</span><b>13 正常 · 2 异常 · 1 未覆盖</b></div>
+              <div class="matrix" id="matrix"></div>
+            </div>
+
+            <div class="blk">
+              <div class="kv">
+                <span>数据来源</span><em>在线设备采集（定时触发 · 王东）</em>
+                <span>规则覆盖</span><em>38 项检查项 · 1 项缺少回包</em>
+                <span>任务编号</span><em class="num" style="color:var(--muted)">patrol-batch-45301b3f…86ba</em>
+              </div>
+            </div>
+
+            <div class="blk" style="border-bottom:none">
+              <div class="sec"><span>异常项摘要</span><span style="color:var(--bad);font-weight:600">3 项异常</span></div>
+              <div class="anoms">
+                <div class="anom">
+                  <div class="ah"><b>USG-1</b><code>192.168.79.12</code></div>
+                  <p>OSPF 邻居状态异常；管理口 SSH 会话超阈值（2 项）</p>
+                </div>
+                <div class="anom">
+                  <div class="ah"><b>CE-1</b><code>192.168.79.13</code></div>
+                  <p>上联 Eth-Trunk1 成员端口状态异常（1 项）</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="ins-ft">
+              <div class="acts">
+                <span class="btn">导出 Word 报告</span>
+                <span class="btn pri">打开巡检结果 →</span>
+              </div>
+              <div class="ft-link">核对原始回包与覆盖证据 →</div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+<script>
+document.querySelectorAll('.ticks').forEach(el => {
+  el.dataset.v.split(',').forEach(seg => {
+    const [k, n] = seg.split(':');
+    for (let i = 0; i < Number(n); i++) {
+      const bar = document.createElement('i');
+      if (k !== 'ok') bar.className = k;
+      el.appendChild(bar);
+    }
+  });
+});
+const m = document.getElementById('matrix');
+['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','bad','bad','skip'].forEach(s => {
+  const c = document.createElement('span');
+  c.className = 'mcell ' + s;
+  m.appendChild(c);
+});
+</script>
+</body>
+</html>

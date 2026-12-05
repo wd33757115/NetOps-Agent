@@ -48,7 +48,6 @@ def batch_execution_rows(db, batch_id):
         or getattr(batch, "launch_mode", None) != "direct"
         or batch.patrol_mode != "production"
         or batch.workflow_name not in {"patrol-change-event", "patrol-attested-offline-current"}
-        or not batch.runtime_manifest_id
     ):
         return None
     targets = (

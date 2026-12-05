@@ -2,12 +2,13 @@ import StatusNotice from '@netops/components/common/StatusNotice'
 import InspectionDetailPage from './InspectionDetailPage'
 import type { PatrolBatchSummary } from '@netops/services/api';
 import { inspectionDeviceApi as deviceApi, inspectionBatchApi as workflowApi } from './api';
+import { patrolReports } from './patrolReports';
 import { useAuth } from '@netops/context/AuthContext';
 import { usePatrolDraft } from '@netops/hooks/usePatrolDraft';
 import PatrolDeviceSelector from '@netops/components/devices/PatrolDeviceSelector';
 import { businessHref } from '@netops/apps/appRoutes';
 import React, { useMemo, useState } from 'react';
-import { Button, Collapse, Descriptions, Dropdown, Form, Input, Modal, Progress, Row, Col, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Collapse, ConfigProvider, Descriptions, Dropdown, Form, Input, Modal, Progress, Row, Col, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import { CheckCircleOutlined, ExclamationCircleOutlined, CodeOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
 import { useMutation, useQuery } from 'react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -20,6 +21,7 @@ import { canCancelPatrolBatch } from '@netops/components/devices/patrolBatchLife
 import EvidenceTimeline from '@netops/components/devices/EvidenceTimeline';
 import { type DevicePatrolLaunchResult, type DevicePatrolPreview, type ManagedDevice, type PatrolBatchPage, type PatrolBatchResultSummary, type PatrolBatchDevicePage, type PatrolProductionReadiness, type WorkflowRunSummary } from '@netops/services/api';
 import { useIsMobile } from '@netops/hooks/useBreakpoint';
+const INSPECTION_THEME = { token: { colorPrimary: '#A94F2E', colorSuccess: '#55714B', colorWarning: '#A07B2E', colorError: '#A84A32', colorInfo: '#6B6859', colorText: '#191817', colorBorder: '#D7D3C4', colorBgContainer: '#FDFCFA', colorBgElevated: '#FDFCFA', borderRadius: 8, controlHeight: 36 } };
 interface PatrolFormValues {
   save_baseline?: boolean;
   ticket_id?: string;
@@ -34,6 +36,17 @@ const extractErrorMessage = (error: any, fallback: string) => {
     return `${detail.message || fallback}：${detail.errors.join('；')}`;
   }
   return detail.message || fallback;
+};
+const onlineBatchDisplayName = (
+  batch?: Pick<PatrolBatchSummary, 'ticket_id' | 'target_label'> | null,
+) => {
+  const custom = String(batch?.ticket_id || '').trim();
+  if (custom) return custom;
+  return String(batch?.target_label || '').trim() || '在线巡检任务';
+};
+const formatTaskTimestamp = (date = new Date()) => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 const ACTIVE_WORKFLOW_STATUSES = new Set(['pending', 'queued', 'running', 'in_progress', 'collecting', 'dispatching']);
 const hasActiveWorkflowRuns = (runs: WorkflowRunSummary[] = []) => runs.some(run => ACTIVE_WORKFLOW_STATUSES.has(String(run.status || '').toLowerCase()));
@@ -165,7 +178,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     draft: patrolDraft,
     saveDraft,
     clearDraft
-  } = usePatrolDraft(user!.id);
+  } = usePatrolDraft(user?.id || 'anonymous');
   const isMobile = useIsMobile();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -219,7 +232,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   const [evidenceBatchId, setEvidenceBatchId] = useState<string | null>(null);
   const [evidenceTab, setEvidenceTab] = useState<'result' | 'execution'>('result');
   const [devicePage,,] = useState(1);
-  const [devicePageSize,,] = useState(20);
+  const [devicePageSize,,] = useState(200);
   const queryParams = useMemo(() => {
     const keyword = filters.keyword.trim();
     return {
@@ -318,7 +331,8 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   });
   const {
     data: activeBatchDevices,
-    isLoading: activeBatchDevicesLoading
+    isLoading: activeBatchDevicesLoading,
+    refetch: refetchActiveBatchDevices
   } = useQuery<PatrolBatchDevicePage>(['device-patrol-batch-devices', activePatrolBatchId, batchDevicePage, batchDeviceSearch, batchDeviceSelectionStatus], () => workflowApi.listPatrolBatchDevices(activePatrolBatchId!, {
     limit: 50,
     offset: (batchDevicePage - 1) * 50,
@@ -371,7 +385,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       cancelled: counts.cancelled || 0
     };
   }, [activeBatch, activeBatchResultSummary, activeBatchRuns]);
-  const buildPatrolPayload = (values: PatrolFormValues) => ({
+  const buildPreviewScope = (values: PatrolFormValues) => ({
     device_ids: selectedRowKeys.length ? selectedRowKeys.map(String) : undefined,
     dynamic_group_id: selectedRowKeys.length ? undefined : values.dynamic_group_id || undefined,
     filters: selectedRowKeys.length || values.dynamic_group_id ? undefined : {
@@ -388,8 +402,25 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       connection_status: queryParams.connection_status
     },
     mode: 'production',
+  });
+  const resolveOnlineTaskName = (values: PatrolFormValues) => {
+    const custom = String(values.ticket_id || '').trim();
+    if (custom) return custom.slice(0, 120);
+    let scopeLabel = '当前筛选';
+    if (selectedRowKeys.length) {
+      scopeLabel = `指定 ${selectedRowKeys.length} 台设备`;
+    } else if (values.group) {
+      scopeLabel = `分组 ${values.group}`;
+    } else if (values.dynamic_group_id) {
+      const matchedGroup = dynamicGroups.find(item => item.id === values.dynamic_group_id);
+      scopeLabel = matchedGroup ? `动态分组 ${matchedGroup.name}` : '动态分组';
+    }
+    return `在线巡检 · ${scopeLabel} · ${formatTaskTimestamp()}`.slice(0, 120);
+  };
+  const buildPatrolPayload = (values: PatrolFormValues, { withDefaultName = false } = {}) => ({
+    ...buildPreviewScope(values),
     save_baseline: Boolean(values.save_baseline),
-    ticket_id: values.ticket_id || undefined,
+    ticket_id: withDefaultName ? resolveOnlineTaskName(values) : (String(values.ticket_id || '').trim() || undefined),
     launch_mode: 'direct',
     workflow_name: 'patrol-change-event'
   });
@@ -406,11 +437,11 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     const values = await patrolForm.validateFields();
     const payload = buildPatrolPayload(values);
     const result = await deviceApi.previewPatrol(payload);
-    return { result, epoch, payload: JSON.stringify(payload) };
+    return { result, epoch, scopeKey: JSON.stringify(buildPreviewScope(values)) };
   }, {
-    onSuccess: ({ result, epoch, payload }) => {
+    onSuccess: ({ result, epoch, scopeKey }) => {
       if (epoch !== previewEpoch.current) return;
-      previewPayload.current = payload;
+      previewPayload.current = scopeKey;
       setPatrolPreview(result);
       setPatrolLaunch(null);
     },
@@ -422,8 +453,8 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
   } | null>(null);
   const launchPatrol = useMutation(async () => {
     const values = await patrolForm.validateFields();
-    const payload = buildPatrolPayload(values);
-    if (!patrolPreview || previewPayload.current !== JSON.stringify(payload)) {
+    const scopeKey = JSON.stringify(buildPreviewScope(values));
+    if (!patrolPreview || previewPayload.current !== scopeKey) {
       throw new Error('请先完成巡检预检');
     }
     if (!patrolPreview.platform_readiness?.can_launch) {
@@ -432,6 +463,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     if (patrolPreview.ready_count === 0) {
       throw new Error('没有可发起的巡检设备，请先处理预检错误');
     }
+    const payload = buildPatrolPayload(values, { withDefaultName: true });
     const serialized = JSON.stringify(payload);
     if (launchIntent.current?.payload !== serialized) {
       launchIntent.current = {
@@ -471,14 +503,17 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       message.error(typeof detail === 'string' ? detail : detail?.message || error?.message || '巡检发起失败');
     }
   });
-  const retryWorkflowRun = useMutation((_runId: string) => workflowApi.retryPatrolBatch(activePatrolBatchId!), {
+  const retryWorkflowRun = useMutation((deviceId: string) => workflowApi.retryPatrolBatch(activePatrolBatchId!, deviceId), {
     onSuccess: async result => {
-      message.success('巡检重试批次已创建');
+      message.success('单设备巡检重试批次已创建');
       setActivePatrolBatchId(result.new_patrol_batch_id || null);
       setMonitorRunId(null);
-      await refetchActiveBatchRuns();
-      await refetchPatrolBatches();
-      await refetchActiveBatchResultSummary();
+      await Promise.all([
+        refetchActiveBatchRuns(),
+        refetchPatrolBatches(),
+        refetchActiveBatchResultSummary(),
+        refetchActiveBatchDevices(),
+      ]);
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '巡检重试失败'))
   });
@@ -516,7 +551,12 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       } else {
         message.success(`已停止后续分发，取消 ${result.cancelled_run_count} 个运行，结算 ${result.cancelled_device_count} 台未完成设备`);
       }
-      await Promise.all([refetchPatrolBatches(), refetchActiveBatchRuns(), refetchActiveBatchResultSummary()]);
+      await Promise.all([
+        refetchPatrolBatches(),
+        refetchActiveBatchRuns(),
+        refetchActiveBatchResultSummary(),
+        refetchActiveBatchDevices(),
+      ]);
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '取消巡检批次失败'))
   });
@@ -570,7 +610,12 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       } else {
         message.success('设备已停止：未启动的任务已撤销，执行中的任务将在当前命令执行完后中断');
       }
-      await Promise.all([refetchPatrolBatches(), refetchActiveBatchRuns(), refetchActiveBatchResultSummary()]);
+      await Promise.all([
+        refetchPatrolBatches(),
+        refetchActiveBatchRuns(),
+        refetchActiveBatchResultSummary(),
+        refetchActiveBatchDevices(),
+      ]);
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '停止设备失败'))
   });
@@ -655,7 +700,10 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '批次报告导出失败'))
   });
-  const exportPatrolBatchTechnicalWorkbook = useMutation((batchId: string) => workflowApi.exportPatrolBatchTechnicalWorkbook(batchId), {
+  const exportPatrolBatchTechnicalWorkbook = useMutation(async (batchId: string) => ({
+    blob: await patrolReports.details(batchId),
+    filename: `${batchId}-patrol-details.xlsx`
+  }), {
     onSuccess: download => {
       const url = window.URL.createObjectURL(download.blob);
       const link = document.createElement('a');
@@ -667,19 +715,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       window.URL.revokeObjectURL(url);
     },
     onError: (error: any) => message.error(extractErrorMessage(error, '巡检明细 Excel 导出失败'))
-  });
-  const exportPatrolBatchEvidencePackage = useMutation((batchId: string) => workflowApi.exportPatrolBatchEvidencePackage(batchId), {
-    onSuccess: download => {
-      const url = window.URL.createObjectURL(download.blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = download.filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    },
-    onError: (error: any) => message.error(extractErrorMessage(error, '证据包导出失败'))
   });
   const exportPatrolBatchRawCli = useMutation((batchId: string) => workflowApi.exportPatrolBatchRawCli(batchId), {
     onSuccess: (blob, batchId) => {
@@ -769,28 +804,34 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
     render: (value: string) => <Button size="small" icon={<EyeOutlined />} onClick={() => setMonitorRunId(value)}>查看</Button>
   }];
   const patrolBatchColumns = [{
-    title: '批次 / 时间',
+    title: '任务 / 创建时间',
     dataIndex: 'patrol_batch_id',
-    width: 250,
+    width: 280,
     render: (value: string, row: PatrolBatchSummary) => {
       const batchStatus = patrolBatchStatus(row.aggregate_status);
+      const taskTitle = onlineBatchDisplayName(row);
       return <Space direction="vertical" size={2}>
-            <Tooltip title={value}>
-              <Typography.Text copyable={{
-            text: value
-          }} code>
-                {compactPatrolBatchId(value)}
-              </Typography.Text>
-            </Tooltip>
+            <Typography.Text strong ellipsis={{
+              tooltip: taskTitle
+            }}>
+              {taskTitle}
+            </Typography.Text>
             <Space size={4} wrap>
+              <Tooltip title={value}>
+                <Typography.Text copyable={{
+                  text: value
+                }} code>
+                  {compactPatrolBatchId(value)}
+                </Typography.Text>
+              </Tooltip>
               <Tag color={batchStatus.color}>{batchStatus.label}</Tag>
               {row.archived && <Tag color="warning">已归档</Tag>}
             </Space>
             <Typography.Text type="secondary">发起 {formatDateTime(row.created_at)}</Typography.Text>
             {row.completed_at && <Typography.Text type="secondary">完成 {formatDateTime(row.completed_at)}</Typography.Text>}
             {isMobile && <Typography.Text type="secondary" ellipsis={{
-          tooltip: row.target_label
-        }}>
+              tooltip: row.target_label
+            }}>
                 {row.target_label || '旧批次未保存范围快照'}
               </Typography.Text>}
           </Space>;
@@ -1030,7 +1071,11 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
           <Descriptions.Item label="规则资产告警">{patrolPreview?.quality_readiness?.runtime_asset_warning_count || 0}</Descriptions.Item>
         </Descriptions>
         {issues.length > 0 && <Table rowKey={row => `${row.device_id || row.device_name || row.error}-${row.failure_code || 'preflight'}`} size="small" pagination={{
-        pageSize: 6
+        defaultPageSize: 10,
+        pageSizeOptions: ['10', '20', '50', '100'],
+        showSizeChanger: true,
+        showQuickJumper: true,
+        showTotal: total => `共 ${total} 台异常设备`
       }} dataSource={issues} columns={[{
         title: '设备',
         width: 220,
@@ -1065,11 +1110,11 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       }} />}
       </Space>;
   };
-  return <InspectionLayout onNewPatrol={() => setSourcePickerOpen(true)}>
+  return <ConfigProvider theme={INSPECTION_THEME}><InspectionLayout onNewPatrol={() => setSourcePickerOpen(true)}>
       <Tabs activeKey={"patrol"} renderTabBar={() => <></>} items={[{
       key: 'patrol',
       label: '巡检运行',
-      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onCancelBatchDevice={confirmCancelPatrolBatchDevice} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchEvidencePackage={batchId => exportPatrolBatchEvidencePackage.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => refetchActiveBatchRuns()} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
+      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onCancelBatchDevice={confirmCancelPatrolBatchDevice} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => { void Promise.all([refetchActiveBatchRuns(), refetchActiveBatchResultSummary(), refetchActiveBatchDevices()]); }} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
         updateBatchHistoryQuery({
           patrol_batch_id: undefined,
           batch_page: pageSize === batchHistoryPageSize ? page : 1,
@@ -1099,7 +1144,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       }} onBatchDeviceSelectionStatusChange={value => {
         setBatchDeviceSelectionStatus(value);
         setBatchDevicePage(1);
-      }} exportBatchReportLoading={exportPatrolBatchReport.isLoading} exportBatchTechnicalWorkbookLoading={exportPatrolBatchTechnicalWorkbook.isLoading} exportBatchEvidencePackageLoading={exportPatrolBatchEvidencePackage.isLoading} exportBatchRawCliLoading={exportPatrolBatchRawCli.isLoading} exportBatchEventsLoading={exportPatrolBatchEvents.isLoading} retryRunLoading={retryWorkflowRun.isLoading} cancelBatchLoading={cancelPatrolBatch.isLoading} />
+      }} exportBatchReportLoading={exportPatrolBatchReport.isLoading} exportBatchTechnicalWorkbookLoading={exportPatrolBatchTechnicalWorkbook.isLoading} exportBatchRawCliLoading={exportPatrolBatchRawCli.isLoading} exportBatchEventsLoading={exportPatrolBatchEvents.isLoading} retryRunLoading={retryWorkflowRun.isLoading} cancelBatchLoading={cancelPatrolBatch.isLoading || cancelPatrolBatchDevice.isLoading} />
     }]} />
 
 
@@ -1111,7 +1156,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       setEvidenceBatchId(null);
       setEvidenceTab('result');
     }}>
-        <Tabs activeKey={evidenceTab} items={[{
+        <Tabs activeKey={evidenceTab} onChange={key => setEvidenceTab(key as 'result' | 'execution')} items={[{
         key: 'result',
         label: '巡检结果',
         children: <EvidenceTimeline items={evidenceTimeline?.items || []} executionPlans={evidenceRunId ? [] : executionPlans?.items || []} isMobile={isMobile} onNavigate={(kind, id) => {
@@ -1214,12 +1259,14 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
           <Form<PatrolFormValues> disabled={launchPatrol.isLoading || Boolean(patrolLaunch)} form={patrolForm} initialValues={{
           ...patrolDraft.values,
           group: searchParams.get('group') || patrolDraft.values.group
-        }} layout="vertical" requiredMark={false} onValuesChange={(_, values) => {
+        }} layout="vertical" requiredMark={false} onValuesChange={(changedValues, values) => {
           saveDraft({
             deviceIds: selectedRowKeys.map(String),
             values
           });
-          invalidatePatrolPreview();
+          if ('group' in changedValues || 'dynamic_group_id' in changedValues) {
+            invalidatePatrolPreview();
+          }
           setPatrolLaunch(null);
         }}>
             <Row gutter={20}>
@@ -1245,8 +1292,8 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
               </Col>
               <Col xs={24}><h3 className="patrol-launch-options-heading">执行选项</h3></Col>
               <Col xs={24} md={12}>
-                <Form.Item name="ticket_id" label="工单号">
-                  <Input placeholder="可选" />
+                <Form.Item name="ticket_id" label="任务名称" extra="留空时自动按巡检范围与发起时间命名">
+                  <Input maxLength={120} allowClear placeholder="如：核心网日常巡检、变更前巡检" />
                 </Form.Item>
               </Col>
               <Col xs={24} md={12}>
@@ -1314,6 +1361,6 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
           </footer>
         </div>
       </InspectionDetailPage>
-    </InspectionLayout>;
+    </InspectionLayout></ConfigProvider>;
 };
 export default DeviceOperationsWorkspace;

@@ -26,7 +26,6 @@ import WorkflowRunMonitor from '@netops/components/skills/WorkflowRunMonitor'
 import OfflineExecutionProgress from './OfflineExecutionProgress'
 import type OfflinePatrolResultPanel from '@netops/components/devices/OfflinePatrolResultPanel'
 import type PatrolReportDialog from '@netops/components/devices/PatrolReportDialog'
-import type OfflineCurrentAuthorityPanel from '@netops/components/devices/OfflineCurrentAuthorityPanel'
 
 const ACTIVE = new Set(['previewing', 'queued', 'running'])
 const CONFIGURABLE = new Set(['draft', 'uploading', 'blocked', 'failed', 'cancelled'])
@@ -241,7 +240,7 @@ const OfflineJobDetailSurface: React.FC<OfflineJobDetailSurfaceProps> = ({
       <Drawer
         title={drawerTitle}
         open={open}
-        width={isMobile ? '100vw' : 1040}
+        width={isMobile ? '100vw' : 'min(1040px, 94vw)'}
         destroyOnClose
         onClose={onClose}
         extra={extra}
@@ -293,7 +292,6 @@ export interface OfflineWorkspace {
   reanalyze?: (id: string, key: string) => Promise<string>
   ResultPanel: React.ComponentType<React.ComponentProps<typeof OfflinePatrolResultPanel>>
   ReportDialog?: React.ComponentType<React.ComponentProps<typeof PatrolReportDialog>>
-  CurrentAuthorityPanel?: React.ComponentType<React.ComponentProps<typeof OfflineCurrentAuthorityPanel>>
   ProductionPanel?: React.ComponentType<{ jobId: string }>
   PipelinePanel?: React.ComponentType<{ jobId: string }>
 }
@@ -315,7 +313,6 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
   const {
     purpose, api: jobApi, canManageRules: canConfigure, reanalyze,
     ResultPanel: OfflinePatrolResultPanel, ReportDialog: PatrolReportDialog,
-    CurrentAuthorityPanel: OfflineCurrentAuthorityPanel,
     ProductionPanel: OfflineCommandAssetUnits, PipelinePanel: OfflineRuleAssetPipeline,
     DetailSurface,
   } = workspace
@@ -367,6 +364,7 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
   const pendingRole = useRef('sample')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const csvInputRef = useRef<HTMLInputElement>(null)
   const periodTimesReady = jobType === 'parser_validation'
     ? validDateTimeInput(sampleAt)
     : jobType === 'single_patrol'
@@ -624,12 +622,19 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
       setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
       if (folderInputRef.current) folderInputRef.current.value = ''
+      if (csvInputRef.current) csvInputRef.current.value = ''
     }
   }
 
   const openPicker = (role: string, folder: boolean) => {
     pendingRole.current = role
     ;(folder ? folderInputRef.current : fileInputRef.current)?.click()
+  }
+
+  const downloadIdentityCsvTemplate = () => {
+    const csv = '\uFEFF管理IP,厂商,型号\n192.168.100.100,Huawei,AR6700\n192.168.100.101,Huawei,CE6800\n'
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    downloadBlob(blob, 'offline-device-mapping-template.csv')
   }
 
   const downloadArtifact = async (job: OfflinePatrolJob, kind: 'raw' | 'changes' | 'events' | 'report' | 'excel') => {
@@ -1003,15 +1008,16 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
       )}
       </>}
 
-      <input ref={fileInputRef} hidden type="file" multiple accept=".txt,.log,.zip" onChange={(event) => uploadFiles(pendingRole.current, Array.from(event.target.files || []))} />
-      <input ref={folderInputRef} hidden type="file" multiple accept=".txt,.log" {...({ webkitdirectory: '', directory: '' } as any)} onChange={(event) => uploadFiles(pendingRole.current, Array.from(event.target.files || []))} />
+      <input ref={fileInputRef} hidden type="file" multiple accept=".txt,.log,.zip,.csv" onChange={(event) => uploadFiles(pendingRole.current, Array.from(event.target.files || []))} />
+      <input ref={folderInputRef} hidden type="file" multiple accept=".txt,.log,.csv" {...({ webkitdirectory: '', directory: '' } as any)} onChange={(event) => uploadFiles(pendingRole.current, Array.from(event.target.files || []))} />
+      <input ref={csvInputRef} hidden type="file" accept=".csv" onChange={(event) => uploadFiles(sourceRoles[0] || 'current', Array.from(event.target.files || []))} />
 
       <WizardSurface
         title={draftJob
           ? isAssetSource ? '继续 CLI 样本导入' : '继续离线巡检任务'
           : isAssetSource ? '新建 CLI 样本导入' : '新建离线巡检任务'}
         open={wizardOpen}
-        {...(!DetailSurface ? { width: isMobile ? '100vw' : 860, destroyOnClose: true, keyboard: false, maskClosable: false } : {})}
+        {...(!DetailSurface ? { width: isMobile ? '100vw' : 'min(860px, 94vw)', destroyOnClose: true, keyboard: false, maskClosable: false } : {})}
         onClose={() => { setWizardOpen(false); const next = new URLSearchParams(searchParams); next.delete('new_offline'); next.delete('offline_kind'); if (next.get('action') === 'new-adapter') next.delete('action'); setSearchParams(next, { replace: true }) }}
         extra={draftJob && <Space>
           <Button icon={<EyeOutlined />} loading={previewJob.isLoading || draftJob.status === 'previewing'} disabled={!draftJob.source_files?.length || ACTIVE.has(draftJob.status)} onClick={() => previewJob.mutate(draftJob.id)}>预览</Button>
@@ -1034,34 +1040,53 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
                 <Descriptions.Item label="基线时间"><OfflineObservedAtPicker label="基线采集时间" value={baselineAt} onChange={setBaselineAt} /></Descriptions.Item>
                 <Descriptions.Item label="当前时间"><OfflineObservedAtPicker label="当前采集时间" value={currentAt} onChange={setCurrentAt} /></Descriptions.Item>
               </>}
-              <Descriptions.Item label="厂商 / 型号"><Space.Compact block><Input value={vendor} onChange={(event) => setVendor(event.target.value)} placeholder="可选厂商" /><Input value={model} onChange={(event) => setModel(event.target.value)} placeholder="可选型号" /></Space.Compact></Descriptions.Item>
-              {!isAssetSource && <Descriptions.Item label="结论用途">
-                <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                  <Segmented
-                    block
-                    value={reportIntent}
-                    onChange={(value) => setReportIntent(value as OfflinePatrolReportIntent)}
-                    options={[
-                      { value: 'historical', label: '历史分析' },
-                      { value: 'current_attestation', label: '当前现状证明' },
-                    ]}
-                  />
-                  <Typography.Text type="secondary">
-                    {reportIntent === 'current_attestation'
-                      ? '完成导入后还需冻结采集证据并由另一位管理员独立复核，平台随后另建生产批次；不会直接把离线任务当成当前网络事实。'
-                      : '用于历史状态、周期变化和风险分析，不声明当前网络整体健康。'}
-                  </Typography.Text>
-                </Space>
-              </Descriptions.Item>}
+              <Descriptions.Item label="兜底厂商 / 型号"><Space.Compact block><Input value={vendor} onChange={(event) => setVendor(event.target.value)} placeholder="可选；推荐下一步上传 IP-厂商-型号.csv" /><Input value={model} onChange={(event) => setModel(event.target.value)} placeholder="可选型号" /></Space.Compact></Descriptions.Item>
               <Descriptions.Item label="数据用途"><Typography.Text type="secondary">{isAssetSource ? '只导入原始 CLI 证据并识别命令；后续在检查项目录关联检查项，再配置 Parser、命令适配器和规则' : '使用当前 active 规则执行离线巡检，不创建或修改规则资产'}</Typography.Text></Descriptions.Item>
               {!isAssetSource && <Descriptions.Item label="事件发布"><Space><Switch checked={publishEvents} onChange={setPublishEvents} /><Typography.Text type="secondary">默认仅保留本任务结果；明确开启后才发布到正式事件流</Typography.Text></Space></Descriptions.Item>}
             </Descriptions>
             <Button type="primary" onClick={() => createJob.mutate()} loading={createJob.isLoading}
               disabled={!jobName.trim() || !periodTimesReady}>创建并继续</Button>
           </> : <>
-            <Alert type="info" showIcon message="上传原始 CLI 输出" description="支持 .txt、.log、ZIP 和浏览器文件夹选择；原始文件长期保留，执行时仅从已授权附件临时物化。" />
+            <Alert
+              type="info"
+              showIcon
+              message="上传原始 CLI 输出与 IP-厂商-型号映射表"
+              description="CLI 文件请按「设备名称_管理IP.txt」（如 R1_192.168.100.100.txt）命名，系统按管理 IP 匹配对应的厂商与型号；支持 .txt、.log、ZIP、.csv 及文件夹上传（双周期共用同一份 CSV）。"
+            />
+            {(() => {
+              const csvFiles = (draftJob.source_files || []).filter((item) => item.relative_path.toLowerCase().endsWith('.csv'))
+              return (
+                <section className="offline-patrol-upload">
+                  <div className="offline-patrol-upload__header">
+                    <Space direction="vertical" size={0}>
+                      <Space size={6}>
+                        <Typography.Text strong>IP-厂商-型号映射表 (.csv)</Typography.Text>
+                        <Tag color={csvFiles.length > 0 ? 'green' : 'orange'}>
+                          {csvFiles.length > 0 ? `已上传 ${csvFiles.length} 份` : '未上传'}
+                        </Tag>
+                      </Space>
+                      <Typography.Text type="secondary">
+                        包含「管理IP / 厂商 / 型号」列（兼容英文 ip,vendor,model 与 UTF-8/GBK），也可直接放在巡检 ZIP 或文件夹内
+                      </Typography.Text>
+                    </Space>
+                    <Space>
+                      <Button icon={<DownloadOutlined />} onClick={downloadIdentityCsvTemplate}>下载 CSV 模板</Button>
+                      <Button icon={<CloudUploadOutlined />} loading={uploading} onClick={() => csvInputRef.current?.click()}>上传 CSV</Button>
+                    </Space>
+                  </div>
+                  {csvFiles.length > 0 && <Table<OfflinePatrolSourceFile> rowKey="id" size="small" pagination={false} dataSource={csvFiles} columns={[
+                    { title: '映射文件', dataIndex: 'relative_path', ellipsis: true },
+                    { title: '大小', dataIndex: 'size_bytes', width: 100, render: (value) => `${(Number(value || 0) / 1024).toFixed(1)} KB` },
+                    { title: '状态', dataIndex: 'status', width: 90, render: (value) => <Tag color="blue">{value}</Tag> },
+                    { title: '', width: 44, render: (_, row) => <Button type="text" danger aria-label="移除文件" icon={<DeleteOutlined />} onClick={async () => { await jobApi.removeSource(draftJob.id, row.id); refresh(draftJob.id) }} /> },
+                  ]} />}
+                </section>
+              )
+            })()}
             {sourceRoles.map((role) => {
-              const files = (draftJob.source_files || []).filter((item) => item.period_role === role)
+              const files = (draftJob.source_files || []).filter(
+                (item) => item.period_role === role && !item.relative_path.toLowerCase().endsWith('.csv'),
+              )
               return <section className="offline-patrol-upload" key={role}>
                 <div className="offline-patrol-upload__header">
                   <Space direction="vertical" size={0}><Typography.Text strong>{roleLabel[role]}</Typography.Text><Typography.Text type="secondary">{files.length} 个源文件</Typography.Text></Space>
@@ -1151,7 +1176,10 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
               <Tag>{isAssetSource ? '规则验证 · 不形成健康结论' : '离线证据 · 历史分析'}</Tag>
               <Typography.Text type="secondary">{detail.periods?.map(period => `${period.role === 'baseline' ? '基线' : '采集'}：${new Date(period.observed_at).toLocaleString()}`).join(' → ') || '采集时间待确认'}</Typography.Text>
             </Space>
-            {isAssetSource && searchParams.get('return_to')?.startsWith('/apps/patrol?') && <Button onClick={() => navigate(searchParams.get('return_to')!)}>返回原巡检</Button>}
+            {isAssetSource && (() => {
+              const returnTo = searchParams.get('return_to') || ''
+              return returnTo.startsWith('/apps/inspection?') || returnTo.startsWith('/apps/patrol?')
+            })() && <Button onClick={() => navigate(businessHref(searchParams.get('return_to')!))}>返回原巡检</Button>}
             {!isAssetSource && <Typography.Paragraph type="secondary">结论仅适用于上述采集时间和已覆盖范围。当前现状证明请查看独立资格核验结果。</Typography.Paragraph>}
           </section>}
           {detail && <Tabs activeKey={detailTab} onChange={changeDetailTab} items={[
@@ -1570,26 +1598,6 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
               : <OfflineExecutionProgress job={detail} />,
           },
           ...(isAssetSource && OfflineRuleAssetPipeline ? [{ key: 'assets', label: '导入进度', children: <OfflineRuleAssetPipeline jobId={detail.id} /> }] : []),
-          ...(!isAssetSource && OfflineCurrentAuthorityPanel && detail.report_intent === 'current_attestation'
-            ? [{
-                key: 'current-authority',
-                label: '当前现状证明',
-                children: (
-                  <OfflineCurrentAuthorityPanel
-                    job={detail}
-                    onOpenSources={() => changeDetailTab('sources')}
-                    onOpenRuntimeAssets={() => navigate(
-                      buildOfflineRuleBundleUrl(detail),
-                    )}
-                    onStartReplacement={() => {
-                      closeDetail()
-                      resetWizard('single_patrol')
-                      setReportIntent('current_attestation')
-                    }}
-                  />
-                ),
-              }]
-            : []),
           { key: 'result', label: isAssetSource ? '验证结果' : '巡检结果', children: detail.job_type === 'parser_validation'
             ? <Descriptions bordered size="small" column={isMobile ? 1 : 3}><Descriptions.Item label="Snapshot">{String(detail.result?.snapshot_count ?? '-')}</Descriptions.Item><Descriptions.Item label="新增">{String(detail.result?.new_snapshot_count ?? '-')}</Descriptions.Item><Descriptions.Item label="重复">{String(detail.result?.duplicate_snapshot_count ?? '-')}</Descriptions.Item></Descriptions>
             : <OfflinePatrolResultPanel
@@ -1612,7 +1620,7 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
                 onOpenRuleAssets={() => navigate(
                   isAssetSource
                     ? buildRuleAssetSourceJobDetailUrl(detail.id, 'classification')
-                    : businessHref(`/skills/parser?workspace=production&subtab=source-jobs&patrol_source_job_id=${encodeURIComponent(detail.id)}&return_to=${encodeURIComponent(`/apps/patrol?patrol_view=offline&offline_job_id=${detail.id}&offline_job_tab=result`)}`),
+                    : businessHref(`/skills/parser?workspace=production&subtab=source-jobs&patrol_source_job_id=${encodeURIComponent(detail.id)}&return_to=${encodeURIComponent(`/apps/inspection?patrol_view=offline&offline_job_id=${detail.id}&offline_job_tab=result`)}`),
                 )}
               /> },
         ]} />}

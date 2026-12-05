@@ -661,11 +661,15 @@ def compare_with_policy(
             for role, value in low_thresholds.items()
             if old_num > value >= new_num
         ]
-        recovered_high_roles = [
-            role
-            for role, value in high_thresholds.items()
-            if old_num >= value and new_num <= value - deadband
-        ]
+        recovered_high_roles = []
+        for role, value in high_thresholds.items():
+            recovery_boundary = (
+                float(policy.recovery_threshold)
+                if role == "high" and policy.recovery_threshold is not None
+                else value - deadband
+            )
+            if old_num >= value and new_num <= recovery_boundary:
+                recovered_high_roles.append(role)
         recovered_low_roles = []
         for role, value in low_thresholds.items():
             recovery_boundary = (

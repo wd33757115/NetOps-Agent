@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>日程 · 效果图 v2</title>
+<style>
+  :root{
+    --bg:#f3f4f6; --card:#fff; --line:#e5e7eb; --hair:#eef0f3;
+    --ink:#111827; --body:#374151; --muted:#6b7280; --faint:#9ca3af;
+    --blue:#2563eb; --blue-soft:#eff4ff; --blue-line:#c7d7fe;
+    --ok:#16a34a; --ok-soft:#ecfdf3; --bad:#dc2626; --bad-soft:#fef2f2;
+    --hold:#d97706; --hold-soft:#fffbeb; --skip:#9ca3af;
+    --num:"Segoe UI Variable Display","SF Pro Display","Segoe UI",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;width:1600px;height:1040px;background:var(--bg);color:var(--ink);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:flex;overflow:hidden}
+  .num{font-family:var(--num);font-variant-numeric:tabular-nums}
+
+  /* ---------- sidebar ---------- */
+  .side{width:232px;flex:none;background:#fafafa;border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:2px}
+  .brand{display:flex;align-items:center;gap:10px;padding:2px 8px 18px}
+  .logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);display:grid;place-items:center;color:#fff;font-weight:700;font-size:14px;box-shadow:0 2px 6px #2563eb40}
+  .brand b{font-size:14px;display:block}.brand small{font-size:10px;color:var(--faint);letter-spacing:1px}
+  .nav{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13.5px;color:var(--body)}
+  .nav svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7}
+  .nav.on{background:#e8eefc;color:var(--blue);font-weight:600}
+  .grp{font-size:11.5px;color:var(--faint);padding:16px 10px 6px}
+  .hist{font-size:13px;color:var(--body);padding:7px 10px;border-radius:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .me{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px 8px;border-top:1px solid var(--line)}
+  .av{width:30px;height:30px;border-radius:50%;background:#1d4ed8;color:#fff;display:grid;place-items:center;font-size:13px}
+  .me b{font-size:13px;display:block}.me small{font-size:11px;color:var(--faint)}
+
+  /* ---------- main ---------- */
+  main{flex:1;min-width:0;padding:22px 28px 24px;display:flex;flex-direction:column;gap:16px}
+  .top{display:flex;align-items:flex-end;justify-content:space-between}
+  .top h1{margin:0;font-size:22px;font-weight:650;letter-spacing:-.4px}
+  .top p{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
+  .tools{display:flex;gap:10px;align-items:center}
+  .seg{display:flex;background:#e7e9ee;border-radius:9px;padding:3px}
+  .seg span{padding:5px 14px;font-size:12.5px;border-radius:7px;color:var(--muted)}
+  .seg span.on{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px #0000001a}
+  .chip{height:30px;display:flex;align-items:center;gap:6px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12.5px;color:var(--body)}
+  .chip i{font-style:normal;color:var(--faint)}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px}
+
+  /* hero */
+  .hero{display:grid;grid-template-columns:1.05fr 1fr 1.25fr;gap:16px}
+  .now{padding:18px 22px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}
+  .now .lbl{font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:center}
+  .live{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px #16a34a22}
+  .clock{font-size:58px;font-weight:300;letter-spacing:-2.5px;line-height:1;margin:10px 0 4px}
+  .clock small{font-size:20px;letter-spacing:0;color:var(--faint);margin-left:6px;font-weight:400}
+  .next{display:flex;align-items:center;gap:10px;margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--blue-soft);border:1px solid var(--blue-line)}
+  .next .t{font-size:20px;font-weight:600;color:var(--blue)}
+  .next b{font-size:13px;display:block}.next small{font-size:11.5px;color:var(--muted)}
+  .next .cd{margin-left:auto;font-size:12px;color:var(--blue);font-weight:600;white-space:nowrap}
+
+  .stats{padding:18px 22px}
+  .stats h4,.week h4{margin:0 0 14px;font-size:12px;color:var(--muted);font-weight:500;display:flex;justify-content:space-between}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .kpi b{font-size:30px;font-weight:400;letter-spacing:-1px;display:block;line-height:1.1}
+  .kpi span{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:5px}
+  .kpi span:before{content:"";width:6px;height:6px;border-radius:2px;background:var(--c)}
+  .bar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:18px;gap:2px}
+  .bar i{display:block;height:100%}
+  .bar-note{display:flex;justify-content:space-between;font-size:11px;color:var(--faint);margin-top:7px}
+
+  .week{padding:18px 22px}
+  .days{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;align-items:end;height:112px}
+  .day{display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+  .stack{width:22px;display:flex;flex-direction:column-reverse;border-radius:5px;overflow:hidden;gap:1px}
+  .stack i{display:block;width:100%}
+  .day small{font-size:11px;color:var(--muted)}
+  .day.today small{color:var(--blue);font-weight:700}
+  .day.today .stack{outline:2px solid var(--blue-line);outline-offset:2px}
+  .day .n{font-size:11px;color:var(--faint)}
+
+  /* timeline */
+  .tl{padding:0;flex:1;display:flex;flex-direction:column;min-height:0}
+  .tl-head{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--hair)}
+  .tl-head h3{margin:0;font-size:15px;font-weight:650}
+  .tl-head .date{font-size:13px;color:var(--muted)}
+  .arrows{display:flex;gap:4px;margin-left:6px}
+  .arrows span{height:26px;min-width:26px;padding:0 8px;border:1px solid var(--line);border-radius:7px;display:grid;place-items:center;font-size:12px;color:var(--body)}
+  .legend{margin-left:auto;display:flex;gap:16px;font-size:12px;color:var(--muted)}
+  .legend span{display:flex;align-items:center;gap:6px}
+  .lg{width:9px;height:9px;border-radius:50%}
+  .rows{position:relative;flex:1;padding:0 20px 8px}
+  .ruler,.lane{display:grid;grid-template-columns:268px 1fr 92px;align-items:center}
+  .ruler{height:34px;font-size:11px;color:var(--faint)}
+  .ruler .ticks{position:relative;height:100%}
+  .ruler .ticks span{position:absolute;top:12px;transform:translateX(-50%)}
+  .lane{height:55px;border-top:1px solid var(--hair)}
+  .lane .who{display:flex;flex-direction:column;gap:3px;padding-right:16px}
+  .lane .who b{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .lane .who small{font-size:11.5px;color:var(--muted)}
+  .tag{font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px}
+  .tag.paused{background:var(--hold-soft);color:var(--hold);border:1px solid #fde68a}
+  .track{position:relative;height:100%}
+  .track.paused{background:repeating-linear-gradient(-45deg,transparent 0 6px,#f3f4f6 6px 12px)}
+  .lane .nx{text-align:right;font-size:12px;color:var(--muted)}
+  .lane .nx b{display:block;font-size:15px;color:var(--ink);font-weight:500}
+  .grid-v{position:absolute;top:34px;bottom:8px;width:1px;background:var(--hair)}
+  .past{position:absolute;top:34px;bottom:8px;background:linear-gradient(90deg,#f9fafb,#f6f7f9)}
+  .nowline{position:absolute;top:26px;bottom:8px;width:2px;background:var(--blue);z-index:3}
+  .nowline:before{content:"22:40";position:absolute;top:-4px;left:50%;transform:translate(-50%,-100%);background:var(--blue);color:#fff;font:600 11px var(--num);padding:2px 6px;border-radius:5px}
+  .m{position:absolute;top:50%;transform:translate(-50%,-50%);z-index:2}
+  .dot{width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px var(--c);background:var(--c)}
+  .dot.plan{background:#fff;border:2px solid var(--blue);box-shadow:none}
+  .dot.bad{box-shadow:0 0 0 1px var(--bad),0 0 0 6px #dc262622}
+  .dot.stop{border-radius:3px}
+  .tick{width:3px;height:16px;border-radius:2px;background:var(--c)}
+  .tick.plan{background:#fff;box-shadow:inset 0 0 0 1px #93b4f8}
+  .dot.sel{box-shadow:0 0 0 2px var(--bad),0 0 0 7px #dc262630}
+  .dur{position:absolute;top:50%;height:6px;transform:translateY(-50%);border-radius:3px;background:var(--c);opacity:.22}
+
+  /* popover */
+  .pop{position:absolute;z-index:10;width:332px;padding:16px 18px;border-radius:14px;background:#fff;border:1px solid var(--line);
+    box-shadow:0 18px 40px -12px #1118273d,0 4px 10px #11182712}
+  .pop .h{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .pop .h b{font-size:14.5px}
+  .st{font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+  .st.bad{background:var(--bad-soft);color:var(--bad)}
+  .pop .big{display:flex;align-items:baseline;gap:8px;margin:12px 0 10px}
+  .pop .big b{font-size:30px;font-weight:400;letter-spacing:-1px}
+  .pop .big span{font-size:12px;color:var(--muted)}
+  .kv{display:grid;grid-template-columns:62px 1fr;row-gap:7px;font-size:12.5px}
+  .kv span{color:var(--muted)} .kv em{font-style:normal;color:var(--body)}
+  .err{margin-top:12px;padding:9px 11px;border-radius:9px;background:var(--bad-soft);color:#991b1b;font-size:12px;line-height:1.55;border:1px solid #fecaca}
+  .acts{display:flex;gap:8px;margin-top:14px}
+  .btn{flex:1;height:32px;border-radius:8px;display:grid;place-items:center;font-size:12.5px;border:1px solid var(--line);color:var(--body)}
+  .btn.pri{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+  .pop:after{content:"";position:absolute;right:-7px;top:170px;width:12px;height:12px;background:#fff;border-right:1px solid var(--line);border-top:1px solid var(--line);transform:rotate(45deg)}
+</style>
+</head>
+<body>
+<aside class="side">
+  <div class="brand"><div class="logo">N</div><div><b>NetOps Agent</b><small>AGENT WORKSPACE</small></div></div>
+  <div class="nav"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>搜索</div>
+  <div class="nav"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>新建聊天</div>
+  <div class="nav on"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>日程</div>
+  <div class="nav"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 13l9 5 9-5"/></svg>Skills</div>
+  <div class="nav"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>网盘</div>
+  <div class="grp">今天</div>
+  <div class="hist">核心交换机巡检报告解读</div>
+  <div class="hist">分支接入设备超时排查</div>
+  <div class="grp">前 7 天</div>
+  <div class="hist">防火墙策略变更评审</div>
+  <div class="hist">出口路由收敛测试复盘</div>
+  <div class="hist">生成全网拓扑图</div>
+  <div class="me"><div class="av">王</div><div><b>王东</b><small>wangdong@corp.net</small></div></div>
+</aside>
+
+<main>
+  <div class="top">
+    <div>
+      <h1>日程</h1>
+      <p>平台共享 · 所有人的定时任务计划与执行结果 · 北京时间 UTC+8</p>
+    </div>
+    <div class="tools">
+      <div class="seg"><span class="on">时间轴</span><span>周</span><span>月</span><span>列表</span></div>
+      <div class="chip">执行人 <i>全部 ▾</i></div>
+      <div class="chip">状态 <i>全部 ▾</i></div>
+    </div>
+  </div>
+
+  <section class="hero">
+    <div class="card now">
+      <div>
+        <div class="lbl"><i class="live"></i>12 月 2 日 · 周三</div>
+        <div class="clock num">22:40<small>:30</small></div>
+      </div>
+      <div class="next">
+        <span class="t num">23:00</span>
+        <div><b>数据中心出口巡检</b><small>王东 · 出口设备 × 6 台</small></div>
+        <span class="cd">20 分钟后</span>
+      </div>
+    </div>
+
+    <div class="card stats">
+      <h4><span>今日执行</span><span>共 112 次计划</span></h4>
+      <div class="kpis">
+        <div class="kpi" style="--c:var(--ok)"><b class="num">94</b><span>成功</span></div>
+        <div class="kpi" style="--c:var(--bad)"><b class="num" style="color:var(--bad)">1</b><span>失败</span></div>
+        <div class="kpi" style="--c:var(--hold)"><b class="num">1</b><span>已停止</span></div>
+        <div class="kpi" style="--c:#d1d5db"><b class="num" style="color:var(--muted)">16</b><span>待执行</span></div>
+      </div>
+      <div class="bar">
+        <i style="flex:94;background:var(--ok)"></i><i style="flex:1.6;background:var(--bad)"></i><i style="flex:1.6;background:var(--hold)"></i><i style="flex:16;background:#e5e7eb"></i>
+      </div>
+      <div class="bar-note"><span>00:00</span><span>成功率 97.9%</span><span>24:00</span></div>
+    </div>
+
+    <div class="card week">
+      <h4><span>近 7 天</span><span>11 月 26 日 – 12 月 2 日</span></h4>
+      <div class="days" id="days"></div>
+    </div>
+  </section>
+
+  <section class="card tl">
+    <div class="tl-head">
+      <h3>今日时间轴</h3><span class="date">12 月 2 日 周三</span>
+      <div class="arrows"><span>‹</span><span>今天</span><span>›</span></div>
+      <div class="legend">
+        <span><i class="lg" style="background:var(--ok)"></i>成功</span>
+        <span><i class="lg" style="background:var(--bad)"></i>失败</span>
+        <span><i class="lg" style="background:var(--hold);border-radius:2px"></i>已停止</span>
+        <span><i class="lg" style="background:var(--skip)"></i>已跳过</span>
+        <span><i class="lg" style="border:2px solid var(--blue)"></i>计划中</span>
+      </div>
+    </div>
+    <div class="rows" id="rows">
+      <div class="ruler"><div style="font-size:11.5px;color:var(--muted)">任务 · 执行人 · 频率</div><div class="ticks" id="ruler"></div><div style="text-align:right">下次</div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const NOW = 22*60+40, DAY = 1440;
+const C = {ok:'var(--ok)', bad:'var(--bad)', stop:'var(--hold)', skip:'var(--skip)'};
+const tasks = [
+  {name:'出口链路探测', who:'王东', freq:'每 15 分钟', every:15, skips:[555,556], next:'22:45'},
+  {name:'BGP 邻居状态检查', who:'张伟', freq:'每小时整点', every:60, skips:[], next:'23:00'},
+  {name:'核心交换机例行巡检', who:'王东', freq:'每天 02:00 · 12 台', at:[[120,'ok',13]], next:'明 02:00'},
+  {name:'分支机构接入巡检', who:'李静', freq:'每天 03:30 · 48 台', at:[[210,'ok',41]], next:'明 03:30'},
+  {name:'无线控制器巡检', who:'王东', freq:'每 4 小时', at:[[0,'ok',6],[240,'ok',6],[480,'ok',7],[720,'ok',6],[960,'ok',6],[1200,'stop',3]], next:'00:00'},
+  {name:'防火墙策略例检', who:'张伟', freq:'工作日 09:00', at:[[540,'ok',9]], next:'周四 09:00'},
+  {name:'DMZ 区连通性巡检', who:'张伟', freq:'每天 06/14/22 点', at:[[360,'ok',4],[840,'ok',4],[1320,'bad',2,'sel']], next:'明 06:00'},
+  {name:'数据中心出口巡检', who:'王东', freq:'每天 23:00 · 6 台', at:[[1380,'plan']], next:'23:00', hot:true},
+  {name:'配置备份', who:'李静', freq:'每 2 小时', paused:true, next:'—'},
+  {name:'巡检报告归档', who:'王东', freq:'每周日 04:00', next:'周日 04:00'},
+];
+const pct = m => (m/DAY*100)+'%';
+const rows = document.getElementById('rows');
+const ruler = document.getElementById('ruler');
+for(let h=0;h<=24;h+=3){const s=document.createElement('span');s.className='num';s.style.left=pct(h*60);s.textContent=String(h).padStart(2,'0')+':00';ruler.appendChild(s)}
+// track geometry (left col 268, right col 92, padding 20)
+const trackLeft = 20+268, trackRightPad = 20+92;
+const geo = m => `calc(${trackLeft}px + (100% - ${trackLeft+trackRightPad}px) * ${m/DAY})`;
+const past = document.createElement('div');past.className='past';past.style.left=geo(0);past.style.width=`calc((100% - ${trackLeft+trackRightPad}px) * ${NOW/DAY})`;rows.appendChild(past);
+for(let h=0;h<=24;h+=1){const g=document.createElement('div');g.className='grid-v';g.style.left=geo(h*60);if(h%3)g.style.opacity=.5;rows.appendChild(g)}
+const nl=document.createElement('div');nl.className='nowline';nl.style.left=geo(NOW);rows.appendChild(nl);
+
+tasks.forEach(t=>{
+  const lane=document.createElement('div');lane.className='lane';lane.style.position='relative';
+  lane.innerHTML=`<div class="who"><b>${t.name}${t.paused?'<span class="tag paused">已暂停</span>':''}</b><small>${t.who} · ${t.freq}</small></div>
+    <div class="track${t.paused?' paused':''}"></div>
+    <div class="nx"><b class="num" style="${t.hot?'color:var(--blue);font-weight:600':''}">${t.next}</b></div>`;
+  const tr=lane.querySelector('.track');
+  if(t.every){for(let m=0;m<DAY;m+=t.every){const e=document.createElement('i');e.className='m tick'+(m>NOW?' plan':'');
+    e.style.left=pct(m);e.style.setProperty('--c',t.skips.includes(m)||m===555?C.skip:C.ok);if(m===555)e.style.height='8px';tr.appendChild(e)}}
+  (t.at||[]).forEach(([m,s,d,sel])=>{
+    if(d){const b=document.createElement('i');b.className='dur';b.style.left=pct(m);b.style.width=`max(4px, ${d/DAY*100}%)`;b.style.setProperty('--c',C[s]);tr.appendChild(b)}
+    const e=document.createElement('i');e.className='m dot '+(s==='plan'?'plan':s)+(sel?' sel':'');e.style.left=pct(m);e.style.setProperty('--c',C[s]||'var(--blue)');tr.appendChild(e);
+    if(sel){const p=document.createElement('div');p.className='pop';p.style.right=`calc(${(1-m/DAY)*100}% + 18px)`;p.style.top='-150px';
+      p.innerHTML=`<div class="h"><b>DMZ 区连通性巡检</b><span class="st bad">● 失败</span></div>
+        <div class="big"><b class="num">22:00</b><span>12 月 2 日 · 耗时 1 分 52 秒</span></div>
+        <div class="kv"><span>执行人</span><em>张伟（以其权限执行）</em><span>执行范围</span><em>DMZ 区 · USG-1 / CE-1 等 4 台</em><span>频率</span><em>每天 06:00 / 14:00 / 22:00</em></div>
+        <div class="err">USG-1（192.168.79.12）SSH 握手超时，其余 3 台完成；本次结果标记为失败。</div>
+        <div class="acts"><span class="btn">暂停任务</span><span class="btn pri">查看执行详情</span></div>`;
+      tr.appendChild(p)}
+  });
+  rows.appendChild(lane);
+});
+
+// 7-day stacks
+const week=[['周四',26,108,0,0],['周五',27,110,1,0],['周六',28,104,0,2],['周日',29,104,0,0],['周一',30,111,2,0],['周二',1,109,0,1],['周三',2,94,1,1,16]];
+const days=document.getElementById('days');const max=130;
+week.forEach(([w,d,ok,bad,stop,plan],i)=>{
+  const el=document.createElement('div');el.className='day'+(i===6?' today':'');
+  const H=78;const seg=(n,c)=>n?`<i style="height:${Math.max(n/max*H,n?3:0)}px;background:${c}"></i>`:'';
+  el.innerHTML=`<span class="n num">${bad?'<b style="color:var(--bad)">'+bad+' 失败</b>':ok+(plan||0)}</span>
+    <div class="stack">${seg(ok,i===6?'var(--ok)':'#a7e3bf')}${seg(bad*4,'var(--bad)')}${seg(stop*4,'var(--hold)')}${seg(plan||0,'#e5e7eb')}</div><small>${i===6?'今天':w+' '+d}</small>`;
+  days.appendChild(el);
+});
+</script>
+</body>
+</html>

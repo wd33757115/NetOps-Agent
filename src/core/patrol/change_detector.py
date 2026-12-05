@@ -874,11 +874,13 @@ def save_changes(
     *,
     derived_observations: list[Any] | None = None,
     decisions: list[dict[str, Any]] | None = None,
+    update_current_state: bool = True,
 ) -> int:
     return ChangeEventRepository().save_changes(
         changes,
         derived_observations=derived_observations,
         decisions=decisions,
+        update_current_state=update_current_state,
     )
 
 
@@ -1887,11 +1889,19 @@ def _detect_observation_changes_against_history_impl(
     for decision in decisions:
         decision["analysis_revision"] = analysis_revision
         decision["rule_bundle_digest"] = rule_bundle_digest
+    is_offline_run = bool(
+        run_context
+        and (
+            str(run_context.get("source") or "") == "offline_import"
+            or str(run_context.get("run_purpose") or "") in {"offline_patrol", "rule_asset_replay"}
+        )
+    )
     persisted_change_count = (
         save_changes(
             changes,
             derived_observations=derived_observations,
             decisions=decisions,
+            update_current_state=not is_offline_run,
         )
         if persist
         else 0

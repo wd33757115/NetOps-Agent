@@ -228,6 +228,14 @@ def build_events_from_changes(
                     "historical_revision": analysis_revision,
                 }
                 legacy_correlation_key = ""
+            elif change.get("_isolate_offline_run_id"):
+                offline_tag = f"offline:{change['_isolate_offline_run_id']}"
+                correlation_key = f"{correlation_key}|{offline_tag}"
+                correlation_dimensions = {
+                    **correlation_dimensions,
+                    "offline_run_id": str(change["_isolate_offline_run_id"]),
+                }
+                legacy_correlation_key = ""
             events.append(
                 NetworkEvent(
                     event_id=str(
@@ -375,8 +383,8 @@ def summarize_no_event_changes(
     }
 
 
-def save_events(events: list[NetworkEvent]) -> int:
-    return ChangeEventRepository().save_events(events)
+def save_events(events: list[NetworkEvent], *, enqueue_outbox: bool = True) -> int:
+    return ChangeEventRepository().save_events(events, enqueue_outbox=enqueue_outbox)
 
 
 def publish_events(events: list[NetworkEvent]) -> list[str]:
@@ -403,17 +411,18 @@ def publish_events(events: list[NetworkEvent]) -> list[str]:
 
 
 def publish_event_outbox(*, limit: int = 10) -> list[str]:
+    from src.common.config import settings
     from src.core.events.bus import EventBus
     from src.core.events.domain_event import DomainEvent
     from src.core.events.streams import STREAM_NETWORK_EVENT
 
+    if not getattr(settings, "EVENT_BUS_ENABLED", True):
+        return []
     repository = ChangeEventRepository()
     message_ids: list[str] = []
     claim_token, rows = repository.claim_event_outbox(limit=limit)
     for row in rows:
         try:
-            if not repository.renew_event_outbox_claim(str(row["id"]), claim_token=claim_token):
-                continue
             payload = dict(row.get("payload_json") or {})
             message_id = EventBus.publish(
                 STREAM_NETWORK_EVENT,
@@ -762,6 +771,14 @@ def _build_events_from_params_impl(
 
     run_id = params.get("run_id")
     patrol_repository = PatrolRepository()
+    run_context = patrol_repository.get_run(str(run_id)) if run_id else None
+    is_offline_run = bool(
+        run_context
+        and (
+            str(run_context.get("source") or "") == "offline_import"
+            or str(run_context.get("run_purpose") or "") in {"offline_patrol", "rule_asset_replay"}
+        )
+    )
     changes = params.get("changes")
     if changes is None:
         if not params.get("run_id") and not params.get("device_id"):
@@ -770,6 +787,11 @@ def _build_events_from_params_impl(
             run_id=params.get("run_id"),
             device_id=params.get("device_id"),
         )
+    if is_offline_run and run_id:
+        changes = [
+            {**dict(item), "_isolate_offline_run_id": str(run_id)}
+            for item in (changes or [])
+        ]
     effective_rules = load_event_rules() if rules is None else rules
     events = build_events_from_changes(
         list(changes or []),
@@ -781,7 +803,10 @@ def _build_events_from_params_impl(
         heartbeat=heartbeat,
     )
     persist = params.get("persist", True)
-    created_event_count = save_events(events) if persist else 0
+    enqueue_outbox = bool(params.get("publish", False)) if is_offline_run else True
+    created_event_count = (
+        save_events(events, enqueue_outbox=enqueue_outbox) if persist else 0
+    )
     event_persistence = {
         "persisted_occurrence_count": created_event_count,
         "created_event_count": created_event_count,
@@ -901,7 +926,9 @@ def _build_events_from_params_impl(
             patrol_repository.update_analysis_status(
                 str(run_id),
                 analysis_status="completed",
-                baseline_eligible=collection_status in {"completed", "partial"},
+                baseline_eligible=(
+                    False if is_offline_run else collection_status in {"completed", "partial"}
+                ),
                 metadata={
                     "event_count": len(events),
                     "no_event_change_count": no_event_count,

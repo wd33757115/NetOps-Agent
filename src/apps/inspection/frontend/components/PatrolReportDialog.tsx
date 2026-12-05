@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Collapse, Input, Modal, Pagination, Select, Space, Spin, Switch, Tabs, Typography, Upload, message } from 'antd'
+import { useIsAdmin } from '@netops/context/AuthContext'
 import { downloadBlob } from '@netops/utils/storageLocalOpen'
 import { patrolReports, type DraftPreview, type DraftResult, type EvidenceLine, type ReportEvidence, type ReportPreview, type ReportSection, type ReportTemplate } from '@netops/services/patrolReports'
 
@@ -13,7 +14,8 @@ function EvidenceText({ value }: { value?: EvidenceLine | null }) {
 }
 
 export default function PatrolReportDialog({ jobId, onClose }: { jobId: string; onClose: () => void }) {
-  const admin = true
+  const admin = useIsAdmin()
+  const evidenceAbortRef = useRef<AbortController | null>(null)
   const [templates, setTemplates] = useState<ReportTemplate[]>([])
   const [templateId, setTemplateId] = useState('builtin-v1')
   const [metadata, setMetadata] = useState<Record<string, string>>({})
@@ -32,6 +34,7 @@ export default function PatrolReportDialog({ jobId, onClose }: { jobId: string; 
   const action = async (label: string, fn: () => Promise<void>) => {
     setBusy(label); setError('')
     try { await fn() } catch (e: any) {
+      if (e?.name === 'CanceledError' || e?.name === 'AbortError' || e?.code === 'ERR_CANCELED') return
       let detail = e?.response?.data?.detail || e?.message || '操作失败，请重试'
       if (e?.response?.data instanceof Blob) { try { detail = JSON.parse(await e.response.data.text()).detail || detail } catch { /* keep readable fallback */ } }
       setError(typeof detail === 'string' ? detail : '请求无效，请检查报告选项')
@@ -40,21 +43,29 @@ export default function PatrolReportDialog({ jobId, onClose }: { jobId: string; 
   useEffect(() => {
     let active = true
     Promise.all([patrolReports.templates(), patrolReports.preview(jobId)]).then(([ts, p]) => { if (active) { setTemplates(ts); setLocal(p) } }).catch(e => { if (active) setError(typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : e?.message || '加载报告信息失败，请关闭后重试') })
-    return () => { active = false }
+    return () => { active = false; evidenceAbortRef.current?.abort() }
   }, [jobId])
   const exportReport = (bundle: boolean) => action('export', async () => {
     const blob = await patrolReports.export(jobId, { template_id: templateId, metadata, draft_id: ai && accepted ? result?.id : undefined, bundle })
     downloadBlob(blob, `巡检报告-${jobId}.${bundle ? 'zip' : 'docx'}`)
     message.success('报告已生成并开始下载')
   })
-  const loadEvidence = (next: number) => action('evidence', async () => { setEvidence(await patrolReports.evidence(jobId, (next - 1) * 10)); setFullEvidence({}); setPage(next) })
+  const loadEvidence = (next: number) => action('evidence', async () => {
+    evidenceAbortRef.current?.abort()
+    const controller = new AbortController()
+    evidenceAbortRef.current = controller
+    const data = await patrolReports.evidence(jobId, (next - 1) * 10, undefined, controller.signal)
+    if (!controller.signal.aborted) {
+      setEvidence(data); setFullEvidence({}); setPage(next)
+    }
+  })
   return <Modal title="生成巡检报告" open onCancel={busy ? undefined : onClose} maskClosable={false} width={1040} footer={<Space wrap>
     <Typography.Text type="secondary">{ai && accepted ? '使用已采纳的 AI 段落' : '本地生成，不向 AI 发送巡检数据'}</Typography.Text>
     <Button loading={busy === 'details'} disabled={!!busy || !local} onClick={() => action('details', async () => {
       downloadBlob(await patrolReports.details(jobId), '巡检详细数据.xlsx')
       message.success('巡检详细数据已生成并开始下载')
     })}>导出详细数据 Excel</Button>
-    <Button disabled={!!busy} onClick={() => exportReport(true)}>导出报告与证据包</Button>
+    <Button disabled={!!busy || !local} onClick={() => exportReport(true)}>导出报告与证据包</Button>
     <Button type="primary" loading={busy === 'export'} disabled={!!busy || !local} onClick={() => exportReport(false)}>导出 Word</Button>
   </Space>}>
     <Space direction="vertical" size={16} style={{ width: '100%' }}>

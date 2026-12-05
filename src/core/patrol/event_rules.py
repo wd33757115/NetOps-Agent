@@ -462,6 +462,7 @@ def condition_matches(condition: dict[str, Any], change: dict[str, Any]) -> bool
         if not _entity_type_allowed(condition, change):
             return False
         fields = {norm_field(item) for item in condition.get("fields") or []}
+        strict_lt = condition.get("lte") is None and condition.get("lt") is not None
         threshold = to_float(
             condition.get("lte")
             if condition.get("lte") is not None
@@ -471,13 +472,14 @@ def condition_matches(condition: dict[str, Any], change: dict[str, Any]) -> bool
             return False
         old_value = to_float(change.get("old"))
         new_value = to_float(change.get("new"))
-        return (
-            norm_field(change.get("field")) in fields
-            and old_value is not None
-            and new_value is not None
-            and float(old_value) >= threshold
-            and float(new_value) <= threshold
+        if old_value is None or new_value is None:
+            return False
+        crossed_back = (
+            (float(old_value) >= threshold and float(new_value) < threshold)
+            if strict_lt
+            else (float(old_value) > threshold and float(new_value) <= threshold)
         )
+        return norm_field(change.get("field")) in fields and crossed_back
     if kind == "threshold_lte":
         if not _entity_type_allowed(condition, change):
             return False

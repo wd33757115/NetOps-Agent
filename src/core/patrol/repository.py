@@ -348,6 +348,12 @@ class PatrolRunRepositoryBackend(_PatrolRepositoryBase):
                 .all()
             )
             for row in rows:
+                # 固定在线巡检任务由 recover_online 基于会话锁统一探活与检查项结算，
+                # 不能在这里单方面置 abandoned 并刷新 updated_at 造成双状态机撕裂。
+                if isinstance(row.metadata_json, dict) and row.metadata_json.get(
+                    "inspection_execution"
+                ):
+                    continue
                 snapshot_count = (
                     db.query(CommandSnapshot.id).filter(CommandSnapshot.run_id == row.id).count()
                 )

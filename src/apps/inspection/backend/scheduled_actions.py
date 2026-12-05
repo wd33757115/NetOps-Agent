@@ -24,7 +24,7 @@ query_status 三态契约（调度器结算依据）：
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import model_validator
 from sqlalchemy import func
@@ -117,12 +117,24 @@ def batch_status_projection(
 ) -> str | None:
     """巡检批次/设备状态 → 调度器通用终态；None = 仍在运行。
 
-    有设备被手动停止 → 已停止；有设备失败或批次失败 → 失败；
+    若仍有设备处于未终态（pending/dispatching/queued/running）且批次本身
+    未整批取消或派发失败，继续等待而不提前结算；全部设备收敛后：
+    有设备被手动停止 → 已停止；有设备失败或批次/报告失败 → 失败；
     批次报告已产出且无失败 → 成功。语义归巡检所有。
     """
-    if dispatch_status in {"cancelled", "revoked"} or counts.get("cancelled"):
+    if dispatch_status in {"cancelled", "revoked"}:
         return "stopped"
-    if dispatch_status == "failed" or counts.get("failed") or report_status == "failed":
+    if dispatch_status == "failed":
+        return "failed"
+    active_count = sum(
+        int(counts.get(key) or 0)
+        for key in ("pending", "dispatching", "queued", "running", "in_progress")
+    )
+    if active_count > 0:
+        return None
+    if counts.get("cancelled"):
+        return "stopped"
+    if counts.get("failed") or report_status == "failed":
         return "failed"
     if report_status == "completed" and dispatch_status == "completed":
         return "success"
@@ -137,6 +149,11 @@ def patrol_launch_task(owner_id: str, params: dict, origin: dict) -> dict:
     """到期动作：按巡检原始流程提交一次生产巡检批次。"""
     from fastapi import HTTPException
 
+    from src.apps.inspection.backend.access import (
+        authorize,
+        execution_lock as app_execution_lock,
+        require_running,
+    )
     from src.apps.inspection.backend.launch import launch_patrol
 
     payload = PatrolLaunchParams(
@@ -150,19 +167,25 @@ def patrol_launch_task(owner_id: str, params: dict, origin: dict) -> dict:
     )
     started = datetime.now()
     try:
-        result = launch_patrol(
-            payload,
-            actor=owner_id,
-            origin={
-                "scheduled_task_id": origin.get("scheduled_task_id"),
-                "planned_stamp": origin.get("planned_stamp"),
-            },
-        )
+        with app_execution_lock():
+            require_running()
+            authorize(owner_id)
+            result = launch_patrol(
+                payload,
+                actor=owner_id,
+                origin={
+                    "scheduled_task_id": origin.get("scheduled_task_id"),
+                    "planned_stamp": origin.get("planned_stamp"),
+                },
+            )
     except HTTPException as exc:
         detail = exc.detail
         message = detail.get("message") if isinstance(detail, dict) else str(detail)
         log.warning("scheduled patrol launch rejected: %s", message)
         return {"status": "failed", "error": str(message or exc)[:900], "batch_id": None}
+    except ValueError as exc:
+        log.warning("scheduled patrol launch blocked: %s", exc)
+        return {"status": "failed", "error": str(exc)[:900], "batch_id": None}
     batch_id = str(result.get("patrol_batch_id") or "") or None
     log.info(
         "scheduled patrol launched batch=%s target=%s elapsed=%sms",
@@ -243,6 +266,7 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
       "summary": ..., "started_at": ..., "finished_at": ..., "error": ...,
       "reason_code": ...（尽力提取，提取不到省略）}
     """
+    from src.apps.inspection.backend.online_reads import states_for_targets
     from src.infrastructure.db.models import PatrolBatchDeviceRecord, PatrolBatchRecord
     from src.infrastructure.db.postgres import get_db_session
 
@@ -255,17 +279,31 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
         batch = db.get(PatrolBatchRecord, batch_id)
         if batch is None:
             return {"found": False}
-        counts: dict[str, int] = {}
-        for status, total in (
-            db.query(
-                PatrolBatchDeviceRecord.dispatch_status,
-                func.count(),
-            )
+        targets = (
+            db.query(PatrolBatchDeviceRecord)
             .filter(PatrolBatchDeviceRecord.patrol_batch_id == batch_id)
-            .group_by(PatrolBatchDeviceRecord.dispatch_status)
             .all()
-        ):
-            counts[str(status or "pending")] = int(total)
+        )
+        run_states = states_for_targets(db, targets) if batch.launch_mode == "direct" else {}
+        counts: dict[str, int] = {}
+        failure_codes: list[str] = []
+        completed_times: list[datetime] = []
+        for target in targets:
+            if target.selection_status == "skipped":
+                counts["skipped"] = counts.get("skipped", 0) + 1
+                continue
+            state = run_states.get(target.id)
+            if state:
+                effective_status = str(state.get("status") or "queued")
+                if state.get("completed_at") is not None:
+                    completed_times.append(state["completed_at"])
+                if effective_status == "failed" and state.get("error"):
+                    failure_codes.append(str(state["error"]))
+            else:
+                effective_status = str(target.dispatch_status or "pending")
+            counts[effective_status] = counts.get(effective_status, 0) + 1
+            if target.failure_code:
+                failure_codes.append(str(target.failure_code))
         status = batch_status_projection(
             str(batch.dispatch_status or "pending"),
             counts,
@@ -273,16 +311,17 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
         )
         if status is None:
             return None
-        failure_codes = [
-            str(code)
-            for (code,) in db.query(PatrolBatchDeviceRecord.failure_code)
-            .filter(
-                PatrolBatchDeviceRecord.patrol_batch_id == batch_id,
-                PatrolBatchDeviceRecord.failure_code.isnot(None),
-            )
-            .all()
-            if code
+        if batch.report_completed_at is not None:
+            completed_times.append(batch.report_completed_at)
+        normalized_times = [
+            dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            for dt in completed_times
         ]
+        finished_at = (
+            max(normalized_times)
+            if normalized_times
+            else (batch.dispatch_completed_at or batch.updated_at)
+        )
         result = {
             "found": True,
             "status": status,
@@ -296,7 +335,7 @@ def query_status(params: dict, owner_id: str, origin: dict) -> dict | None:
                 "device_counts": counts,
             },
             "started_at": batch.created_at,
-            "finished_at": batch.dispatch_completed_at,
+            "finished_at": finished_at,
             "error": None
             if status == "success"
             else f"失败 · {counts.get('failed', 0)} 台设备未通过"

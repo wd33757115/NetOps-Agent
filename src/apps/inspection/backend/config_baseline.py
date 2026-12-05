@@ -27,6 +27,8 @@ class ReadBaseline(BaseModel):
 
 def read_baseline(user, body: ReadBaseline):
     """The registry supplies user after inspection App authorization; no collection."""
+    from src.infrastructure.db.models import OfflinePatrolJobRecord, OfflinePatrolPeriodRecord
+
     with get_db_session() as db:
         snapshot = db.get(CommandSnapshot, body.snapshot_id)
         if snapshot is None:
@@ -34,6 +36,22 @@ def read_baseline(user, body: ReadBaseline):
         run = db.get(PatrolRun, snapshot.run_id)
         if run is None:
             raise HTTPException(404, "基线快照所属巡检不存在")
+        is_offline = (
+            str(run.source or "") == "offline_import"
+            or str(run.run_purpose or "") in {"offline_patrol", "rule_asset_replay"}
+        )
+        if is_offline and user is not None and not user.is_admin():
+            owner_row = (
+                db.query(OfflinePatrolJobRecord.owner_id)
+                .join(
+                    OfflinePatrolPeriodRecord,
+                    OfflinePatrolPeriodRecord.job_id == OfflinePatrolJobRecord.id,
+                )
+                .filter(OfflinePatrolPeriodRecord.patrol_run_id == run.id)
+                .first()
+            )
+            if owner_row is None or str(owner_row[0]) != str(user.user_id):
+                raise HTTPException(403, "无权访问他人的离线巡检基线快照")
         try:
             recorded_host = (
                 str(ip_address(snapshot.management_ip)) if snapshot.management_ip else None
@@ -59,7 +77,7 @@ def read_baseline(user, body: ReadBaseline):
                 raise HTTPException(404, "基线快照不存在或不属于目标资产")
             device_id, identity_source = assets[0], "inventory_device_id"
         else:
-            if run.mode != "offline" or recorded_host != body.host:
+            if not is_offline or recorded_host != body.host:
                 raise HTTPException(404, "基线快照不存在或不属于目标地址")
             device_id, identity_source = snapshot.device_id, "snapshot_management_ip"
         raw = snapshot.raw_text or ""

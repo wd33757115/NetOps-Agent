@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 
+@lru_cache(maxsize=1)
 def _load_run_config_diff():
     script = (
         Path(__file__).resolve().parents[2]

@@ -1,8 +1,9 @@
 import { api } from '@netops/config/api'
 
 const root = '/apps/inspection/patrol'
+const isBatchId = (id: string) => id.startsWith('patrol-batch-') || id.startsWith('patrol-current-offline-')
 // An online batch uses the same report routes, template and dialog as an offline job.
-const job = (id: string) => id.startsWith('patrol-batch-')
+const job = (id: string) => isBatchId(id)
   ? `${root}/batches/${encodeURIComponent(id)}/report`
   : `${root}/offline-jobs/${encodeURIComponent(id)}/report`
 export type ReportSection = 'narrative.summary' | 'changes.summary'
@@ -24,7 +25,7 @@ export const patrolReports = {
   importTemplate: async (file: File) => { const body = new FormData(); body.append('file', file); return (await api.post<ReportTemplate>(`${root}/report-templates`, body, { headers: { 'Content-Type': 'multipart/form-data' } })).data },
   preview: async (id: string) => (await api.get<ReportPreview>(job(id))).data,
   details: async (id: string) => (await api.get(
-    id.startsWith('patrol-batch-') ? `/apps/inspection/batches/${encodeURIComponent(id)}/report.xlsx` : `${job(id)}/details`,
+    `${job(id)}/details`,
     { responseType: 'blob', timeout: 120000 },
   )).data as Blob,
   evidence: async (id: string, offset: number, reference?: string, signal?: AbortSignal) => (await api.get<{ total: number; source_digest: string; items: ReportEvidence[] }>(`${job(id)}/evidence`, { params: { offset, reference }, signal, timeout: 20000 })).data,

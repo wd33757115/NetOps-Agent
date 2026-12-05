@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>网络巡检 · 效果图 v1（暖纸时刻表风格）</title>
+<style>
+  :root{
+    --paper:#f4f3ef; --card:#ffffff; --line:#e6e3dc; --hair:#efece6; --subtle:#fcfbf9; --fold:#faf9f5;
+    --ink:#17191d; --body:#3b3e45; --muted:#7b7e86; --faint:#aeb0b5;
+    --acc:#3446d4; --acc-soft:#eef0fc; --acc-line:#cfd5f7;
+    --ok:#2f8a5a; --ok-soft:#eaf5ee;
+    --bad:#d4462b; --bad-soft:#fcefeb; --bad-line:#f4cdc3;
+    --stop:#c3841a; --stop-soft:#fbf3e3; --stop-line:#f1ddb3;
+    --skip:#b9b6ae;
+    --num:"Bahnschrift","DIN Alternate","SF Pro Display","Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0}
+  body{
+    width:1600px;height:1040px;overflow:hidden;display:flex;flex-direction:column;
+    background:var(--paper);color:var(--ink);
+    font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .num{font-family:var(--num);font-variant-numeric:tabular-nums}
+
+  /* ============ 顶部极简导航条（替代旧灰蓝条） ============ */
+  .topbar{
+    height:42px;flex:none;padding:0 24px;
+    display:flex;align-items:center;justify-content:space-between;
+    border-bottom:1px solid var(--line);background:var(--paper);font-size:12.5px;color:var(--muted);
+  }
+  .crumb{display:flex;align-items:center;gap:10px}
+  .crumb a{color:var(--body);text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  .crumb i{font-style:normal;color:var(--faint)}
+  .crumb b{color:var(--ink);font-weight:600}
+  .top-right{display:flex;align-items:center;gap:18px}
+  .top-link{color:var(--body);text-decoration:none;display:inline-flex;align-items:center;gap:5px;font-weight:500}
+
+  /* ============ 工作区主体：左栏 + 主区 ============ */
+  .shell{flex:1;min-height:0;display:flex}
+
+  /* 侧栏（同源暖纸质感） */
+  .side{
+    width:228px;flex:none;padding:20px 12px 16px;
+    display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--paper);
+  }
+  .brand{display:flex;align-items:center;gap:10px;padding:0 8px 22px}
+  .logo{
+    width:32px;height:32px;border-radius:9px;background:var(--ink);
+    display:grid;place-items:center;color:#fff;position:relative;
+  }
+  .logo svg{width:17px;height:17px;stroke:#fff;fill:none;stroke-width:1.7}
+  .brand b{font-size:14.5px;display:block;letter-spacing:-.2px}
+  .brand small{font:500 9.5px var(--num);color:var(--faint);letter-spacing:1.6px}
+
+  .s-lbl{font-size:11px;color:var(--faint);padding:6px 10px 6px;letter-spacing:.6px}
+  .nav{
+    display:flex;align-items:center;gap:10px;height:36px;padding:0 11px;border-radius:9px;
+    font-size:13.5px;color:var(--body);margin-bottom:2px;
+  }
+  .nav svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;flex-shrink:0}
+  .nav.on{
+    background:#fff;color:var(--ink);font-weight:600;
+    box-shadow:0 0 0 1px var(--line),0 1px 2px #0000000a;
+  }
+  .nav .cnt{margin-left:auto;font:500 11.5px var(--num);color:var(--faint)}
+  .nav.on .cnt{color:var(--ink)}
+
+  .s-div{height:1px;background:var(--line);margin:14px 10px}
+  .s-quick{
+    display:flex;align-items:center;justify-content:space-between;height:32px;padding:0 10px;
+    border-radius:8px;font-size:12.5px;color:var(--muted);
+  }
+  .s-quick span:last-child{font:400 11px var(--num);color:var(--faint)}
+
+  .s-note{
+    margin-top:auto;padding:13px 12px;border-radius:12px;
+    background:#eeede7;border:1px solid var(--line);font-size:11.5px;color:var(--muted);line-height:1.6;
+  }
+  .s-note b{display:flex;align-items:center;gap:6px;color:var(--body);font-size:12px;margin-bottom:4px}
+  .s-note b i{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+
+  /* ============ 主区域 ============ */
+  main{flex:1;min-width:0;padding:22px 28px 22px;display:flex;flex-direction:column}
+
+  /* 页头：大号数字锚点 */
+  .head{display:flex;align-items:flex-end;gap:18px}
+  .hero-n{font:300 76px/0.8 var(--num);letter-spacing:-3px;font-stretch:90%;color:var(--ink)}
+  .hero-meta{padding-bottom:2px}
+  .hero-meta h1{font-size:20px;font-weight:600;letter-spacing:.4px;display:flex;align-items:baseline;gap:9px}
+  .hero-meta h1 span{font:400 15px var(--num);color:var(--muted);letter-spacing:0}
+  .hero-meta p{font-size:12.5px;color:var(--muted);margin-top:7px}
+
+  .tools{margin-left:auto;display:flex;align-items:center;gap:9px;padding-bottom:2px}
+  .search{
+    width:248px;height:34px;padding:0 12px;border:1px solid var(--line);border-radius:10px;
+    background:#fff;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--faint);
+  }
+  .search svg{width:14px;height:14px;stroke:var(--faint);fill:none;stroke-width:1.8;flex-shrink:0}
+  .seg{display:flex;padding:3px;border-radius:11px;background:#e9e7e1}
+  .seg span{height:28px;padding:0 13px;display:grid;place-items:center;border-radius:8px;font-size:12.5px;color:var(--muted)}
+  .seg span.on{background:var(--ink);color:#fff;font-weight:600}
+  .ic-btn{
+    width:34px;height:34px;border:1px solid var(--line);border-radius:10px;background:#fff;
+    display:grid;place-items:center;color:var(--body);
+  }
+  .ic-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+  .pri-btn{
+    height:34px;padding:0 16px;border-radius:10px;background:var(--ink);color:#fff;
+    font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px;
+  }
+
+  /* 读数条 */
+  .stats{display:flex;align-items:center;margin:18px 0 16px;padding-top:13px;border-top:1px solid var(--line)}
+  .st{display:flex;align-items:baseline;gap:8px;padding-right:22px;margin-right:22px;border-right:1px solid var(--line)}
+  .st:last-of-type{border-right:none}
+  .st label{font-size:12px;color:var(--muted)}
+  .st b{font:400 22px var(--num);letter-spacing:-.5px;color:var(--ink)}
+  .st b small{font-size:12.5px;color:var(--muted);margin-left:1px}
+  .st.acc b{color:var(--acc)}
+  .st.bad b{color:var(--bad)}
+  .st.stop b{color:var(--stop)}
+
+  .live-bar{margin-left:auto;display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--muted)}
+  .pulse{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px var(--acc-soft)}
+  .live-bar strong{color:var(--ink);font-weight:600}
+  .live-bar b{font:500 13.5px var(--num);color:var(--acc)}
+  .live-bar .go{color:var(--acc);font-size:12px;margin-left:4px}
+
+  /* 双栏主体 */
+  .body{flex:1;min-height:0;display:flex;gap:16px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 24px 48px -36px #2a261a40}
+
+  /* 原子状态 */
+  .dt{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  .dt.bad{background:var(--bad)} .dt.acc{background:var(--acc)} .dt.stop{background:var(--stop);border-radius:1.5px} .dt.skip{background:var(--skip)}
+  .pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:1px 8px;border-radius:999px;line-height:18px;white-space:nowrap}
+  .pill.ok{color:var(--ok);background:var(--ok-soft)}
+  .pill.bad{color:var(--bad);background:var(--bad-soft);border:1px solid var(--bad-line)}
+  .pill.acc{color:var(--acc);background:var(--acc-soft)}
+  .pill.stop{color:var(--stop);background:var(--stop-soft);border:1px solid var(--stop-line)}
+  .pill.skip{color:var(--muted);background:#f1efea}
+
+  /* ============ 左侧：巡检任务流水卡 ============ */
+  .list-card{flex:1;min-width:0;display:flex;flex-direction:column}
+  .l-bar{
+    height:46px;padding:0 18px;border-bottom:1px solid var(--line);background:var(--subtle);
+    display:flex;align-items:center;gap:7px;flex-shrink:0;
+  }
+  .tab{
+    height:28px;padding:0 12px;border-radius:8px;display:inline-flex;align-items:center;gap:6px;
+    font-size:12.5px;color:var(--muted);
+  }
+  .tab.on{background:var(--ink);color:#fff;font-weight:600}
+  .tab .c{font:500 11px var(--num);padding:0 5px;border-radius:999px;background:#eceae4;color:var(--body)}
+  .tab.on .c{background:#ffffff24;color:#fff}
+  .tab.bad .c{background:var(--bad-soft);color:var(--bad)}
+  .tab.acc .c{background:var(--acc-soft);color:var(--acc)}
+  .l-note{margin-left:auto;font-size:11.5px;color:var(--faint)}
+
+  .col-hd{
+    height:34px;padding:0 24px 0 22px;border-bottom:1px solid var(--hair);background:#fff;
+    display:grid;grid-template-columns:86px 1fr 224px 104px;align-items:center;gap:14px;
+    font-size:11px;color:var(--faint);letter-spacing:.6px;
+  }
+  .col-hd span:last-child{text-align:right}
+
+  .rows{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .row{
+    position:relative;display:grid;grid-template-columns:86px 1fr 224px 104px;
+    align-items:center;gap:14px;flex:1;padding:10px 24px 10px 22px;
+    border-bottom:1px solid var(--hair);background:#fff;
+  }
+  .row:last-child{border-bottom:none}
+  .row:before{content:"";position:absolute;left:0;top:11px;bottom:11px;width:3px;border-radius:0 3px 3px 0;background:var(--ok)}
+  .row.acc{background:linear-gradient(90deg,#f5f6fe 0,#fff 55%)}
+  .row.acc:before{background:var(--acc)}
+  .row.bad{background:#fffaf8}
+  .row.bad:before{background:var(--bad)}
+  .row.stop{background:#fefbf4}
+  .row.stop:before{background:var(--stop)}
+  .row.sel{background:linear-gradient(90deg,#fcece7 0,#fdf6f4 100%);box-shadow:inset 0 0 0 1px var(--bad-line)}
+  .row.sel:after{content:"›";position:absolute;right:8px;color:var(--bad);font-size:16px;font-weight:600}
+
+  .rtm{display:flex;flex-direction:column;gap:2px}
+  .rtm b{font:300 22px/1 var(--num);letter-spacing:-.6px;color:var(--ink)}
+  .row.acc .rtm b{color:var(--acc);font-weight:400}
+  .row.bad .rtm b{color:var(--bad);font-weight:400}
+  .row.stop .rtm b{color:#9a6510}
+  .rtm small{font:400 11px var(--num);color:var(--faint)}
+
+  .rid{min-width:0;display:flex;flex-direction:column;gap:4px}
+  .rid .top{display:flex;align-items:center;gap:8px;min-width:0}
+  .rid b{font-size:13.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .src{
+    font-size:10.5px;font-weight:500;padding:1px 6px;border-radius:5px;
+    border:1px solid var(--line);background:var(--subtle);color:var(--muted);white-space:nowrap;
+  }
+  .src.off{background:#f3f1ec;border-color:#e2dfd7;color:var(--body)}
+  .rid .sub{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rid .sub .dot-s{color:#d0cdc5}
+
+  /* 健康比例条 / 实时进度条 */
+  .health{display:flex;flex-direction:column;gap:5px}
+  .hbar{height:7px;border-radius:4px;background:#efece6;overflow:hidden;display:flex;gap:1.5px}
+  .hbar i{display:block;height:100%}
+  .hbar i.ok{background:var(--ok);opacity:.82}
+  .hbar i.bad{background:var(--bad)}
+  .hbar i.acc{background:var(--acc)}
+  .hbar i.skip{background:var(--skip)}
+  .hbar i.stop{background:var(--stop)}
+  .hmeta{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+  .hmeta b{font-weight:600;color:var(--ink)}
+  .hmeta .ebad{color:var(--bad);font-weight:600}
+  .hmeta .eacc{color:var(--acc);font-weight:600}
+  .hmeta .estop{color:#9a6510;font-weight:600}
+
+  .ract{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+  .ract .go{font-size:11.5px;color:var(--muted)}
+  .row.sel .ract .go{color:var(--bad);font-weight:600}
+  .row.acc .ract .go{color:var(--acc);font-weight:600}
+
+  .l-foot{
+    height:38px;padding:0 18px;border-top:1px solid var(--line);background:var(--subtle);
+    display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted);flex-shrink:0;
+  }
+  .lg{display:flex;align-items:center;gap:15px}
+  .lg span{display:inline-flex;align-items:center;gap:5px}
+
+  /* ============ 右侧：巡检凭单（356px） ============ */
+  .ins{width:356px;flex:none;display:flex;flex-direction:column}
+  .ih{padding:18px 20px 15px;border-bottom:1px solid var(--hair)}
+  .ih-top{display:flex;align-items:center;justify-content:space-between}
+  .ih-id{font:400 11px var(--num);color:var(--faint)}
+  .ih h2{font-size:18.5px;font-weight:600;margin-top:9px;letter-spacing:.1px}
+  .ih-main{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
+  .ih-tm{font:300 44px/0.82 var(--num);letter-spacing:-1.6px;color:var(--bad)}
+  .ih-sub{font-size:11.5px;color:var(--muted);padding-bottom:1px}
+  .ih-sub strong{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+  .ring{margin-left:auto;position:relative;width:54px;height:54px;flex-shrink:0}
+  .ring svg{transform:rotate(-90deg)}
+  .ring div{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+  .ring b{font:500 13px var(--num);color:var(--ink)}
+  .ring small{font-size:9px;color:var(--faint);margin-top:2px}
+
+  .k3{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--hair)}
+  .k3 div{padding:11px 10px;text-align:center;border-right:1px solid var(--hair)}
+  .k3 div:last-child{border-right:none}
+  .k3 b{display:block;font:400 22px var(--num);color:var(--ink)}
+  .k3 .bad b{color:var(--bad)}
+  .k3 .ok b{color:var(--ok)}
+  .k3 span{font-size:11px;color:var(--muted)}
+
+  .blk{padding:13px 20px;border-bottom:1px solid var(--hair)}
+  .sec{font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+  .sec b{font:500 12.5px var(--num);color:var(--ink)}
+
+  /* 设备状态微矩阵（16 台） */
+  .dgrid{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:9px}
+  .dcell{height:16px;border-radius:4px;background:var(--ok);opacity:.82}
+  .dcell.bad{background:var(--bad);opacity:1;box-shadow:0 0 0 1.2px #fff,0 0 0 2.4px var(--bad)}
+  .dcell.skip{background:#e4e1d9;opacity:1}
+
+  .kv{display:grid;grid-template-columns:60px 1fr;row-gap:6px;font-size:12px}
+  .kv span{color:var(--muted)} .kv em{font-style:normal;color:var(--body)}
+
+  .anoms{margin-top:9px;display:flex;flex-direction:column;gap:8px}
+  .anom{padding:9px 11px;border-radius:0 8px 8px 0;border-left:2.5px solid var(--bad);background:#fcf6f4}
+  .anom .ah{display:flex;align-items:baseline;justify-content:space-between}
+  .anom b{font:600 12.5px var(--num);color:var(--ink)}
+  .anom code{font:400 11px var(--num);color:var(--muted)}
+  .anom p{font-size:11.5px;color:#8f2b17;margin-top:3px;line-height:1.45}
+
+  .ins-ft{margin-top:auto;padding:13px 20px 16px;border-top:1px solid var(--hair);display:flex;flex-direction:column;gap:9px}
+  .acts{display:flex;gap:8px}
+  .btn{
+    flex:1;height:34px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+    font-size:12.5px;border:1px solid var(--line);background:#fff;color:var(--body);
+  }
+  .btn.pri{background:var(--ink);border-color:var(--ink);color:#fff;font-weight:600}
+  .ft-link{text-align:center;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="crumb">
+      <a href="#">← 工作台</a><i>/</i><b>网络巡检</b>
+    </div>
+    <div class="top-right">
+      <span style="color:var(--faint);font-size:12px">结果与报告模板 · <span class="num">patrol-v1.docx</span></span>
+      <a class="top-link" href="#">知识问答 →</a>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="side">
+      <div class="brand">
+        <div class="logo">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 4v4M12 12l5.5-4"/></svg>
+        </div>
+        <div><b>网络巡检</b><small>INSPECTION</small></div>
+      </div>
+
+      <div class="s-lbl">巡检工作区</div>
+      <div class="nav on">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 13h5l1.5 2.5h4L15.5 13h5"/></svg>
+        全部任务<span class="cnt">40</span>
+      </div>
+      <div class="nav">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+        在线巡检<span class="cnt">24</span>
+      </div>
+      <div class="nav">
+        <svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20.5v-15.5A1.5 1.5 0 0 1 6 3.5Z"/><path d="M14 3.5v4h4M8.5 12h7M8.5 16h5"/></svg>
+        离线巡检<span class="cnt">16</span>
+      </div>
+
+      <div class="s-div"></div>
+      <div class="s-lbl">关联入口</div>
+      <div class="s-quick"><span>定时巡检日程</span><span>→</span></div>
+      <div class="s-quick"><span>规则与检查项</span><span>38 项</span></div>
+      <div class="s-quick"><span>设备资产清单</span><span>71 台</span></div>
+
+      <div class="s-note">
+        <b><i></i>从采集到结论</b>
+        在线与离线共用同一结果模型与 Word 模板，每项异常均可直接溯源至原始回包。
+      </div>
+    </aside>
+
+    <main>
+      <header class="head">
+        <div class="hero-n num">40</div>
+        <div class="hero-meta">
+          <h1>巡检任务 <span>最近 40 项</span></h1>
+          <p>汇总在线设备采集与离线文件分析，核对检查项结论、覆盖范围与原始证据 · 北京时间 UTC+8</p>
+        </div>
+        <div class="tools">
+          <div class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            搜索范围、任务或工单…
+          </div>
+          <div class="seg"><span class="on">全部</span><span>在线</span><span>离线</span></div>
+          <div class="ic-btn" title="刷新">
+            <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 9"/><path d="M20 4v5h-5"/></svg>
+          </div>
+          <div class="pri-btn">＋ 新建巡检</div>
+        </div>
+      </header>
+
+      <div class="stats">
+        <div class="st"><label>最近任务</label><b>40<small> 项</small></b></div>
+        <div class="st acc"><label>进行中</label><b>1</b></div>
+        <div class="st bad"><label>存在异常</label><b>5</b></div>
+        <div class="st stop"><label>待处理</label><b>3</b></div>
+        <div class="st"><label>平均覆盖率</label><b>96.4<small>%</small></b></div>
+        <div class="live-bar">
+          <i class="pulse"></i>
+          <span>正在采集</span>
+          <strong>分支机构接入组</strong>
+          <b>34 / 48 台</b>
+          <span class="go">查看进度 →</span>
+        </div>
+      </div>
+
+      <div class="body">
+        <!-- 左侧：巡检任务流水 -->
+        <section class="panel list-card">
+          <div class="l-bar">
+            <span class="tab on">全部<span class="c">40</span></span>
+            <span class="tab bad"><i class="dt bad"></i>存在异常<span class="c">5</span></span>
+            <span class="tab acc"><i class="dt acc"></i>进行中<span class="c">1</span></span>
+            <span class="tab">待处理<span class="c">3</span></span>
+            <span class="tab">全部正常<span class="c">31</span></span>
+            <span class="l-note">在线、离线各取最近 20 项</span>
+          </div>
+
+          <div class="col-hd">
+            <span>发起时刻</span>
+            <span>任务 · 范围与来源</span>
+            <span>覆盖与结论</span>
+            <span>状态</span>
+          </div>
+
+          <div class="rows">
+            <!-- 1. 进行中 -->
+            <div class="row acc">
+              <div class="rtm"><b>23:35</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>分支机构接入组例行巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>48 台设备</span><span class="dot-s">·</span><span>手动发起 · 李静</span><span class="dot-s">·</span><span>已耗时 1 分 42 秒</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="acc" style="flex:34"></i><i style="flex:14"></i></div>
+                <div class="hmeta"><span class="eacc">采集中 34 / 48 台</span><span class="num">71%</span></div>
+              </div>
+              <div class="ract"><span class="pill acc"><i class="dt acc"></i>进行中</span><span class="go">停止 / 追踪 →</span></div>
+            </div>
+
+            <!-- 2. 选中行：完成但存在异常 -->
+            <div class="row bad sel">
+              <div class="rtm"><b>22:00</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>核心交换机与 DMZ 区巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>16 台设备</span><span class="dot-s">·</span><span>定时触发 · 王东</span><span class="dot-s">·</span><span>耗时 4 分 18 秒</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:13"></i><i class="bad" style="flex:2"></i><i class="skip" style="flex:1"></i></div>
+                <div class="hmeta"><span><b class="ebad">2 台异常</b> · 13 正常 · 1 未覆盖</span><span class="num">94%</span></div>
+              </div>
+              <div class="ract"><span class="pill bad">存在异常</span><span class="go">查看结果</span></div>
+            </div>
+
+            <!-- 3. 离线完成·全部正常 -->
+            <div class="row">
+              <div class="rtm"><b>16:20</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>华东机房 11 月双周期对比</b><span class="src off">离线 · 双周期</span></div>
+                <div class="sub"><span>24 台设备 · 72 份采集文件</span><span class="dot-s">·</span><span>张伟上传</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:24"></i></div>
+                <div class="hmeta"><span>24 台全部正常 · 较上周期无新增异常</span><span class="num">100%</span></div>
+              </div>
+              <div class="ract"><span class="pill ok">全部正常</span><span class="go">查看结果 →</span></div>
+            </div>
+
+            <!-- 4. 离线待处理 -->
+            <div class="row stop">
+              <div class="rtm"><b>14:05</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>城域出口割接前离线归档</b><span class="src off">离线文件</span></div>
+                <div class="sub"><span>12 台设备 · 28 份采集文件</span><span class="dot-s">·</span><span>王东上传</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:10"></i><i class="stop" style="flex:2"></i></div>
+                <div class="hmeta"><span class="estop">2 份文件待确认设备映射</span><span class="num">预检中</span></div>
+              </div>
+              <div class="ract"><span class="pill stop">待处理</span><span class="go">继续处理 →</span></div>
+            </div>
+
+            <!-- 5. 昨天·定时在线完成正常 -->
+            <div class="row">
+              <div class="rtm"><b>09:00</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>防火墙策略例行巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>3 台设备 · USG 系列</span><span class="dot-s">·</span><span>定时触发 · 张伟</span><span class="dot-s">·</span><span>耗时 2 分 05 秒</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:3"></i></div>
+                <div class="hmeta"><span>3 台全部正常 · 18 项规则已覆盖</span><span class="num">100%</span></div>
+              </div>
+              <div class="ract"><span class="pill ok">全部正常</span><span class="go">查看结果 →</span></div>
+            </div>
+
+            <!-- 6. 昨天·存在异常 -->
+            <div class="row bad">
+              <div class="rtm"><b>02:00</b><small>今天</small></div>
+              <div class="rid">
+                <div class="top"><b>实验网 YunShan 设备巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>3 台设备 · AR-1 / USG-1 / CE-1</span><span class="dot-s">·</span><span>定时触发 · admin</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:2"></i><i class="bad" style="flex:1"></i></div>
+                <div class="hmeta"><span><b class="ebad">1 台采集失败</b> · 2 正常</span><span class="num">67%</span></div>
+              </div>
+              <div class="ract"><span class="pill bad">存在异常</span><span class="go">查看结果</span></div>
+            </div>
+
+            <!-- 7. 昨天·离线完成 -->
+            <div class="row">
+              <div class="rtm"><b>21:15</b><small>12/02</small></div>
+              <div class="rid">
+                <div class="top"><b>数据中心出口设备月度巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>6 台设备</span><span class="dot-s">·</span><span>定时触发 · 王东</span><span class="dot-s">·</span><span>耗时 5 分 12 秒</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:6"></i></div>
+                <div class="hmeta"><span>6 台全部正常 · 覆盖完整</span><span class="num">100%</span></div>
+              </div>
+              <div class="ract"><span class="pill ok">全部正常</span><span class="go">查看结果 →</span></div>
+            </div>
+
+            <!-- 8. 12/02 离线单周期 -->
+            <div class="row">
+              <div class="rtm"><b>15:40</b><small>12/02</small></div>
+              <div class="rid">
+                <div class="top"><b>南区汇聚交换机离线巡检</b><span class="src off">离线文件</span></div>
+                <div class="sub"><span>18 台设备 · 54 份采集文件</span><span class="dot-s">·</span><span>李静上传</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:17"></i><i class="skip" style="flex:1"></i></div>
+                <div class="hmeta"><span>17 正常 · 1 项规则缺少原始文件</span><span class="num">94%</span></div>
+              </div>
+              <div class="ract"><span class="pill ok">执行完成</span><span class="go">查看结果 →</span></div>
+            </div>
+
+            <!-- 9. 12/01 例行巡检 -->
+            <div class="row">
+              <div class="rtm"><b>09:00</b><small>12/01</small></div>
+              <div class="rid">
+                <div class="top"><b>城域骨干网 OSPF 专项巡检</b><span class="src">在线采集</span></div>
+                <div class="sub"><span>10 台设备 · 核心路由层</span><span class="dot-s">·</span><span>手动发起 · 张伟</span><span class="dot-s">·</span><span>耗时 3 分 22 秒</span></div>
+              </div>
+              <div class="health">
+                <div class="hbar"><i class="ok" style="flex:10"></i></div>
+                <div class="hmeta"><span>10 台全部正常 · 路由收敛一致</span><span class="num">100%</span></div>
+              </div>
+              <div class="ract"><span class="pill ok">全部正常</span><span class="go">查看结果 →</span></div>
+            </div>
+          </div>
+
+          <div class="l-foot">
+            <div class="lg">
+              <span><i class="dt"></i>正常</span>
+              <span><i class="dt bad"></i>存在异常</span>
+              <span><i class="dt acc"></i>进行中</span>
+              <span><i class="dt stop"></i>待处理</span>
+              <span><i class="dt skip"></i>未覆盖</span>
+            </div>
+            <span>执行完成不等于设备健康，请结合覆盖范围与异常证据判断</span>
+          </div>
+        </section>
+
+        <!-- 右侧：巡检凭单（356px） -->
+        <aside class="panel ins">
+          <div class="ih">
+            <div class="ih-top">
+              <span class="pill bad"><i class="dt bad"></i>存在异常</span>
+              <span class="ih-id num">在线采集 · #4530…86ba</span>
+            </div>
+            <h2>核心交换机与 DMZ 区巡检</h2>
+            <div class="ih-main">
+              <span class="ih-tm num">22:00</span>
+              <div class="ih-sub">
+                <strong>今天</strong>
+                <span>12 月 3 日 · 耗时 4m 18s</span>
+              </div>
+              <div class="ring">
+                <svg width="54" height="54" viewBox="0 0 54 54">
+                  <circle cx="27" cy="27" r="22.5" fill="none" stroke="#efece6" stroke-width="4"/>
+                  <circle cx="27" cy="27" r="22.5" fill="none" stroke="var(--ink)" stroke-width="4" stroke-linecap="round" stroke-dasharray="132.9 141.4"/>
+                </svg>
+                <div><b>94%</b><small>覆盖</small></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="k3">
+            <div class="ok"><b class="num">13</b><span>正常设备</span></div>
+            <div class="bad"><b class="num">2</b><span>异常设备</span></div>
+            <div><b class="num">16</b><span>巡检范围</span></div>
+          </div>
+
+          <div class="blk">
+            <div class="sec"><span>设备结论总览 · 16 台</span><span class="num">1 未覆盖</span></div>
+            <div class="dgrid" id="dgrid"></div>
+          </div>
+
+          <div class="blk">
+            <div class="kv">
+              <span>数据来源</span><em>在线设备采集（定时触发 · 王东）</em>
+              <span>检查规则</span><em>38 项规则 · 1 项未覆盖</em>
+              <span>任务编号</span><em class="num" style="color:var(--muted)">patrol-batch-45301b3f…86ba</em>
+            </div>
+          </div>
+
+          <div class="blk" style="border-bottom:none">
+            <div class="sec"><span>异常项摘要</span><span style="color:var(--bad);font-weight:600">共 3 项异常</span></div>
+            <div class="anoms">
+              <div class="anom">
+                <div class="ah"><b>USG-1</b><code>192.168.79.12</code></div>
+                <p>OSPF 邻居状态异常；管理口 SSH 会话超阈值（2 项）</p>
+              </div>
+              <div class="anom">
+                <div class="ah"><b>CE-1</b><code>192.168.79.13</code></div>
+                <p>上联 Eth-Trunk1 成员端口状态异常（1 项异常）</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="ins-ft">
+            <div class="acts">
+              <span class="btn">导出 Word 报告</span>
+              <span class="btn pri">打开巡检结果 →</span>
+            </div>
+            <div class="ft-link">核对原始回包与覆盖证据 →</div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+<script>
+const dg = document.getElementById('dgrid');
+// 13 正常 + 2 异常 + 1 未覆盖
+const states = [
+  'ok','ok','ok','ok','ok','ok','ok','ok',
+  'ok','ok','ok','ok','ok','bad','bad','skip'
+];
+states.forEach(s => {
+  const el = document.createElement('span');
+  el.className = 'dcell' + (s === 'ok' ? '' : ' ' + s);
+  dg.appendChild(el);
+});
+</script>
+</body>
+</html>

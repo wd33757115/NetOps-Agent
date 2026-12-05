@@ -7,9 +7,32 @@ def load_detail_source(job_id, *, owner_id=None, is_admin=False):
     """Authorize and load period IDs without building a health report or CLI preview."""
     from sqlalchemy.orm import load_only
 
-    from src.infrastructure.db.models import OfflinePatrolJobRecord, OfflinePatrolPeriodRecord
+    from src.infrastructure.db.models import (
+        OfflinePatrolJobRecord,
+        OfflinePatrolPeriodRecord,
+        PatrolBatchRecord,
+    )
     from src.infrastructure.db.postgres import get_db_session
     from src.platform.evidence.offline_jobs import OfflinePatrolJobService
+
+    from .batch_report import batch_snapshot_run_ids, is_batch
+
+    if is_batch(job_id):
+        with get_db_session() as db:
+            batch = db.get(PatrolBatchRecord, job_id)
+            if batch is None:
+                raise KeyError(job_id)
+            observed_at = batch.dispatch_completed_at or batch.created_at
+        run_ids = batch_snapshot_run_ids(job_id)
+        if not run_ids:
+            raise ValueError("巡检批次尚未产生采集数据，不能导出详细数据")
+        return {
+            "collection_mode": "online",
+            "periods": [
+                {"role": "current", "observed_at": observed_at, "patrol_run_id": rid}
+                for rid in run_ids
+            ],
+        }
 
     with get_db_session() as db:
         job = (
@@ -58,7 +81,10 @@ def load_detail_data(source):
         raise ValueError("任务缺少采集周期，不能导出详细数据")
     if "current" not in run_roles.values() or set(run_roles.values()) - {"baseline", "current"}:
         raise ValueError("任务缺少有效的本期采集范围")
-    if len(run_roles) != len(periods) or len(set(run_roles.values())) != len(periods):
+    is_online = source.get("collection_mode") == "online"
+    if len(run_roles) != len(periods) or (
+        not is_online and len(set(run_roles.values())) != len(periods)
+    ):
         raise ValueError("采集周期不唯一，不能可靠比较详细数据")
     with get_db_session() as db:
         snapshots = [

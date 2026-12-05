@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 
 from src.platform.inventory import api as inventory
 
-from . import batch_api, patrol_api, patrol_offline_api, patrol_reports_api
+from . import batch_api, patrol_offline_api, patrol_reports_api
 from .access import app_user
 from .diagnostics import router as diagnosis_router
 
@@ -12,7 +12,6 @@ router = APIRouter(dependencies=[Depends(app_user)])
 router.include_router(diagnosis_router, prefix="/diagnosis")
 router.include_router(patrol_offline_api.router, prefix="/patrol/offline-jobs")
 for source, old, new in (
-    (patrol_api.router, "/api/v1/patrol", "/patrol"),
     (patrol_reports_api.router, "/api/v1/patrol", "/patrol"),
     (batch_api.router, "/api/v1/workflows/runs/patrol-batches", "/batches"),
     (inventory.router, "/api/v1/devices", "/devices"),

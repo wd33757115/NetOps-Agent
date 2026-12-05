@@ -3,14 +3,25 @@
 from datetime import datetime
 from ipaddress import ip_address
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import or_, select
+from sqlalchemy.orm import load_only
 
-from src.infrastructure.db.models import CommandSnapshot, NetworkEventRecord, PatrolRun
+from src.auth.models import CurrentUser
+from src.infrastructure.db.models import (
+    CommandSnapshot,
+    NetworkEventOccurrenceRecord,
+    NetworkEventRecord,
+    OfflinePatrolJobRecord,
+    OfflinePatrolPeriodRecord,
+    PatrolRun,
+)
 from src.infrastructure.db.postgres import get_db_session
 from src.platform.inventory.facts import search_devices
 from src.platform.tools.registry import Tool
+
+from .access import app_user, redact_sensitive_cli
 
 
 class Page(BaseModel):
@@ -72,13 +83,35 @@ def window(statement, column, body):
     return statement
 
 
-def devices(body):
+def _visible_run_filter(user: CurrentUser | None):
+    """Non-admins may read shared online runs and only their own offline patrol runs."""
+    if user is None or user.is_admin():
+        return None
+    owned_offline = (
+        select(OfflinePatrolPeriodRecord.patrol_run_id)
+        .join(
+            OfflinePatrolJobRecord,
+            OfflinePatrolJobRecord.id == OfflinePatrolPeriodRecord.job_id,
+        )
+        .where(
+            OfflinePatrolPeriodRecord.patrol_run_id == PatrolRun.id,
+            OfflinePatrolJobRecord.owner_id == str(user.user_id),
+        )
+        .exists()
+    )
+    return or_(
+        PatrolRun.source != "offline_import",
+        owned_offline,
+    )
+
+
+def devices(body, user: CurrentUser | None = None):
     result = search_devices(body.query, limit=body.limit, offset=body.offset)
     result["items"] = [{k: iso(v) for k, v in row.items()} for row in result["items"]]
     return result
 
 
-def runs(body):
+def runs(body, user: CurrentUser | None = None):
     fields = (
         "id",
         "mode",
@@ -96,6 +129,9 @@ def runs(body):
         "command_count",
     )
     statement = select(*(getattr(PatrolRun, key) for key in fields))
+    visibility = _visible_run_filter(user)
+    if visibility is not None:
+        statement = statement.where(visibility)
     if body.device_id:
         statement = statement.where(
             select(CommandSnapshot.id)
@@ -117,13 +153,13 @@ def runs(body):
     return result
 
 
-def events(body):
+def events(body, user: CurrentUser | None = None):
     fields = (
         "id",
         "device_id",
         "run_id",
+        "last_seen_run_id",
         "event_type",
-        "severity",
         "entity_type",
         "entity_key",
         "status",
@@ -133,10 +169,57 @@ def events(body):
         "source_change_id",
     )
     statement = select(*(getattr(NetworkEventRecord, key) for key in fields))
+    if user is not None and not user.is_admin():
+        owned_offline_event = (
+            select(OfflinePatrolPeriodRecord.patrol_run_id)
+            .join(
+                OfflinePatrolJobRecord,
+                OfflinePatrolJobRecord.id == OfflinePatrolPeriodRecord.job_id,
+            )
+            .where(
+                OfflinePatrolPeriodRecord.patrol_run_id == NetworkEventRecord.run_id,
+                OfflinePatrolJobRecord.owner_id == str(user.user_id),
+            )
+            .exists()
+        )
+        is_offline_event = (
+            select(PatrolRun.id)
+            .where(
+                PatrolRun.id == NetworkEventRecord.run_id,
+                PatrolRun.source == "offline_import",
+            )
+            .exists()
+        )
+        statement = statement.where(or_(~is_offline_event, owned_offline_event))
     if body.device_id:
-        statement = statement.where(NetworkEventRecord.device_id == body.device_id)
+        matched_device_ids = select(CommandSnapshot.device_id).where(
+            or_(
+                CommandSnapshot.device_id == body.device_id,
+                CommandSnapshot.inventory_device_id == body.device_id,
+            )
+        )
+        statement = statement.where(
+            or_(
+                NetworkEventRecord.device_id == body.device_id,
+                NetworkEventRecord.device_id.in_(matched_device_ids),
+            )
+        )
     if body.run_id:
-        statement = statement.where(NetworkEventRecord.run_id == body.run_id)
+        occ_match = (
+            select(NetworkEventOccurrenceRecord.id)
+            .where(
+                NetworkEventOccurrenceRecord.event_id == NetworkEventRecord.id,
+                NetworkEventOccurrenceRecord.run_id == body.run_id,
+            )
+            .exists()
+        )
+        statement = statement.where(
+            or_(
+                NetworkEventRecord.run_id == body.run_id,
+                NetworkEventRecord.last_seen_run_id == body.run_id,
+                occ_match,
+            )
+        )
     statement = window(statement, NetworkEventRecord.last_seen_at, body)
     with get_db_session() as session:
         result = page(
@@ -148,7 +231,7 @@ def events(body):
     return result
 
 
-def snapshots(body):
+def snapshots(body, user: CurrentUser | None = None):
     fields = (
         "id",
         "run_id",
@@ -164,6 +247,10 @@ def snapshots(body):
         "snapshot_kind",
     )
     statement = select(*(getattr(CommandSnapshot, key) for key in fields))
+    if user is not None and not user.is_admin():
+        statement = statement.join(PatrolRun, PatrolRun.id == CommandSnapshot.run_id).where(
+            _visible_run_filter(user)
+        )
     if body.device_id:
         statement = statement.where(
             or_(
@@ -184,12 +271,43 @@ def snapshots(body):
         )
 
 
-def read_snapshot(body):
+def read_snapshot(body, user: CurrentUser | None = None):
     with get_db_session() as session:
-        row = session.get(CommandSnapshot, body.snapshot_id)
+        row = (
+            session.query(CommandSnapshot)
+            .options(
+                load_only(
+                    CommandSnapshot.id,
+                    CommandSnapshot.run_id,
+                    CommandSnapshot.device_id,
+                    CommandSnapshot.command,
+                    CommandSnapshot.observed_at,
+                    CommandSnapshot.parse_status,
+                    CommandSnapshot.output_status,
+                    CommandSnapshot.raw_text_hash,
+                    CommandSnapshot.raw_text,
+                )
+            )
+            .filter(CommandSnapshot.id == body.snapshot_id)
+            .first()
+        )
         if row is None:
             raise HTTPException(404, "采集证据不存在")
-        text = row.raw_text or ""
+        if user is not None and not user.is_admin():
+            run = session.get(PatrolRun, row.run_id)
+            if run is not None and str(run.source or "") == "offline_import":
+                owner = (
+                    session.query(OfflinePatrolJobRecord.owner_id)
+                    .join(
+                        OfflinePatrolPeriodRecord,
+                        OfflinePatrolPeriodRecord.job_id == OfflinePatrolJobRecord.id,
+                    )
+                    .filter(OfflinePatrolPeriodRecord.patrol_run_id == run.id)
+                    .first()
+                )
+                if owner is None or str(owner[0]) != str(user.user_id):
+                    raise HTTPException(403, "无权访问他人的离线巡检证据")
+        text = redact_sensitive_cli(row.raw_text or "")
         if body.offset > len(text):
             raise HTTPException(422, "分页位置超出证据范围")
         end = min(len(text), body.offset + body.limit)
@@ -206,7 +324,7 @@ def read_snapshot(body):
             "end_offset": end,
             "text": text[body.offset : end],
             "next_offset": end if end < len(text) else None,
-            "meaning": "observed_at 那一刻采集的历史原文，不是设备现在的配置或状态；"
+            "meaning": "observed_at 那一刻采集的历史原文（已脱敏），不是设备现在的配置或状态；"
             "现在是否已变化要与现场对比；缺失或解析失败不能当作正常",
         }
 
@@ -238,22 +356,22 @@ CONTRACTS = [
     ),
     (
         "read_snapshot",
-        "按 snapshot_id 分页读取采集当时的历史原文、来源摘要、采集时间和解析质量；"
+        "按 snapshot_id 分页读取采集当时的历史原文（已脱敏）、来源摘要、采集时间和解析质量；"
         "不是设备现在的状态",
         Snapshot,
         read_snapshot,
     ),
 ]
 TOOLS = [
-    Tool(name, description, model, lambda user, body, fn=fn: fn(body), evidence=True)
+    Tool(name, description, model, lambda user, body, fn=fn: fn(body, user), evidence=True)
     for name, description, model, fn in CONTRACTS
 ]
 router = APIRouter()
 
 
 def endpoint(model, fn):
-    def query(body):
-        return fn(body)
+    def query(body, user: CurrentUser = Depends(app_user)):
+        return fn(body, user)
 
     query.__annotations__["body"] = model
     return query

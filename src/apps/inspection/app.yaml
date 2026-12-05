@@ -1,7 +1,7 @@
 manifest_version: 1
 id: inspection
 name: 网络巡检
-version: 1.4.1
+version: 1.4.16
 platform_api: '>=1.0,<2.0'
 icon: radar
 aliases:
@@ -19,7 +19,6 @@ backend:
   task_names:
   - dispatch_patrol_batch
   - reconcile_patrol_batch_dispatches
-  - reconcile_current_authority_dispatches
   - reconcile_patrol_batch_reports
   - materialize_patrol_batch_report
   - cleanup_expired_patrol_outputs
@@ -49,9 +48,6 @@ backend:
   - name: dispatch
     task: reconcile_patrol_batch_dispatches
     seconds: 15
-  - name: authority
-    task: reconcile_current_authority_dispatches
-    seconds: 30
   - name: reports
     task: reconcile_patrol_batch_reports
     seconds: 60

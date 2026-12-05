@@ -29,7 +29,7 @@ export const defaultLayout = (): DesktopLayout => ({
     col,
     row: 0,
   })),
-  dockAppIds: appRegistry.filter(app => app.enabled && ['patrol', 'patrol-rules'].includes(app.id)).map((app) => app.id),
+  dockAppIds: appRegistry.filter(app => app.enabled && ['inspection', 'rule-governance', 'patrol', 'patrol-rules'].includes(app.id)).map((app) => app.id),
 })
 export function firstFree(nodes: DesktopNode[], columns = 6) {
   for (let index = 0; index < 20000; index++) {

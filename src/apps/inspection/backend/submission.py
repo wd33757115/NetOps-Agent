@@ -38,7 +38,7 @@ def _launch_patrol(payload, *, actor, batch_id, intent):
                 "platform_readiness": platform_readiness,
             },
         )
-    if preview["error_count"] and not preview["rows"]:
+    if (preview["error_count"] and not preview["rows"]) or not preview["rows"]:
         raise HTTPException(
             status_code=400,
             detail={
@@ -46,8 +46,6 @@ def _launch_patrol(payload, *, actor, batch_id, intent):
                 "errors": preview["errors"],
             },
         )
-    if patrol_mode == PRODUCTION_MODE and not preview.get("check_item_mode"):
-        raise HTTPException(409, "生产巡检需要已发布检查项和冻结运行包")
     try:
         result = StartPatrolHandler(
             plan_repository=ExecutionPlanRepository(),

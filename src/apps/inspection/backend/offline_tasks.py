@@ -223,7 +223,12 @@ def dispatch(job_id, execution_key, task_id):
 @celery.task(name="netops.inspection.recover_offline")
 @maintenance
 def recover_offline():
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=35)
+    now = datetime.now(timezone.utc)
+    # 会话级 job_execution_lock 在 Worker 存活期间阻塞；拿到锁且超 2 分钟说明进程已中断。
+    running_cutoff = now - timedelta(minutes=2)
+    queued_cutoff = now - timedelta(minutes=3)
+    preview_redeliver_cutoff = now - timedelta(minutes=3)
+    preview_fail_cutoff = now - timedelta(minutes=15)
     with get_db_session() as db:
         ids = [
             row.id
@@ -242,12 +247,22 @@ def recover_offline():
         try:
             with job_execution_lock(job_id), get_db_session() as db:
                 job = db.query(OfflinePatrolJobRecord).filter_by(id=job_id).with_for_update().one()
-                if job.status == "previewing" and job.celery_task_id:
-                    if job.updated_at.replace(tzinfo=timezone.utc) < datetime.now(
-                        timezone.utc
-                    ) - timedelta(minutes=2):
+                updated_at = (
+                    job.updated_at.replace(tzinfo=timezone.utc)
+                    if job.updated_at and job.updated_at.tzinfo is None
+                    else (job.updated_at or now)
+                )
+                if job.status == "previewing":
+                    if updated_at < preview_fail_cutoff:
+                        job.status = "failed"
+                        job.error_message = "离线预览长时间未响应，已终止，请重试"
+                        job.completed_at = job.updated_at = now
+                        job.progress_json = {**(job.progress_json or {}), "phase": "interrupted"}
+                        interrupted.append(job.id)
+                    elif job.celery_task_id and updated_at < preview_redeliver_cutoff:
                         from .preview_tasks import preview_offline_patrol_job
 
+                        job.updated_at = now
                         preview_offline_patrol_job.apply_async(
                             args=[job.id], task_id=job.celery_task_id, queue="netops.patrol"
                         )
@@ -259,13 +274,13 @@ def recover_offline():
                 ):
                     continue
                 if job.status == "queued":
-                    queued.append((job.id, job.execution_idempotency_key, job.celery_task_id))
-                elif (
-                    job.status == "running" and job.updated_at.replace(tzinfo=timezone.utc) < cutoff
-                ):
+                    if updated_at < queued_cutoff:
+                        job.updated_at = now
+                        queued.append((job.id, job.execution_idempotency_key, job.celery_task_id))
+                elif job.status == "running" and updated_at < running_cutoff:
                     job.status = "failed"
                     job.error_message = "执行已中断，已保留分析证据，请检查后重新执行"
-                    job.completed_at = job.updated_at = datetime.now(timezone.utc)
+                    job.completed_at = job.updated_at = now
                     job.progress_json = {**(job.progress_json or {}), "phase": "interrupted"}
                     interrupted.append(job.id)
         except OfflineJobBusyError:

@@ -140,6 +140,7 @@ class ChangeEventRepository:
         *,
         derived_observations: list[Any] | None = None,
         decisions: list[dict[str, Any]] | None = None,
+        update_current_state: bool = True,
     ) -> int:
         created = 0
         with get_db_session() as db:
@@ -149,7 +150,7 @@ class ChangeEventRepository:
                 StateRepository().save_observations_in_session(
                     db,
                     list(derived_observations),
-                    update_current_state=True,
+                    update_current_state=bool(update_current_state),
                 )
             decision_values = [self._decision_values(decision) for decision in decisions or []]
             for offset in range(0, len(decision_values), 500):
@@ -341,7 +342,7 @@ class ChangeEventRepository:
                 updated += len(rows)
         return updated
 
-    def save_events(self, events: list[Any]) -> int:
+    def save_events(self, events: list[Any], *, enqueue_outbox: bool = True) -> int:
         created = 0
         with get_db_session() as db:
             required_locks = sorted(
@@ -350,7 +351,7 @@ class ChangeEventRepository:
             for event_type, correlation_key in required_locks:
                 self._lock_correlation_identity(db, event_type, correlation_key)
             for event in events:
-                if self._resolve_recovered_event(db, event):
+                if self._resolve_recovered_event(db, event, enqueue_outbox=enqueue_outbox):
                     if event.source_change_id:
                         change = db.get(NetworkChangeRecord, event.source_change_id)
                         if change is not None:
@@ -414,13 +415,14 @@ class ChangeEventRepository:
                         change = db.get(NetworkChangeRecord, event.source_change_id)
                         if change is not None:
                             change.event_status = "event_created"
-                    self._enqueue_event(
-                        db,
-                        event,
-                        event_id=active.id,
-                        occurrence_id=occurrence_id,
-                        publication_kind="recurrence",
-                    )
+                    if enqueue_outbox:
+                        self._enqueue_event(
+                            db,
+                            event,
+                            event_id=active.id,
+                            occurrence_id=occurrence_id,
+                            publication_kind="recurrence",
+                        )
                     continue
                 latest = self._find_latest_event(db, event)
                 observed_at = _datetime(event.occurred_at)
@@ -511,13 +513,14 @@ class ChangeEventRepository:
                 )
                 if occurrence_id is None:
                     raise RuntimeError("opening event occurrence was not persisted")
-                self._enqueue_event(
-                    db,
-                    event,
-                    event_id=event.event_id,
-                    occurrence_id=occurrence_id,
-                    publication_kind="opening",
-                )
+                if enqueue_outbox:
+                    self._enqueue_event(
+                        db,
+                        event,
+                        event_id=event.event_id,
+                        occurrence_id=occurrence_id,
+                        publication_kind="opening",
+                    )
                 if event.source_change_id:
                     change = db.get(NetworkChangeRecord, event.source_change_id)
                     if change is not None:
@@ -808,7 +811,7 @@ class ChangeEventRepository:
         for event_type, correlation_key in sorted(cls._required_event_correlations(event)):
             cls._lock_correlation_identity(db, event_type, correlation_key)
 
-    def _resolve_recovered_event(self, db, event: Any) -> bool:
+    def _resolve_recovered_event(self, db, event: Any, *, enqueue_outbox: bool = True) -> bool:
         rule = dict((event.payload or {}).get("rule") or {})
         recovery = dict(rule.get("recovery") or {})
         target_types = recovery.get("resolves")
@@ -856,18 +859,19 @@ class ChangeEventRepository:
                     },
                 )
                 if occurrence_id is not None:
-                    self._enqueue_event(
-                        db,
-                        event,
-                        event_id=row.id,
-                        occurrence_id=occurrence_id,
-                        publication_kind="recovery",
-                        publication_metadata={
-                            "projection_applied": projection_applied,
-                            "superseded": not projection_applied,
-                            "aggregate_status": ("resolved" if projection_applied else row.status),
-                        },
-                    )
+                    if enqueue_outbox:
+                        self._enqueue_event(
+                            db,
+                            event,
+                            event_id=row.id,
+                            occurrence_id=occurrence_id,
+                            publication_kind="recovery",
+                            publication_metadata={
+                                "projection_applied": projection_applied,
+                                "superseded": not projection_applied,
+                                "aggregate_status": ("resolved" if projection_applied else row.status),
+                            },
+                        )
                     row.occurrence_count = int(row.occurrence_count or 1) + 1
                     if projection_applied:
                         row.latest_change_id = event.source_change_id

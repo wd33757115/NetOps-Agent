@@ -3,7 +3,6 @@
 from datetime import datetime, timedelta, timezone
 
 from src.core.celery_tasks.celery_app import celery
-from src.core.check_items.run_finalizer import CheckItemRunFinalizer
 from src.core.patrol.handlers import (
     BuildEventsHandler,
     DetectChangesHandler,
@@ -46,13 +45,8 @@ def _success(result, phase):
 
 
 def _settle(execution, *, phase, cancelled=False, reason_code=None):
-    return CheckItemRunFinalizer().fail_device(
-        patrol_batch_id=execution["patrol_batch_id"],
-        device_id=execution["device_id"],
-        reason_code="patrol_batch_cancelled" if cancelled else reason_code or f"{phase}_failed",
-        status="cancelled" if cancelled else FAILURE_STATUS.get(phase, "assessment_failed"),
-        evidence_refs=(execution["run_id"], execution["execution_plan_id"]),
-    )
+    del execution, phase, cancelled, reason_code
+    return None
 
 
 @celery.task(
@@ -86,6 +80,9 @@ def execute_online(self, patrol_batch_id, execution_plan_id):
             return run_online(execution, repository, worker_id=self.request.hostname)
     except OnlinePatrolBusyError:
         return {"success": False, "ignored": True, "reason": "execution_busy"}
+    except ValueError as exc:
+        # 应用正在排空时 app_execution_lock() 会拒绝加锁，安全退让由排空逻辑结算
+        return {"success": False, "ignored": True, "reason": "app_draining", "error": str(exc)}
 
 
 def run_online(execution, repository, *, worker_id=None):
@@ -93,43 +90,26 @@ def run_online(execution, repository, *, worker_id=None):
     try:
         actor = authorize_batch(execution["patrol_batch_id"])
         repository.checkpoint(execution, phase, results)
-        if execution.get("replay"):
-            from src.core.check_items.current_authority_replay import (
-                AttestedOfflineCurrentReplayService,
-            )
-
-            collected = _success(
-                AttestedOfflineCurrentReplayService().execute(
+        collected = _success(
+            ExecutePatrolHandler().handle(
+                ExecutePatrolCommand(
                     execution_plan=execution["execution_plan"],
                     execution_plan_id=execution["execution_plan_id"],
-                    snapshot_run_id=execution["run_id"],
+                    patrol_batch_id=execution["patrol_batch_id"],
+                    ticket_id=execution["ticket_id"],
+                    save_baseline=execution["save_baseline"],
+                    task_id=execution["task_id"],
+                    worker_id=worker_id,
                     owner_token=execution["owner_token"],
-                ),
-                phase,
-            )
-        else:
-            collected = _success(
-                ExecutePatrolHandler().handle(
-                    ExecutePatrolCommand(
-                        execution_plan=execution["execution_plan"],
-                        execution_plan_id=execution["execution_plan_id"],
-                        ticket_id=execution["ticket_id"],
-                        save_baseline=execution["save_baseline"],
-                        task_id=execution["task_id"],
-                        worker_id=worker_id,
-                        owner_token=execution["owner_token"],
-                        defer_completion=True,
-                        actor_id=str(getattr(actor, "user_id", "system")),
-                        source_app="inspection",
-                    )
-                ),
-                phase,
-            )
+                    defer_completion=True,
+                    actor_id=str(getattr(actor, "user_id", "system")),
+                    source_app="inspection",
+                )
+            ),
+            phase,
+        )
         if collected.get("snapshot_run_id") != execution["run_id"]:
             raise ValueError("采集结果与已领取的巡检记录不一致")
-        manifest = dict(collected.get("runtime_asset_manifest") or {})
-        if manifest.get("manifest_kind") != "check_item_runtime":
-            raise ValueError("采集结果缺少冻结检查项运行包")
         results[phase] = collected
         phase = "normalization"
         repository.checkpoint(execution, phase, results)
@@ -151,7 +131,7 @@ def run_online(execution, repository, *, worker_id=None):
                     "device_id": execution["device_id"],
                     "use_state_observations": True,
                     "persist": True,
-                    "runtime_asset_manifest": manifest,
+                    "runtime_asset_manifest": None,
                 }
             ),
             phase,
@@ -164,14 +144,13 @@ def run_online(execution, repository, *, worker_id=None):
                     "run_id": execution["run_id"],
                     "device_id": execution["device_id"],
                     "patrol_batch_id": execution["patrol_batch_id"],
-                    "runtime_asset_manifest": manifest,
+                    "runtime_asset_manifest": None,
                     "persist": True,
                     "publish": False,
                 }
             ),
             phase,
         )
-        _success(results[phase].get("check_item_assessment"), "检查项结论")
         repository.checkpoint(execution, "completed", results)
     except OnlinePatrolFencedError:
         return {"success": False, "ignored": True, "reason": "ownership_lost"}
@@ -190,6 +169,8 @@ def run_online(execution, repository, *, worker_id=None):
         else:
             _settle(execution, phase=phase)
     status = repository.finish(execution, results=results, error=error, phase=phase)
+    if not status:
+        return {"success": False, "ignored": True, "reason": "ownership_lost"}
     request_terminal_report(execution["patrol_batch_id"], run_id=execution["run_id"])
     return {
         "success": status == "completed",
@@ -202,7 +183,11 @@ def run_online(execution, repository, *, worker_id=None):
 @celery.task(name="netops.inspection.recover_online")
 @maintenance
 def recover_online():
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=65)
+    now = datetime.now(timezone.utc)
+    # 会话级 execution_lock 在 Worker 存活期间一定阻塞；拿到锁且超过 2 分钟即可安全回收，
+    # 无需等待 65 分钟，也不会误杀慢速运行中的合法 Worker。
+    cutoff = now - timedelta(minutes=2)
+    redeliver_cutoff = now - timedelta(minutes=5)
     with get_db_session() as db:
         missing_run = (
             ~db.query(PatrolRun.id)
@@ -211,9 +196,8 @@ def recover_online():
             )
             .exists()
         )
-        queued = [
-            (target.patrol_batch_id, target.execution_plan_id, target.celery_task_id)
-            for target in db.query(PatrolBatchDeviceRecord)
+        queued_targets = (
+            db.query(PatrolBatchDeviceRecord)
             .join(
                 PatrolBatchRecord,
                 PatrolBatchRecord.patrol_batch_id == PatrolBatchDeviceRecord.patrol_batch_id,
@@ -228,14 +212,21 @@ def recover_online():
                 PatrolBatchRecord.dispatch_status.notin_(["cancelled", "revoked"]),
                 PatrolBatchDeviceRecord.dispatch_status == "dispatched",
                 PatrolBatchDeviceRecord.celery_task_id.is_not(None),
-                PatrolBatchDeviceRecord.updated_at
-                < datetime.now(timezone.utc) - timedelta(minutes=2),
+                PatrolBatchDeviceRecord.updated_at < redeliver_cutoff,
                 missing_run,
             )
             .order_by(PatrolBatchDeviceRecord.updated_at)
             .limit(100)
+            .with_for_update(skip_locked=True)
             .all()
-        ]
+        )
+        queued = []
+        for target in queued_targets:
+            # 刷新 updated_at 作为重投冷却戳，防止正常排队时每分钟无限灌入重复消息
+            target.updated_at = now
+            queued.append(
+                (target.patrol_batch_id, target.execution_plan_id, target.celery_task_id)
+            )
         rows = (
             db.query(PatrolRun)
             .filter(
@@ -254,7 +245,8 @@ def recover_online():
         if not task_id:
             continue
         try:
-            with app_execution_lock(), execution_lock(task_id):
+            # 外层 @maintenance 已持有 app_execution_lock()，这里只获取单任务锁
+            with execution_lock(task_id):
                 with get_db_session() as db:
                     current = db.get(PatrolRun, row["id"])
                     if execution_state(current).get("status") != "running":
@@ -263,12 +255,18 @@ def recover_online():
                     target = (
                         db.query(PatrolBatchDeviceRecord)
                         .filter_by(
-                            execution_plan_id=metadata["execution_plan_id"],
-                            patrol_batch_id=metadata["patrol_batch_id"],
+                            execution_plan_id=metadata.get("execution_plan_id"),
+                            patrol_batch_id=metadata.get("patrol_batch_id"),
                         )
-                        .one()
+                        .first()
                     )
-                    batch = db.get(PatrolBatchRecord, metadata["patrol_batch_id"])
+                    batch = (
+                        db.get(PatrolBatchRecord, metadata.get("patrol_batch_id"))
+                        if metadata.get("patrol_batch_id")
+                        else None
+                    )
+                    if target is None or batch is None:
+                        continue
                     cancelled = _cancelled(batch, target, db)
                     execution = {
                         "run_id": current.id,
@@ -276,6 +274,7 @@ def recover_online():
                         "patrol_batch_id": batch.patrol_batch_id,
                         "device_id": target.device_id,
                         "execution_plan_id": target.execution_plan_id,
+                        "has_runtime_manifest": bool(batch.runtime_manifest_id),
                     }
                     state = execution_state(current)
                 _settle(execution, phase=state.get("phase"), cancelled=cancelled)

@@ -1,6 +1,6 @@
 import { api, API_BASE_URL } from '@netops/config/api'
 import { createOfflineJobApi } from '@netops/services/offlineJobApi'
-import type { PatrolCurrentAuthority, ProductionFeedbackStatus, ProductionFeedbackType, ProductionFeedbackPage, ProductionFeedbackContext, ProductionFeedback, ProductionFeedbackWorkItemKind, ProductionFeedbackWorkItem, PatrolReportReleaseView, PatrolReportContentReviewPreview, PatrolReportContentReview, PatrolReportContentReviewItemStatus, PatrolReportContentReviewItemPage, PatrolReportClaim, PatrolReportClaimPage, PatrolReportVersionPage, PatrolReportMaterializationStatus, RiskCaseStatus, RiskSeverity, RiskRemediationStatus, RiskCasePage, RiskCaseDetail, RiskEpisodeAssociationStatus, RiskEpisodeAssociationPage, RiskEpisodeAssociationRelation, RiskEpisodeAssociation, RiskCase, RiskRecoveryCandidate, RiskRemediation, DeviceListResponse, DevicePatrolLaunchRequest, DevicePatrolPreview, PatrolProductionReadiness, DevicePatrolLaunchResult, DeviceConnectionHealthResponse, DeviceExecutionPlanResponse, DeviceEvidenceTimelineResponse, DeviceDynamicGroup, WorkflowRunSummary, PatrolBatchPage, PatrolBatchGovernanceResult, PatrolBatchCancellationResult, PatrolBatchResultSummary, PatrolBatchCheckResultPage, PatrolBatchCheckResultDetail, PatrolBatchDevicePage, PatrolReportDownload, OfflinePatrolAnalysisSummary, OfflinePatrolComparisonEvidence } from '@netops/services/api'
+import type { DeviceListResponse, DevicePatrolLaunchRequest, DevicePatrolPreview, PatrolProductionReadiness, DevicePatrolLaunchResult, DeviceConnectionHealthResponse, DeviceExecutionPlanResponse, DeviceEvidenceTimelineResponse, DeviceDynamicGroup, WorkflowRunSummary, PatrolBatchPage, PatrolBatchGovernanceResult, PatrolBatchCancellationResult, PatrolBatchResultSummary, PatrolBatchDevicePage, PatrolReportDownload, OfflinePatrolAnalysisSummary, OfflinePatrolComparisonEvidence } from '@netops/services/api'
 const responseFilename = (contentDisposition: unknown, fallback: string) => {
   const value = String(contentDisposition || '');
   const encoded = value.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
@@ -16,388 +16,6 @@ const responseFilename = (contentDisposition: unknown, fallback: string) => {
 const OFFLINE_PATROL_JOBS_BASE = "/apps/inspection/patrol/offline-jobs";
 export const offlinePatrolApi = {
   ...createOfflineJobApi(OFFLINE_PATROL_JOBS_BASE),
-  currentAuthority: async (id: string): Promise<PatrolCurrentAuthority> => (await api.get<PatrolCurrentAuthority>(`${OFFLINE_PATROL_JOBS_BASE}/${id}/current-authority/`)).data,
-  prepareCurrentAuthority: async (id: string, data: {
-    completeness_statement: string;
-    completeness_evidence_refs: string[];
-    observed_at_evidence_refs: string[];
-    collection_tool: string;
-    collector_identity: string;
-    scope_contract?: Record<string, unknown>;
-  }, idempotencyKey: string): Promise<PatrolCurrentAuthority> => (await api.post<PatrolCurrentAuthority>(`${OFFLINE_PATROL_JOBS_BASE}/${id}/current-authority/prepare/`, data, {
-    headers: {
-      'Idempotency-Key': idempotencyKey
-    }
-  })).data,
-  attestCurrentAuthority: async (id: string, data: {
-    request_digest: string;
-    reason: string;
-  }, idempotencyKey: string): Promise<Record<string, unknown>> => (await api.post(`${OFFLINE_PATROL_JOBS_BASE}/${id}/current-authority/attest/`, data, {
-    headers: {
-      'Idempotency-Key': idempotencyKey
-    }
-  })).data,
-  revokeCurrentAuthority: async (id: string, reason: string, idempotencyKey: string) => (await api.post(`${OFFLINE_PATROL_JOBS_BASE}/${id}/current-authority/revoke/`, {
-    reason
-  }, {
-    headers: {
-      'Idempotency-Key': idempotencyKey
-    }
-  })).data
-};
-export const patrolApi = {
-  listProductionFeedback: async (params: {
-    page?: number;
-    page_size?: number;
-    status?: ProductionFeedbackStatus;
-    feedback_type?: ProductionFeedbackType;
-    runtime_bundle_version_id?: string;
-    patrol_batch_id?: string;
-  } = {}): Promise<ProductionFeedbackPage> => {
-    const response = await api.get<ProductionFeedbackPage>("/apps/inspection/patrol/production-feedback", {
-      params
-    });
-    return response.data;
-  },
-  getProductionFeedbackContext: async (executionId: string): Promise<ProductionFeedbackContext> => {
-    const response = await api.get<ProductionFeedbackContext>(`/apps/inspection/patrol/production-feedback/context/${executionId}`);
-    return response.data;
-  },
-  submitProductionFeedback: async (data: {
-    execution_id: string;
-    assessment_id: string;
-    feedback_type: ProductionFeedbackType;
-    statement: string;
-    event_occurrence_id?: string;
-    risk_occurrence_id?: string;
-  }, idempotencyKey: string): Promise<ProductionFeedback> => {
-    const response = await api.post<{
-      success: boolean;
-      feedback: ProductionFeedback;
-    }>("/apps/inspection/patrol/production-feedback", data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.feedback;
-  },
-  triageProductionFeedback: async (feedbackId: string, data: {
-    outcome: 'confirmed' | 'not_confirmed' | 'inconclusive';
-    reason: string;
-    work_item_kind?: ProductionFeedbackWorkItemKind;
-  }, idempotencyKey: string): Promise<ProductionFeedback> => {
-    const response = await api.post<{
-      success: boolean;
-      feedback: ProductionFeedback;
-    }>(`/apps/inspection/patrol/production-feedback/${feedbackId}/triage`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.feedback;
-  },
-  linkProductionFeedbackCandidate: async (workItemId: string, data: {
-    candidate_type: 'offline_job' | 'assessment_policy_version' | 'asset_gap';
-    candidate_id: string;
-  }, idempotencyKey: string): Promise<ProductionFeedbackWorkItem> => {
-    const response = await api.post<{
-      success: boolean;
-      work_item: ProductionFeedbackWorkItem;
-    }>(`/apps/inspection/patrol/production-feedback/work-items/${workItemId}/candidate`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.work_item;
-  },
-  getBatchReportManifest: async (batchId: string): Promise<PatrolReportReleaseView> => {
-    const response = await api.get<PatrolReportReleaseView>(`/apps/inspection/patrol/batches/${batchId}/report-manifest`);
-    return response.data;
-  },
-  getReportContentReview: async (batchId: string, reportManifestId: string): Promise<PatrolReportContentReviewPreview> => {
-    const response = await api.get<PatrolReportContentReviewPreview>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/content-review`);
-    return response.data;
-  },
-  startReportContentReview: async (batchId: string, reportManifestId: string, idempotencyKey: string): Promise<PatrolReportContentReview> => {
-    const response = await api.post<{
-      success: boolean;
-      review: PatrolReportContentReview;
-    }>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/content-review/start`, {}, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.review;
-  },
-  listReportContentReviewItems: async (batchId: string, reportManifestId: string, params: {
-    page?: number;
-    page_size?: number;
-    review_status?: PatrolReportContentReviewItemStatus;
-    category?: string;
-  } = {}): Promise<PatrolReportContentReviewItemPage> => {
-    const response = await api.get<PatrolReportContentReviewItemPage>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/content-review/items`, {
-      params
-    });
-    return response.data;
-  },
-  decideReportContentReviewItems: async (batchId: string, reportManifestId: string, data: {
-    review_item_ids: string[];
-    decision: 'accepted' | 'rejected';
-    review_comment: string;
-  }, idempotencyKey: string): Promise<PatrolReportContentReview> => {
-    const response = await api.post<{
-      success: boolean;
-      review: PatrolReportContentReview;
-    }>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/content-review/items/decision`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.review;
-  },
-  acceptReportContent: async (batchId: string, reportManifestId: string, data: {
-    acceptance_comment: string;
-    confirmations: PatrolReportReleaseView['required_content_confirmations'];
-    verified_artifact_sha256: Record<string, string>;
-  }, idempotencyKey: string): Promise<PatrolReportContentReview> => {
-    const response = await api.post<{
-      success: boolean;
-      review: PatrolReportContentReview;
-    }>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/content-review/accept`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data.review;
-  },
-  listBatchReportClaims: async (batchId: string, params: {
-    page?: number;
-    page_size?: number;
-    search?: string;
-    claim_scope?: PatrolReportClaim['claim_scope'];
-    assertion_level?: PatrolReportClaim['assertion_level'];
-  } = {}): Promise<PatrolReportClaimPage> => {
-    const response = await api.get<PatrolReportClaimPage>(`/apps/inspection/patrol/batches/${batchId}/report-claims`, {
-      params
-    });
-    return response.data;
-  },
-  listBatchReportVersions: async (batchId: string, page = 1, pageSize = 20): Promise<PatrolReportVersionPage> => {
-    const response = await api.get<PatrolReportVersionPage>(`/apps/inspection/patrol/batches/${batchId}/reports`, {
-      params: {
-        page,
-        page_size: pageSize
-      }
-    });
-    return response.data;
-  },
-  materializeBatchReport: async (batchId: string, idempotencyKey: string): Promise<PatrolReportMaterializationStatus> => {
-    const response = await api.post<PatrolReportMaterializationStatus>(`/apps/inspection/patrol/batches/${batchId}/reports/materialize`, {}, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  getBatchReportMaterializationStatus: async (batchId: string): Promise<PatrolReportMaterializationStatus> => {
-    const response = await api.get<PatrolReportMaterializationStatus>(`/apps/inspection/patrol/batches/${batchId}/reports/materialization-status`);
-    return response.data;
-  },
-  releaseBatchReport: async (batchId: string, reportManifestId: string, data: {
-    signoff_comment: string;
-    disclosure_confirmations: PatrolReportReleaseView['required_confirmations'];
-    verified_artifact_sha256: Record<string, string>;
-  }, idempotencyKey: string): Promise<PatrolReportReleaseView> => {
-    const response = await api.post<PatrolReportReleaseView>(`/apps/inspection/patrol/batches/${batchId}/reports/${reportManifestId}/release`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  listRiskCases: async (params: {
-    page?: number;
-    page_size?: number;
-    search?: string;
-    status?: RiskCaseStatus;
-    severity?: RiskSeverity;
-    remediation_status?: RiskRemediationStatus;
-    check_item_id?: string;
-    device_id?: string;
-    owner?: string;
-    overdue_only?: boolean;
-  } = {}): Promise<RiskCasePage> => {
-    const response = await api.get<RiskCasePage>("/apps/inspection/patrol/risk-cases", {
-      params
-    });
-    return response.data;
-  },
-  getRiskCase: async (riskCaseId: string, params: {
-    occurrence_page?: number;
-    occurrence_page_size?: number;
-  } = {}): Promise<RiskCaseDetail> => {
-    const response = await api.get<RiskCaseDetail>(`/apps/inspection/patrol/risk-cases/${riskCaseId}`, {
-      params
-    });
-    return response.data;
-  },
-  listRiskEpisodeAssociations: async (riskCaseId: string, params: {
-    page?: number;
-    page_size?: number;
-    status?: RiskEpisodeAssociationStatus;
-  } = {}): Promise<RiskEpisodeAssociationPage> => {
-    const response = await api.get<RiskEpisodeAssociationPage>(`/apps/inspection/patrol/risk-cases/${riskCaseId}/associations`, {
-      params
-    });
-    return response.data;
-  },
-  proposeRiskEpisodeAssociation: async (riskCaseId: string, data: {
-    related_risk_case_id: string;
-    relation_type: RiskEpisodeAssociationRelation;
-    reason: string;
-    evidence_refs: string[];
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    association: RiskEpisodeAssociation;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/associations`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  reviewRiskEpisodeAssociation: async (associationId: string, data: {
-    decision: 'approved' | 'rejected';
-    reason: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    association: RiskEpisodeAssociation;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-episode-associations/${associationId}/review`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  revokeRiskEpisodeAssociation: async (associationId: string, data: {
-    reason: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    association: RiskEpisodeAssociation;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-episode-associations/${associationId}/revoke`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  acknowledgeRiskCase: async (riskCaseId: string, data: {
-    reason: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    risk_case: RiskCase;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/acknowledge`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  confirmRiskRecovery: async (riskCaseId: string, data: {
-    recovery_candidate_id: string;
-    reason: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    risk_case: RiskCase;
-    confirmation: RiskRecoveryCandidate & {
-      confirmed_at?: string;
-      confirmed_by?: string;
-      idempotent_replay?: boolean;
-    };
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/confirm-recovery`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  createRiskRemediation: async (riskCaseId: string, data: {
-    action_text: string;
-    owner?: string;
-    due_at?: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    remediation: RiskRemediation;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/remediation`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  updateRiskRemediation: async (riskCaseId: string, remediationId: string, data: {
-    status: 'in_progress' | 'completed' | 'cancelled';
-    reason: string;
-    evidence_refs?: string[];
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    remediation: RiskRemediation;
-  }> => {
-    const response = await api.patch(`/apps/inspection/patrol/risk-cases/${riskCaseId}/remediations/${remediationId}`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  acceptRiskRemediation: async (riskCaseId: string, remediationId: string, data: {
-    reason: string;
-    evidence_refs: string[];
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    remediation: RiskRemediation;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/remediations/${remediationId}/accept`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  closeRiskCase: async (riskCaseId: string, data: {
-    disposition: 'remediation_accepted' | 'no_remediation_required';
-    reason: string;
-    evidence_refs: string[];
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    risk_case: RiskCase;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/close`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  },
-  suppressRiskCase: async (riskCaseId: string, data: {
-    reason: string;
-  }, idempotencyKey: string): Promise<{
-    success: boolean;
-    risk_case: RiskCase;
-  }> => {
-    const response = await api.post(`/apps/inspection/patrol/risk-cases/${riskCaseId}/suppress`, data, {
-      headers: {
-        'Idempotency-Key': idempotencyKey
-      }
-    });
-    return response.data;
-  }
 };
 export const inspectionDeviceApi = {
   list: async (params: Record<string, string | number | undefined> = {}) => {
@@ -538,23 +156,6 @@ export const inspectionBatchApi = {
     const response = await api.get<PatrolBatchResultSummary>(`/apps/inspection/batches/${batchId}/summary/`);
     return response.data;
   },
-  listPatrolBatchCheckResults: async (batchId: string, params?: {
-    limit?: number;
-    offset?: number;
-    cursor?: string;
-    search?: string;
-    assessment_status?: string;
-    completeness_status?: string;
-    source_identity_status?: string;
-    output_quality_status?: string;
-    freshness_status?: string;
-    coverage_status?: string;
-  }): Promise<PatrolBatchCheckResultPage> => {
-    const response = await api.get<PatrolBatchCheckResultPage>(`/apps/inspection/batches/${batchId}/check-results`, {
-      params
-    });
-    return response.data;
-  },
   /** The result model an offline job's result page reads, built from this batch's device runs. */
   getPatrolBatchResultSummary: async (batchId: string): Promise<OfflinePatrolAnalysisSummary> => (
     await api.get<OfflinePatrolAnalysisSummary>(`/apps/inspection/batches/${batchId}/result-summary`, { timeout: 300000 })
@@ -565,15 +166,6 @@ export const inspectionBatchApi = {
       { timeout: 300000 },
     )
   ).data,
-  getPatrolBatchCheckResultDetail: async (batchId: string, executionId: string, params: {
-    entry_limit?: number;
-    entry_offset?: number;
-  } = {}): Promise<PatrolBatchCheckResultDetail> => {
-    const response = await api.get<PatrolBatchCheckResultDetail>(`/apps/inspection/batches/${batchId}/check-results/${executionId}`, {
-      params
-    });
-    return response.data;
-  },
   listPatrolBatchDevices: async (batchId: string, params?: {
     limit?: number;
     offset?: number;
@@ -585,7 +177,7 @@ export const inspectionBatchApi = {
     });
     return response.data;
   },
-  retryPatrolBatch: async (batchId: string): Promise<{
+  retryPatrolBatch: async (batchId: string, deviceId?: string): Promise<{
     success: boolean;
     patrol_batch_id: string;
     retryable_count: number;
@@ -598,8 +190,12 @@ export const inspectionBatchApi = {
       device_name?: string;
     }>;
   }> => {
+    const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const response = await api.post(`/apps/inspection/batches/${batchId}/retry/`, {
-      request_id: crypto.randomUUID()
+      request_id: requestId,
+      ...(deviceId ? { device_id: deviceId } : {})
     });
     return response.data;
   },
@@ -641,29 +237,13 @@ export const inspectionBatchApi = {
       status: response.headers['x-netops-report-status']
     };
   },
-  exportPatrolBatchTechnicalWorkbook: async (batchId: string, reportManifestId?: string): Promise<PatrolReportDownload> => {
+  exportPatrolBatchTechnicalWorkbook: async (batchId: string): Promise<PatrolReportDownload> => {
     const response = await api.get(`/apps/inspection/batches/${batchId}/report.xlsx`, {
-      responseType: 'blob',
-      params: reportManifestId ? {
-        report_manifest_id: reportManifestId
-      } : undefined
+      responseType: 'blob'
     });
     return {
       blob: response.data,
       filename: responseFilename(response.headers['content-disposition'], `${batchId}-technical-report.xlsx`),
-      status: response.headers['x-netops-report-status']
-    };
-  },
-  exportPatrolBatchEvidencePackage: async (batchId: string, reportManifestId?: string): Promise<PatrolReportDownload> => {
-    const response = await api.get(`/apps/inspection/batches/${batchId}/evidence.zip`, {
-      responseType: 'blob',
-      params: reportManifestId ? {
-        report_manifest_id: reportManifestId
-      } : undefined
-    });
-    return {
-      blob: response.data,
-      filename: responseFilename(response.headers['content-disposition'], `${batchId}-evidence.zip`),
       status: response.headers['x-netops-report-status']
     };
   },

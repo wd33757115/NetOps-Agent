@@ -24,10 +24,14 @@ def read_batch(user, body):
     return build_patrol_batch_summary(body.batch_id, runs)
 
 
-TOOLS = [*DIAGNOSTIC_TOOLS,
+TOOLS = [
+    *DIAGNOSTIC_TOOLS,
     Tool(
-        "read_baseline", "内部读取经目标资产校验的未解析基线原文",
-        ReadBaseline, read_baseline,
+        "read_baseline",
+        "内部读取经目标资产校验的未解析基线原文",
+        ReadBaseline,
+        read_baseline,
+        evidence=True,
     ),
     Tool(
         "launch",
@@ -36,5 +40,11 @@ TOOLS = [*DIAGNOSTIC_TOOLS,
         lambda user, body: launch_patrol(body, actor=user.user_id),
         True,
     ),
-    Tool("read_batch", "读取巡检批次、阶段、证据与结果", ReadBatch, read_batch),
+    Tool(
+        "read_batch",
+        "读取巡检批次、阶段、证据与结果",
+        ReadBatch,
+        read_batch,
+        evidence=True,
+    ),
 ]

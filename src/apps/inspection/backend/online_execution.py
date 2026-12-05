@@ -37,16 +37,64 @@ class InvalidOnlinePlanError(ValueError):
     pass
 
 
+def _lock_key(task_id) -> int:
+    return int.from_bytes(
+        blake2b(f"online-inspection:{task_id}".encode(), digest_size=8).digest(),
+        "big",
+        signed=True,
+    )
+
+
+@contextmanager
+def execution_locks(task_ids):
+    """Acquire multiple task locks on ONE autocommit PG connection (prevents pool deadlock)."""
+    from src.infrastructure.db.postgres import engine
+
+    ordered = sorted({str(item) for item in task_ids if item})
+    if not ordered or engine.dialect.name != "postgresql":
+        yield
+        return
+    keys = [_lock_key(item) for item in ordered]
+    acquired: list[int] = []
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        try:
+            for key in keys:
+                if not connection.scalar(
+                    text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
+                ):
+                    raise OnlinePatrolBusyError("巡检任务正在执行")
+                acquired.append(key)
+            yield
+        finally:
+            for key in reversed(acquired):
+                try:
+                    connection.scalar(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                except Exception:
+                    pass
+
+
 @contextmanager
 def execution_lock(task_id):
-    key = int.from_bytes(
-        blake2b(f"online-inspection:{task_id}".encode(), digest_size=8).digest(), "big", signed=True
-    )
-    with get_db_session() as db:
-        if db.get_bind().dialect.name == "postgresql":
-            if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
-                raise OnlinePatrolBusyError("巡检任务正在执行")
+    with execution_locks([task_id]):
         yield
+
+
+def is_execution_cancelled(batch_id: str | None, plan_id: str | None) -> bool:
+    """Fast read-only check used inside SSH command loops to stop cancelled devices early."""
+    if not batch_id or not plan_id:
+        return False
+    with get_db_session() as db:
+        batch = db.get(PatrolBatchRecord, batch_id)
+        if batch is None:
+            return False
+        target = (
+            db.query(PatrolBatchDeviceRecord)
+            .filter_by(patrol_batch_id=batch_id, execution_plan_id=plan_id)
+            .first()
+        )
+        if target is None:
+            return False
+        return bool(_cancelled(batch, target, db))
 
 
 def execution_state(run):
@@ -112,9 +160,8 @@ class OnlinePatrolExecution:
                 or batch.patrol_mode != "production"
                 or batch.workflow_name
                 not in {"patrol-change-event", "patrol-attested-offline-current"}
-                or not batch.runtime_manifest_id
             ):
-                raise ValueError("固定在线巡检需要已冻结的生产检查项批次")
+                raise ValueError("固定在线巡检需要有效的生产巡检批次")
             plan = db.get(CollectionExecutionPlanRecord, plan_id)
             if (
                 plan is None
@@ -125,11 +172,18 @@ class OnlinePatrolExecution:
             ):
                 raise InvalidOnlinePlanError("巡检采集计划已失效")
             frozen = dict(plan.plan_json or {})
-            if (
-                frozen.get("runtime_manifest_id") != batch.runtime_manifest_id
-                or frozen.get("runtime_manifest_digest") != batch.runtime_manifest_digest
-            ):
-                raise InvalidOnlinePlanError("巡检运行包与批次冻结摘要不匹配")
+            has_runtime_manifest = bool(batch.runtime_manifest_id)
+            if has_runtime_manifest:
+                if (
+                    frozen.get("runtime_manifest_id") != batch.runtime_manifest_id
+                    or frozen.get("runtime_manifest_digest") != batch.runtime_manifest_digest
+                ):
+                    raise InvalidOnlinePlanError("巡检运行包与批次冻结摘要不匹配")
+            else:
+                if frozen.get("runtime_manifest_id") or not (
+                    frozen.get("commands") or frozen.get("collection_items")
+                ):
+                    raise InvalidOnlinePlanError("巡检采集计划缺少可执行命令")
             run_id = f"patrol-{task_id}"
             row = db.query(PatrolRun).filter_by(id=run_id).with_for_update().one_or_none()
             if row is not None:
@@ -177,6 +231,7 @@ class OnlinePatrolExecution:
                 "execution_plan_id": plan_id,
                 "device_id": target.device_id,
                 "execution_plan": frozen,
+                "has_runtime_manifest": has_runtime_manifest,
                 "replay": batch.workflow_name == "patrol-attested-offline-current",
                 "ticket_id": batch.ticket_id,
                 "save_baseline": bool(batch.save_baseline),
@@ -226,6 +281,7 @@ class OnlinePatrolExecution:
                 "patrol_batch_id": batch_id,
                 "device_id": target.device_id,
                 "execution_plan_id": plan_id,
+                "has_runtime_manifest": bool(batch.runtime_manifest_id),
             }
 
     def finish(self, execution, *, results, error=None, phase=None):
@@ -259,6 +315,8 @@ class OnlinePatrolExecution:
                 row.baseline_eligible = False
                 if row.collection_status == "running":
                     row.status = row.collection_status = "failed"
+            elif row.status == "reserved":
+                row.status = "completed"
             row.updated_at = now
             row.completed_at = row.completed_at or now
             row.lease_until = None

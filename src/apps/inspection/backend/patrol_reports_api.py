@@ -24,7 +24,7 @@ from src.core.patrol.report_templates import (
 )
 from src.core.patrol.report_view import project_report
 
-from .access import app_user
+from .access import app_user, require_admin_user
 from .patrol.batch_report import batch_report_context, is_batch
 from .patrol.reference_evidence import reference_evidence
 
@@ -87,7 +87,9 @@ def download_template(template_id: str, user: CurrentUser = Depends(app_user)):
 
 
 @router.post("/report-templates")
-async def upload_template(file: UploadFile = File(...), user: CurrentUser = Depends(app_user)):
+async def upload_template(
+    file: UploadFile = File(...), user: CurrentUser = Depends(require_admin_user)
+):
     content = await file.read(MAX_UPLOAD + 1)
     return await run_in_threadpool(
         checked,
@@ -275,6 +277,7 @@ def accept(
 # Online batches use the offline report routes: one template, one dialog, one export.
 for _suffix, _endpoint, _methods in (
     ("/report", preview_report, ["GET"]),
+    ("/report/details", detail_excel, ["GET"]),
     ("/report/evidence", evidence, ["GET"]),
     ("/report/evidence/{entry_id}/full", full_evidence, ["GET"]),
     ("/report/export", export, ["POST"]),

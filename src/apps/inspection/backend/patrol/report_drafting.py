@@ -78,6 +78,9 @@ def build_packet(report, sections):
     def count(key):
         return max(0, int(m.get(key) or 0))
 
+    is_online = str(report.get("patrol_batch_id") or "").startswith(
+        ("patrol-batch-", "patrol-current-offline-")
+    )
     add(
         "执行覆盖",
         {
@@ -85,7 +88,11 @@ def build_packet(report, sections):
             "执行完成": count("completed_device_count"),
             "执行失败": count("failed_device_count"),
             "跳过": count("skipped_device_count"),
-            "限制": "执行完成不等于健康；只适用于提供的离线材料",
+            "限制": (
+                "执行完成不等于健康；仅反映采集时点的设备状态"
+                if is_online
+                else "执行完成不等于健康；只适用于提供的离线材料"
+            ),
         },
     )
     add(
@@ -93,41 +100,35 @@ def build_packet(report, sections):
         {
             "字段观测": count("observation_count"),
             "已判定观测": count("evaluated_current_state_count"),
-            "当前风险": count("current_risk_count"),
-            "限制": "未判定项目不能表述为正常；风险数量不等于异常设备数",
+            "当前异常": count("current_risk_count"),
+            "限制": "未判定项目不能表述为正常；异常项数量不等于异常设备数",
         },
     )
     groups = Counter()
     for risk in report.get("risks") or []:
         domain = risk.get("domain")
-        severity = risk.get("severity")
-        # Never copy free-text labels, commands, addresses, criterion or risk names.
+        # 巡检结论只说异常，不按严重级别归类，且不外发任何设备/命令自由文本。
         groups[
-            (
-                domain
-                if domain
-                in {
-                    "cpu",
-                    "memory",
-                    "interface",
-                    "optical",
-                    "environment",
-                    "fan",
-                    "power",
-                    "device",
-                    "redundancy",
-                }
-                else "other",
-                severity
-                if severity in {"critical", "major", "warning", "minor", "info"}
-                else "unknown",
-            )
+            domain
+            if domain
+            in {
+                "cpu",
+                "memory",
+                "interface",
+                "optical",
+                "environment",
+                "fan",
+                "power",
+                "device",
+                "redundancy",
+            }
+            else "other"
         ] += 1
     add(
-        "风险统计",
+        "异常统计",
         {
-            "分布": [{"类别": d, "等级": s, "数量": n} for (d, s), n in sorted(groups.items())],
-            "限制": "仅统计；业务影响尚需人工核实",
+            "分布": [{"类别": d, "状态": "异常", "数量": n} for d, n in sorted(groups.items())],
+            "限制": "仅统计已识别的异常项；业务影响尚需人工核实",
         },
     )
     raw = report.get("unstructured_comparison") or {}

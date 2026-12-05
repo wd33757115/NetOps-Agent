@@ -74,6 +74,12 @@ async def forward(request, app_id, path):
             "accept-ranges",
             "x-content-type-options",
             "content-security-policy",
+            "x-netops-report-status",
+            "x-netops-report-facts-status",
+            "x-netops-report-source-digest",
+            "x-netops-report-release-digest",
+            "x-netops-report-manifest-id",
+            "x-netops-report-version",
         )
     }
     if "text/event-stream" in content_type and response.status_code < 400:

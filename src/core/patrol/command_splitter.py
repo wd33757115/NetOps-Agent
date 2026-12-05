@@ -67,7 +67,7 @@ def _looks_like_command(command: str) -> bool:
         return False
     if cmd in {"quit", "exit"}:
         return True
-    return cmd.startswith(("display", "dis ", "show", "terminal", "screen-length"))
+    return cmd.startswith(("display", "disp ", "dis ", "show", "sh ", "terminal", "screen-length"))
 
 
 def _is_session_setup_command(command: str) -> bool:
@@ -110,7 +110,9 @@ def _split_prompt_lines(
     for pos, (line_idx, prompt_device, command, style) in enumerate(markers):
         next_idx = markers[pos + 1][0] if pos + 1 < len(markers) else len(lines)
         body = _clean_body(lines[line_idx + 1 : next_idx])
-        if not body:
+        if not body and (
+            _is_session_setup_command(command) or command.strip().lower() in {"quit", "exit"}
+        ):
             continue
         blocks.append(
             CommandBlock(
@@ -259,13 +261,26 @@ def split_cli_capture(text: str, *, device_name: str | None = None) -> list[Comm
 
 
 def infer_device_from_filename(path: str | Path) -> tuple[str | None, str | None]:
-    """Infer ``(device_name, ip)`` from patrol file names used in field exports."""
-    stem = Path(path).stem
+    """Infer ``(device_name, ip)`` from patrol file names used in field exports.
+
+    Supports ``R1_192.168.100.100.txt``, ``CORE_SW1_192.168.100.100.txt``,
+    ``R1-192.168.100.100.txt``, and optional timestamp suffixes such as
+    ``_2026-12-02_02-26-30`` or ``_20261202022630_926285``.
+    """
+    import ipaddress
+
+    stem = Path(path).stem.strip()
     match = re.match(
-        r"^(?P<device>.+?)[-_](?P<ip>\d{1,3}(?:\.\d{1,3}){3})"
-        r"(?:_\d{4}-\d{2}-\d{2}_.*)?$",
+        r"^(?P<device>.+)[-_](?P<ip>(?:\d{1,3}\.){3}\d{1,3})"
+        r"(?:[-_]\d{4}.*)?$",
         stem,
     )
     if not match:
         return None, None
-    return match.group("device"), match.group("ip")
+    ip_text = match.group("ip")
+    try:
+        ipaddress.IPv4Address(ip_text)
+    except ValueError:
+        return None, None
+    device = match.group("device").strip()
+    return (device or None), ip_text

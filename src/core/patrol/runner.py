@@ -456,6 +456,7 @@ class DevicePatrolRunRequest:
     mode: str = "production"
     execution_plan: dict[str, Any] | None = None
     execution_plan_id: str | None = None
+    patrol_batch_id: str | None = None
     task_id: str | None = None
     attempt_number: int = 0
     worker_id: str | None = None
@@ -481,8 +482,22 @@ class DevicePatrolRunner:
         self._snapshot_persister = snapshot_persister
         self._runtime_bundle_factory = runtime_bundle_factory or _build_parser_runtime_bundle
         if runtime_manifest_factory is None:
-            def runtime_manifest_factory(_bundle):
-                raise ValueError("生产巡检必须使用检查项运行包；旧命令契约链已退役")
+            def runtime_manifest_factory(bundle):
+                from src.core.patrol.runtime_manifest import _digest, _manifest_payload
+
+                base = {
+                    "version": 1,
+                    "manifest_kind": "command_profile_runtime",
+                    "parser_bundle": (
+                        {"digest": getattr(bundle, "digest", None)}
+                        if bundle is not None
+                        else {}
+                    ),
+                    "rule_assets": {},
+                    "readiness": {"mode": "command_profile"},
+                }
+                base["digest"] = _digest(_manifest_payload(base))
+                return base
         self._runtime_manifest_factory = runtime_manifest_factory
 
     def run(self, request: DevicePatrolRunRequest) -> dict[str, Any]:
@@ -537,6 +552,7 @@ class DevicePatrolRunner:
         )
         patrol_batch_id = (
             str(runtime_asset_manifest.get("patrol_batch_id") or "").strip()
+            or str(request.patrol_batch_id or "").strip()
             or None
         )
         owner_token = request.owner_token or uuid.uuid4().hex
@@ -663,6 +679,21 @@ class DevicePatrolRunner:
             collector = getattr(context.tool, "cli_collector", None)
             if collector is not None and hasattr(collector, "progress_callback"):
                 collector.progress_callback = persist_command_progress
+            if collector is not None and patrol_batch_id and request.execution_plan_id:
+                from src.core.ingestion.adapters.cli import CollectionProgressFencedError
+
+                def _check_not_cancelled(
+                    _batch_id=patrol_batch_id,
+                    _plan_id=request.execution_plan_id,
+                ) -> None:
+                    from src.apps.inspection.backend.online_execution import (
+                        is_execution_cancelled,
+                    )
+
+                    if is_execution_cancelled(_batch_id, _plan_id):
+                        raise CollectionProgressFencedError("patrol_batch_cancelled")
+
+                collector.continuation_guard = _check_not_cancelled
         try:
             result = run_plan_or_filter(
                 context=context,

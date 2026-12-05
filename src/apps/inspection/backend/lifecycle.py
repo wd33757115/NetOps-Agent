@@ -2,11 +2,13 @@
 
 from datetime import datetime, timezone
 
+from sqlalchemy import or_
+
 from src.infrastructure.db.models import (
     OfflinePatrolJobRecord,
     PatrolBatchDeviceRecord,
     PatrolBatchRecord,
-    PatrolCurrentAuthorityRequestRecord,
+    PatrolReportMaterializationRequestRecord,
     PatrolRun,
     WorkflowRun,
     WorkflowStepRecord,
@@ -23,39 +25,60 @@ RETIRED = (
     "patrol-history-change-event",
 )
 ACTIVE = ("queued", "running", "previewing")
+ACTIVE_BATCH_DISPATCH = ("pending", "dispatching", "awaiting_current_plan")
+ACTIVE_TARGET_DISPATCH = ("pending", "dispatching", "dispatched", "awaiting_current_plan")
+ACTIVE_REPORT_STATUSES = ("queued", "generating")
+
+
+def _active_batch_query(db):
+    active_target_exists = (
+        db.query(PatrolBatchDeviceRecord.id)
+        .filter(
+            PatrolBatchDeviceRecord.patrol_batch_id == PatrolBatchRecord.patrol_batch_id,
+            PatrolBatchDeviceRecord.dispatch_status.in_(ACTIVE_TARGET_DISPATCH),
+        )
+        .exists()
+    )
+    return db.query(PatrolBatchRecord).filter(
+        or_(
+            PatrolBatchRecord.dispatch_status.in_(ACTIVE_BATCH_DISPATCH),
+            PatrolBatchRecord.report_status.in_(ACTIVE_REPORT_STATUSES),
+            active_target_exists,
+        )
+    )
 
 
 def drain():
-    settle = []
     with execution_lock(exclusive=True):
         with get_db_session() as db:
             now = datetime.now(timezone.utc)
             for job in (
                 db.query(OfflinePatrolJobRecord)
-                .filter_by(purpose="offline_patrol")
+                .filter(
+                    OfflinePatrolJobRecord.purpose == "offline_patrol",
+                    OfflinePatrolJobRecord.status.in_(ACTIVE),
+                )
                 .with_for_update()
                 .all()
             ):
-                if job.status in ACTIVE:
-                    job.status, job.error_message = (
-                        "failed",
-                        "巡检应用已停用，已保留证据，请检查后重新提交",
-                    )
-                    job.updated_at = job.completed_at = now
-            for batch in db.query(PatrolBatchRecord).with_for_update().all():
+                job.status, job.error_message = (
+                    "failed",
+                    "巡检应用已停用，已保留证据，请检查后重新提交",
+                )
+                job.updated_at = job.completed_at = now
+            for batch in _active_batch_query(db).with_for_update().all():
                 if (batch.selector_json or {}).get("rollout_stage_execution_id"):
                     continue
                 targets = (
                     db.query(PatrolBatchDeviceRecord)
-                    .filter_by(patrol_batch_id=batch.patrol_batch_id)
+                    .filter(
+                        PatrolBatchDeviceRecord.patrol_batch_id == batch.patrol_batch_id,
+                        PatrolBatchDeviceRecord.dispatch_status.in_(ACTIVE_TARGET_DISPATCH),
+                    )
                     .with_for_update()
                     .all()
                 )
-                unfinished = batch.dispatch_status in {
-                    "pending",
-                    "dispatching",
-                    "awaiting_current_plan",
-                }
+                unfinished = batch.dispatch_status in ACTIVE_BATCH_DISPATCH
                 for target in targets:
                     run = (
                         db.get(PatrolRun, "patrol-" + target.celery_task_id)
@@ -66,8 +89,7 @@ def drain():
                     active = (state and state.get("status") not in TERMINAL) or (
                         not state
                         and not target.workflow_run_id
-                        and target.dispatch_status
-                        in {"pending", "dispatching", "dispatched", "awaiting_current_plan"}
+                        and target.dispatch_status in ACTIVE_TARGET_DISPATCH
                     )
                     if active:
                         unfinished = True
@@ -83,18 +105,22 @@ def drain():
                                 },
                             }
                             run.owner_token = None
-                        if batch.runtime_manifest_id:
-                            settle.append((batch.patrol_batch_id, target.device_id))
                 if unfinished:
                     batch.dispatch_status = "cancelled"
-                if batch.report_status in {"queued", "generating"}:
+                if batch.report_status in ACTIVE_REPORT_STATUSES:
                     batch.report_status = "failed"
-                if batch.source_authority_request_id and unfinished:
-                    request = db.get(
-                        PatrolCurrentAuthorityRequestRecord, batch.source_authority_request_id
+                    db.query(PatrolReportMaterializationRequestRecord).filter(
+                        PatrolReportMaterializationRequestRecord.patrol_batch_id
+                        == batch.patrol_batch_id,
+                        PatrolReportMaterializationRequestRecord.status.in_(ACTIVE_REPORT_STATUSES),
+                    ).update(
+                        {
+                            "status": "failed",
+                            "error": "巡检应用已停用",
+                            "completed_at": now,
+                        },
+                        synchronize_session=False,
                     )
-                    if request and request.status in {"approved", "dispatching"}:
-                        request.status = "failed"
             for run in (
                 db.query(WorkflowRun)
                 .filter(WorkflowRun.template_name.in_(RETIRED), WorkflowRun.status.notin_(TERMINAL))
@@ -105,16 +131,6 @@ def drain():
                 db.query(WorkflowStepRecord).filter(
                     WorkflowStepRecord.run_id == run.id, WorkflowStepRecord.status.notin_(TERMINAL)
                 ).update({"status": "cancelled"})
-        from src.core.check_items.run_finalizer import CheckItemRunFinalizer
-
-        for batch_id, device_id in settle:
-            CheckItemRunFinalizer().fail_device(
-                patrol_batch_id=batch_id,
-                device_id=device_id,
-                reason_code="app_disabled",
-                status="cancelled",
-                evidence_refs=(),
-            )
 
 
 def pending():
@@ -132,18 +148,24 @@ def pending():
             .filter(WorkflowRun.template_name.in_(RETIRED), WorkflowRun.status.notin_(TERMINAL))
             .count()
         )
-        for batch in db.query(PatrolBatchRecord).all():
+        count += (
+            db.query(PatrolReportMaterializationRequestRecord)
+            .filter(PatrolReportMaterializationRequestRecord.status.in_(ACTIVE_REPORT_STATUSES))
+            .count()
+        )
+        for batch in _active_batch_query(db).all():
             if (batch.selector_json or {}).get("rollout_stage_execution_id"):
                 continue
-            if batch.dispatch_status in {
-                "pending",
-                "dispatching",
-                "awaiting_current_plan",
-            } or batch.report_status in {"queued", "generating"}:
+            if batch.dispatch_status in ACTIVE_BATCH_DISPATCH or (
+                batch.report_status in ACTIVE_REPORT_STATUSES
+            ):
                 count += 1
             for target in (
                 db.query(PatrolBatchDeviceRecord)
-                .filter_by(patrol_batch_id=batch.patrol_batch_id)
+                .filter(
+                    PatrolBatchDeviceRecord.patrol_batch_id == batch.patrol_batch_id,
+                    PatrolBatchDeviceRecord.dispatch_status.in_(ACTIVE_TARGET_DISPATCH),
+                )
                 .all()
             ):
                 run = (
@@ -155,8 +177,7 @@ def pending():
                 if (state and state.get("status") not in TERMINAL) or (
                     not state
                     and not target.workflow_run_id
-                    and target.dispatch_status
-                    in {"pending", "dispatching", "dispatched", "awaiting_current_plan"}
+                    and target.dispatch_status in ACTIVE_TARGET_DISPATCH
                 ):
                     count += 1
         return count

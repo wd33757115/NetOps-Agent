@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>日程 · 效果图 v3（列表视图）</title>
+<link rel="stylesheet" href="v3-base.css">
+<script src="v3-data.js"></script>
+<style>
+  /* 左侧：瑞士时刻表列表卡片 */
+  .lv{flex:1;min-width:0;display:flex;flex-direction:column}
+  .lv-bar{height:46px;padding:0 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;background:#fcfbf9}
+  .tab{height:28px;padding:0 12px;border-radius:8px;display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);background:transparent}
+  .tab.on{background:var(--ink);color:#fff;font-weight:600}
+  .tab .cnt{font:500 11px var(--num);padding:0 5px;border-radius:999px;background:#eceae4;color:var(--body)}
+  .tab.on .cnt{background:#ffffff24;color:#fff}
+  .tab.bad .cnt{background:var(--bad-soft);color:var(--bad)}
+  .fold-sw{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .sw{width:30px;height:17px;border-radius:999px;background:var(--ink);position:relative}
+  .sw:after{content:"";position:absolute;right:2px;top:2px;width:13px;height:13px;border-radius:50%;background:#fff}
+
+  .stream{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .day-grp{display:grid;grid-template-columns:124px 1fr;border-bottom:1px solid var(--line)}
+  .day-grp:last-child{border-bottom:none}
+
+  /* 左：日期锚点列 */
+  .da{padding:16px 14px 14px 20px;border-right:1px solid var(--hair);display:flex;flex-direction:column;gap:4px;background:#fcfbf9}
+  .day-grp.today .da{background:linear-gradient(180deg,#f3f4fe 0,#fcfbf9 70%)}
+  .da .num-d{font:300 40px/0.9 var(--num);letter-spacing:-1.5px;color:var(--ink)}
+  .day-grp.today .da .num-d{color:var(--acc)}
+  .da .wd{font-size:12px;color:var(--body);font-weight:600;margin-top:4px;display:flex;align-items:center;gap:5px}
+  .da .wd em{font-style:normal;font-size:10.5px;color:var(--acc);background:var(--acc-soft);padding:1px 6px;border-radius:999px}
+  .da .sub{font:400 11px var(--num);color:var(--muted);margin-top:2px;line-height:1.5}
+  .da .sub b{color:var(--bad);font-weight:600}
+  .da .sub .st-c{color:var(--stop);font-weight:600}
+
+  /* 右：时刻行 */
+  .rows{display:flex;flex-direction:column}
+  .row{position:relative;display:grid;grid-template-columns:68px 1fr 112px 76px;align-items:center;gap:12px;height:44px;padding:0 22px 0 20px;border-bottom:1px solid var(--hair)}
+  .row:last-child{border-bottom:none}
+  .row:before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--ok)}
+  .row.plan:before{background:transparent;border-left:2.5px dotted #9aa3e6;width:0;left:0}
+  .row.fail{background:var(--bad-soft)}
+  .row.fail:before{background:var(--bad)}
+  .row.stop{background:#fdf7ea}
+  .row.stop:before{background:var(--stop)}
+  .row.sel{background:linear-gradient(90deg,#fce9e3 0,#fdf4f1 100%);box-shadow:inset 0 0 0 1px var(--bad-line)}
+  .row.sel:after{content:"›";position:absolute;right:8px;color:var(--bad);font-size:15px;font-weight:600}
+
+  .row .tm{font:300 21px/1 var(--num);letter-spacing:-.5px;color:var(--ink)}
+  .row.plan .tm{color:var(--acc)}
+  .row.fail .tm{color:var(--bad);font-weight:400}
+  .row.stop .tm{color:#9a6510}
+
+  .row .info{min-width:0;display:flex;align-items:baseline;gap:10px}
+  .row .info b{font-size:13.5px;font-weight:600;color:var(--ink);white-space:nowrap}
+  .row.plan .info b{color:var(--body);font-weight:500}
+  .row .info .meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .info .err-s{font-size:11.5px;color:var(--bad);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .info .stop-s{font-size:11.5px;color:#9a6510;white-space:nowrap}
+
+  .row .dur{font:400 12.5px var(--num);color:var(--muted);text-align:right;white-space:nowrap}
+  .row.plan .dur{color:var(--acc);font-family:inherit;font-size:11.5px}
+  .row .st-col{display:flex;justify-content:flex-end}
+
+  /* 此刻分界线 */
+  .now-div{position:relative;height:22px;display:flex;align-items:center;padding:0 18px 0 16px;background:#f7f8fe;border-bottom:1px solid var(--acc-line)}
+  .now-div:before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:var(--acc);opacity:.35}
+  .now-pill{position:relative;z-index:1;display:inline-flex;align-items:center;gap:6px;padding:1px 9px 1px 7px;border-radius:999px;background:var(--acc);color:#fff;font:500 11px var(--num)}
+  .now-pill:before{content:"";width:5px;height:5px;border-radius:50%;background:#fff}
+  .now-hint{position:relative;z-index:1;margin-left:auto;background:#f7f8fe;padding-left:10px;font-size:11px;color:var(--acc)}
+
+  /* 高频折叠汇总区 */
+  .hf-box{background:#faf9f5;border-top:1px solid var(--hair);padding:6px 18px 8px 20px;display:flex;flex-direction:column;gap:4px}
+  .hf-row{display:grid;grid-template-columns:220px 1fr 142px;align-items:center;gap:14px;height:28px}
+  .hf-name{display:flex;align-items:center;gap:7px;min-width:0}
+  .hf-name b{font-size:12px;font-weight:600;color:var(--body);white-space:nowrap}
+  .hf-name small{font-size:11px;color:var(--faint);white-space:nowrap}
+  .hf-strip{position:relative;height:12px;display:flex;align-items:center;border-radius:3px;overflow:hidden;gap:2px}
+  .hf-strip i{flex:1;height:100%;background:var(--ok);opacity:.72;border-radius:1px}
+  .hf-strip.dense{gap:0;border-radius:3px}
+  .hf-strip.dense i{border-radius:0}
+  .hf-strip i.skip{background:var(--skip);opacity:1;flex:2.5}
+  .hf-strip i.plan{background:#e3e6f8;opacity:1}
+  .hf-strip i.now{background:var(--acc);opacity:1;flex:0 0 2px;border-radius:0}
+  .hf-strip.paused{background:repeating-linear-gradient(-45deg,transparent 0 5px,#e7e4dc 5px 6px)}
+  .hf-stat{display:flex;align-items:center;justify-content:flex-end;gap:8px;font:400 11.5px var(--num);color:var(--muted)}
+  .hf-stat b{color:var(--ink);font-weight:500}
+  .hf-stat .exp{font-family:inherit;font-size:11px;color:var(--faint)}
+
+  .fold-line{height:34px;padding:0 18px 0 20px;background:#faf9f5;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted)}
+  .fold-line b{font:500 12px var(--num);color:var(--body)}
+  .fold-line span:last-child{color:var(--acc);font-size:11.5px}
+
+  .lv-ft{height:38px;padding:0 18px;border-top:1px solid var(--line);background:#fcfbf9;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+  .lg{display:flex;align-items:center;gap:16px}
+  .lg span{display:inline-flex;align-items:center;gap:6px}
+
+  /* 右侧：单次执行凭单 */
+  .rc-head{padding:18px 20px 16px;border-bottom:1px solid var(--hair)}
+  .rc-top{display:flex;align-items:center;justify-content:space-between}
+  .rc-id{font:400 11px var(--num);color:var(--faint);letter-spacing:.3px}
+  .rc-head h2{font-size:19px;font-weight:600;margin-top:10px;letter-spacing:.2px}
+  .rc-time{display:flex;align-items:flex-end;gap:12px;margin-top:14px}
+  .rc-time b{font:300 48px/0.82 var(--num);letter-spacing:-1.8px;color:var(--bad)}
+  .rc-time .sub{font-size:12px;color:var(--muted);padding-bottom:1px}
+  .rc-time .sub strong{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+  .rc-dur{margin-left:auto;text-align:right;padding-bottom:1px}
+  .rc-dur span{display:block;font-size:10.5px;color:var(--faint)}
+  .rc-dur b{font:400 18px var(--num);color:var(--ink)}
+
+  .k3{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--hair)}
+  .k3 div{padding:12px 16px;text-align:center;border-right:1px solid var(--hair)}
+  .k3 div:last-child{border-right:none}
+  .k3 b{display:block;font:400 22px var(--num);color:var(--ink)}
+  .k3 .bad b{color:var(--bad)}
+  .k3 span{font-size:11px;color:var(--muted)}
+
+  .blk{padding:14px 20px;border-bottom:1px solid var(--hair)}
+  .nodes{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+  .node{padding:9px 11px;border-radius:0 8px 8px 0;border-left:2.5px solid var(--bad);background:#fcf6f4}
+  .node .nh{display:flex;align-items:baseline;justify-content:space-between}
+  .node b{font:600 12.5px var(--num);color:var(--ink)}
+  .node code{font:400 11.5px var(--num);color:var(--muted)}
+  .node p{font-size:11.5px;color:#8f2b17;margin-top:3px}
+
+  .w7{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:10px}
+  .w7 .d7{display:flex;flex-direction:column;align-items:center;gap:5px}
+  .w7 i{width:100%;height:18px;border-radius:5px;background:var(--ok);opacity:.82}
+  .w7 i.fail{background:var(--bad);opacity:1;box-shadow:0 0 0 2px #fff,0 0 0 3.5px var(--bad)}
+  .w7 span{font:400 10.5px var(--num);color:var(--faint)}
+  .w7 .cur span{color:var(--bad);font-weight:600}
+
+  .ins-ft{margin-top:auto;padding:14px 20px 16px;display:flex;flex-direction:column;gap:10px}
+  .link-go{text-align:center;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<aside class="side"></aside>
+<main>
+  <header class="head">
+    <div class="mon">12</div>
+    <div class="mon-meta">
+      <h1>十二月 · 流水 <span>2026</span></h1>
+      <p>日程 · 平台共享，汇总所有人的定时任务计划与执行结果 · 北京时间 UTC+8</p>
+    </div>
+    <div class="tools">
+      <div class="nv"><span>‹</span><span>今天</span><span>›</span></div>
+      <div class="seg"><a href="schedule-v3-month.html" style="text-decoration:none;color:inherit"><span>月</span></a><a href="schedule-v3-week.html" style="text-decoration:none;color:inherit"><span>周</span></a><span class="on">列表</span></div>
+      <div class="flt">执行人 <em>全部</em><script>document.write(CHEV)</script></div>
+      <div class="flt">状态 <em>全部</em><script>document.write(CHEV)</script></div>
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="st"><label>本月已执行</label><b>375<small> 次</small></b></div>
+    <div class="st"><label>成功率</label><b>99.2<small>%</small></b></div>
+    <div class="st bad"><label>失败</label><b>2</b></div>
+    <div class="st"><label>已停止</label><b>1</b></div>
+    <div class="st"><label>活跃任务</label><b>8<small> / 9</small></b></div>
+    <div class="nextup"><i class="pulse"></i>下一次 <b>22:00</b><strong>DMZ 区连通性巡检</strong>· 1 小时 22 分后</div>
+  </div>
+
+  <div class="body">
+    <section class="panel lv">
+      <div class="lv-bar">
+        <span class="tab on">全部记录<span class="cnt">375</span></span>
+        <span class="tab bad"><i class="dt fail"></i>仅看异常<span class="cnt">3</span></span>
+        <span class="tab">待执行<span class="cnt">18</span></span>
+        <span class="tab">仅常规任务</span>
+        <div class="fold-sw"><span>高频按任务折叠</span><i class="sw"></i></div>
+      </div>
+
+      <div class="stream">
+        <!-- 今天 12 月 3 日 -->
+        <div class="day-grp today">
+          <div class="da">
+            <span class="num-d">03</span>
+            <span class="wd">周四 <em>今天</em></span>
+            <span class="sub">108 完 · <b>1 败</b><br>18 待执行</span>
+          </div>
+          <div class="rows">
+            <div class="row plan">
+              <span class="tm">23:00</span>
+              <div class="info"><b>数据中心出口巡检</b><span class="meta">王东 · 出口设备 · 6 台</span></div>
+              <span class="dur">2 小时 22 分后</span>
+              <div class="st-col"><span class="pill plan">计划中</span></div>
+            </div>
+            <div class="row plan">
+              <span class="tm">22:00</span>
+              <div class="info"><b>DMZ 区连通性巡检</b><span class="meta">张伟 · DMZ 区 · 4 台</span></div>
+              <span class="dur">1 小时 22 分后</span>
+              <div class="st-col"><span class="pill plan">计划中</span></div>
+            </div>
+            <div class="now-div">
+              <span class="now-pill">20:38 · 此刻</span>
+              <span class="now-hint">以上待执行 · 以下已执行</span>
+            </div>
+            <div class="row">
+              <span class="tm">14:00</span>
+              <div class="info"><b>DMZ 区连通性巡检</b><span class="meta">张伟 · DMZ 区 · 4 台</span></div>
+              <span class="dur">1 分 47 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="row">
+              <span class="tm">09:00</span>
+              <div class="info"><b>防火墙策略例检</b><span class="meta">张伟 · USG 防火墙 · 3 台</span></div>
+              <span class="dur">2 分 05 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="row">
+              <span class="tm">06:00</span>
+              <div class="info"><b>DMZ 区连通性巡检</b><span class="meta">张伟 · DMZ 区 · 4 台</span></div>
+              <span class="dur">1 分 44 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="row fail sel">
+              <span class="tm">03:30</span>
+              <div class="info"><b>分支机构接入巡检</b><span class="meta">李静 · 48 台</span><span class="err-s">· 2 台 SSH 握手超时（AR-1 等）</span></div>
+              <span class="dur">4 分 12 秒</span>
+              <div class="st-col"><span class="pill fail">失败</span></div>
+            </div>
+            <div class="row">
+              <span class="tm">02:00</span>
+              <div class="info"><b>核心交换机例行巡检</b><span class="meta">王东 · 核心交换机组 · 12 台</span></div>
+              <span class="dur">13 分 24 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="hf-box" id="hf-today"></div>
+          </div>
+        </div>
+
+        <!-- 昨天 12 月 2 日 -->
+        <div class="day-grp">
+          <div class="da">
+            <span class="num-d">02</span>
+            <span class="wd">周三 · 昨天</span>
+            <span class="sub">127 完 · <b>1 败</b><br>1 跳过</span>
+          </div>
+          <div class="rows">
+            <div class="row fail">
+              <span class="tm">22:00</span>
+              <div class="info"><b>DMZ 区连通性巡检</b><span class="meta">张伟 · 4 台</span><span class="err-s">· USG-1 SSH 握手超时</span></div>
+              <span class="dur">0 分 42 秒</span>
+              <div class="st-col"><span class="pill fail">失败</span></div>
+            </div>
+            <div class="row">
+              <span class="tm">14:00</span>
+              <div class="info"><b>DMZ 区连通性巡检</b><span class="meta">张伟 · DMZ 区 · 4 台</span></div>
+              <span class="dur">1 分 47 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="fold-line">
+              <span>其余 <b>4</b> 条常规成功记录 · 高频 <b>2</b> 项（<b>120</b> 次，1 跳过）</span>
+              <span>展开当日全部 ▾</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 12 月 1 日 -->
+        <div class="day-grp">
+          <div class="da">
+            <span class="num-d">01</span>
+            <span class="wd">周二</span>
+            <span class="sub">137 完 · <span class="st-c">1 停止</span></span>
+          </div>
+          <div class="rows">
+            <div class="row stop">
+              <span class="tm">09:00</span>
+              <div class="info"><b>防火墙策略例检</b><span class="meta">张伟 · 3 台</span><span class="stop-s">· 执行中由创建者手动停止</span></div>
+              <span class="dur">0 分 38 秒</span>
+              <div class="st-col"><span class="pill stop">已停止</span></div>
+            </div>
+            <div class="row">
+              <span class="tm">03:30</span>
+              <div class="info"><b>分支机构接入巡检</b><span class="meta">李静 · 分支机构 · 48 台</span></div>
+              <span class="dur">3 分 48 秒</span>
+              <div class="st-col"><span class="pill ok">成功</span></div>
+            </div>
+            <div class="fold-line">
+              <span>其余 <b>5</b> 条常规成功记录 · 高频 <b>3</b> 项（<b>132</b> 次全部成功）</span>
+              <span>展开当日全部 ▾</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 11 月 30 日 -->
+        <div class="day-grp" style="flex:1">
+          <div class="da" style="padding-top:12px;padding-bottom:10px">
+            <span class="num-d" style="font-size:32px;color:var(--muted)">30</span>
+            <span class="wd" style="color:var(--muted)">11 月 · 周一</span>
+          </div>
+          <div class="rows" style="justify-content:center">
+            <div class="fold-line" style="background:#fff;height:100%">
+              <span>当日全部 <b>139</b> 次执行均成功 · 常规 <b>7</b> 条 · 高频 <b>3</b> 项（1 跳过）</span>
+              <span>展开当日全部 ▾</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lv-ft">
+        <div class="lg">
+          <span><i class="dt"></i>成功</span>
+          <span><i class="dt fail"></i>失败</span>
+          <span><i class="dt stop"></i>已停止</span>
+          <span><i class="dt skip"></i>已跳过</span>
+          <span><i class="dt plan"></i>计划中</span>
+        </div>
+        <span>11 月 30 日 – 12 月 3 日 · 高频任务已折叠为按日汇总带</span>
+      </div>
+    </section>
+
+    <!-- 右侧：执行凭单 -->
+    <aside class="panel ins">
+      <div class="rc-head">
+        <div class="rc-top">
+          <span class="pill fail">● 失败</span>
+          <span class="rc-id">定时触发 · #RUN-1203-0330</span>
+        </div>
+        <h2>分支机构接入巡检</h2>
+        <div class="rc-time">
+          <b class="num">03:30</b>
+          <div class="sub"><strong>今天</strong>12 月 3 日 · 周四</div>
+          <div class="rc-dur"><span>耗时</span><b class="num">4m 12s</b></div>
+        </div>
+      </div>
+
+      <div class="k3">
+        <div><b class="num">46</b><span>完成设备</span></div>
+        <div class="bad"><b class="num">2</b><span>异常节点</span></div>
+        <div><b class="num">48</b><span>巡检范围</span></div>
+      </div>
+
+      <div class="blk">
+        <div class="kv">
+          <span>执行人</span><em>李静（创建者，以其权限执行）</em>
+          <span>频率</span><em>每天 03:30 <span class="num" style="color:var(--faint)">30 3 * * *</span></em>
+          <span>动作</span><em>在线巡检</em>
+          <span>范围</span><em>分支机构接入组 · 48 台</em>
+        </div>
+      </div>
+
+      <div class="blk">
+        <div class="sec"><span>异常节点</span><span style="color:var(--bad);font-weight:600">2 台未完成</span></div>
+        <div class="nodes">
+          <div class="node">
+            <div class="nh"><b>AR-1</b><code>192.168.79.11</code></div>
+            <p>SSH 握手超时（30s），未采集到配置</p>
+          </div>
+          <div class="node">
+            <div class="nh"><b>SW-Branch-14</b><code>10.24.8.14</code></div>
+            <p>TCP 22 连接被远端重置，重试 2 次失败</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="blk" style="border-bottom:none">
+        <div class="sec"><span>该任务近 7 天</span><span>6 / 7 成功</span></div>
+        <div class="w7">
+          <div class="d7"><i></i><span>27</span></div>
+          <div class="d7"><i></i><span>28</span></div>
+          <div class="d7"><i></i><span>29</span></div>
+          <div class="d7"><i></i><span>30</span></div>
+          <div class="d7"><i></i><span>1</span></div>
+          <div class="d7"><i></i><span>2</span></div>
+          <div class="d7 cur"><i class="fail"></i><span>今</span></div>
+        </div>
+        <p style="margin-top:12px;font-size:11.5px;color:var(--muted);line-height:1.5">此前连续 6 天正常，今日首次出现 SSH 超时；与 12/02 DMZ 巡检超时同属管理口连接问题。</p>
+      </div>
+
+      <div class="ins-ft">
+        <div class="acts">
+          <span class="btn">暂停任务</span>
+          <span class="btn pri">查看执行详情</span>
+        </div>
+        <div class="link-go">打开定时任务管理 →</div>
+      </div>
+    </aside>
+  </div>
+</main>
+<script>
+renderSide();
+const today=new Date(2026,11,3);
+const box=document.getElementById('hf-today');
+['link','bgp','bak'].forEach(id=>{
+  const t=T.find(x=>x.id===id), rs=runsOf(t,today), paused=!!t.pausedFrom;
+  let strip='';
+  if(paused){
+    strip='<div class="hf-strip paused"></div>';
+  } else {
+    const bars=[];
+    rs.forEach((r,i)=>{
+      if(i>0 && rs[i-1].s!=='plan' && r.s==='plan') bars.push('<i class="now"></i>');
+      bars.push(`<i class="${r.s==='ok'?'':r.s}"></i>`);
+    });
+    strip=`<div class="hf-strip${rs.length>30?' dense':''}">${bars.join('')}</div>`;
+  }
+  const done=rs.filter(r=>r.s!=='plan').length;
+  const skip=rs.filter(r=>r.s==='skip').length;
+  const stat=paused?'<span class="pz">12/02 起暂停</span>':`<span><b>${done}</b> / ${rs.length}${skip?' · '+skip+' 跳过':''}</span><span class="exp">展开 ▾</span>`;
+  box.innerHTML+=`<div class="hf-row"><div class="hf-name"><b>${t.name}</b><small>${t.who} · ${t.freq}</small></div>${strip}<div class="hf-stat">${stat}</div></div>`;
+});
+</script>
+</body>
+</html>

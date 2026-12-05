@@ -1864,24 +1864,24 @@ def build_patrol_batch_summary(
         "action_items": action_items,
         "deliverables": {
             "execution_ledger_url": (
-                f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/export.csv"
+                f"/api/apps/inspection/batches/{patrol_batch_id}/export.csv"
             ),
-            "raw_cli_url": f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/raw-cli.zip",
+            "raw_cli_url": f"/api/apps/inspection/batches/{patrol_batch_id}/raw-cli.zip",
             "raw_data_url": (
-                f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/raw-data.jsonl"
+                f"/api/apps/inspection/batches/{patrol_batch_id}/raw-data.jsonl"
             ),
-            "events_url": f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/events.csv",
-            "report_url": f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/report.docx",
+            "events_url": f"/api/apps/inspection/batches/{patrol_batch_id}/events.csv",
+            "report_url": f"/api/apps/inspection/batches/{patrol_batch_id}/report.docx",
             "report_json_url": (
-                f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/report.json"
+                f"/api/apps/inspection/batches/{patrol_batch_id}/report.json"
             ),
             "technical_report_url": (
-                f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/report.md"
+                f"/api/apps/inspection/batches/{patrol_batch_id}/report.md"
             ),
             "technical_workbook_url": (
-                f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/report.xlsx"
+                f"/api/apps/inspection/batches/{patrol_batch_id}/report.xlsx"
             ),
-            "csv_url": f"/api/v1/workflows/runs/patrol-batches/{patrol_batch_id}/export.csv",
+            "csv_url": f"/api/apps/inspection/batches/{patrol_batch_id}/export.csv",
         },
     }
     leadership = build_leadership_report(patrol_batch_id, summary)

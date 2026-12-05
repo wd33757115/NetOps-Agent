@@ -3,7 +3,6 @@
 import hashlib
 import json
 import uuid
-from contextlib import ExitStack
 
 from fastapi import HTTPException
 
@@ -16,7 +15,7 @@ from src.infrastructure.db.models import (
 )
 from src.infrastructure.db.postgres import get_db_session
 
-from .online_execution import OnlinePatrolBusyError, execution_lock
+from .online_execution import OnlinePatrolBusyError, execution_lock, execution_locks
 from .online_reads import states_for_targets
 
 
@@ -145,9 +144,7 @@ def repeat_batch(batch_id, *, actor, request_id=None, failed_only=False, device_
             scope_not_applicable=intent.get("scope_not_applicable"),
         )
     try:
-        with ExitStack() as stack:
-            for task_id in sorted(set(task_ids)):
-                stack.enter_context(execution_lock(task_id))
+        with execution_locks(task_ids):
             result = launch_patrol(
                 payload,
                 actor=actor,
@@ -182,6 +179,7 @@ def recover_incomplete_submissions():
                 PatrolBatchRecord.launch_mode == "direct",
                 PatrolBatchRecord.patrol_mode == "production",
                 PatrolBatchRecord.dispatch_status == "pending",
+                PatrolBatchRecord.dispatch_started_at.is_(None),
                 PatrolBatchRecord.runtime_manifest_id.is_(None),
                 PatrolBatchRecord.updated_at < cutoff,
             )

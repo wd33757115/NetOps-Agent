@@ -12,8 +12,16 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 MAX_ROWS = 1_048_576
+MAX_CELL_CHARS = 32767
+MAX_DIFF_LINES = 4000
 EDGE = Side(style="thin", color="000000")
 BORDER = Border(left=EDGE, right=EDGE, top=EDGE, bottom=EDGE)
+HEADER_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="000000")
+BODY_FONT = Font(name="Consolas", size=10, bold=False, color="000000")
+HEADER_ALIGN = Alignment(horizontal="center", vertical="center", wrap_text=True)
+BODY_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True)
+HEADER_FILL = PatternFill("solid", fgColor="BDD7EE")
+CHANGED_FILL = PatternFill("solid", fgColor="FFC7CE")
 
 
 def record_sets(value):
@@ -35,8 +43,9 @@ def _literal(value):
         value = re.sub(
             r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", lambda m: f"\\u{ord(m[0]):04x}", value
         )
-        if len(value) > 32767:
-            raise ValueError("结构化单元格超过 Excel 长度限制，请下载原始输出")
+        if len(value) > MAX_CELL_CHARS:
+            notice = "…（内容超 Excel 单元格上限已截断，完整内容请下载原始输出）"
+            value = value[: MAX_CELL_CHARS - len(notice)] + notice
     return value
 
 
@@ -56,21 +65,19 @@ def _write(ws, values, *, header=False, changed=False):
     if ws.max_row >= MAX_ROWS:
         raise ValueError("详细数据超过 Excel 单页行数限制，请缩小巡检范围")
     row = 1 if header else ws.max_row + 1
+    font = HEADER_FONT if header else BODY_FONT
+    align = HEADER_ALIGN if header else BODY_ALIGN
     for index, value in enumerate(values, 1):
         cell = ws.cell(row, index, _literal(value))
         if isinstance(cell.value, str):
             cell.data_type = "s"
-        cell.font = Font(
-            name="Microsoft YaHei" if header else "Consolas", size=10, bold=header, color="000000"
-        )
+        cell.font = font
         cell.border = BORDER
-        cell.alignment = Alignment(
-            horizontal="center" if header else "left", vertical="center", wrap_text=True
-        )
+        cell.alignment = align
         if header:
-            cell.fill = PatternFill("solid", fgColor="BDD7EE")
+            cell.fill = HEADER_FILL
         elif changed and index > 2:
-            cell.fill = PatternFill("solid", fgColor="FFC7CE")
+            cell.fill = CHANGED_FILL
 
 
 def _width(value):
@@ -130,8 +137,26 @@ def _text_rows(ws, base, now):
     old, current = (base or {}).get("raw_text"), (now or {}).get("raw_text")
     # Retain line endings: concatenating either side reconstructs its source.
     left, right = (old or "").splitlines(keepends=True), (current or "").splitlines(keepends=True)
-    operations = SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
     snapshot = now or base
+    if max(len(left), len(right)) > MAX_DIFF_LINES:
+        # 大配置文本跳过 O(N^2) SequenceMatcher，改用线性逐行对照防请求超时
+        for index in range(max(len(left), len(right), 1)):
+            left_line = left[index] if index < len(left) else ""
+            right_line = right[index] if index < len(right) else ""
+            changed = old is not None and current is not None and left_line != right_line
+            for offset in range(0, max(len(left_line), len(right_line), 1), 800):
+                _write(
+                    ws,
+                    [
+                        snapshot["device_id"],
+                        snapshot["command"],
+                        left_line[offset : offset + 800],
+                        right_line[offset : offset + 800],
+                    ],
+                    changed=changed,
+                )
+        return
+    operations = SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
     for op, a, b, c, d in operations or [("equal", 0, 0, 0, 0)]:
         for index in range(max(b - a, d - c, 1)):
             left_line = left[a + index] if a + index < b else ""
@@ -181,7 +206,6 @@ def render_detail_workbook(report, source, data):
                         "name": command,
                         "mode": "structured"
                         if record_sets(snapshot.get("structured_json"))
-                        or meta.get("handling") == "structured"
                         else "text",
                     },
                 )
@@ -198,14 +222,20 @@ def render_detail_workbook(report, source, data):
             group = groups.setdefault(definition["id"], {"name": definition["name"], "entries": []})
             structured = definition.get("mode") == "structured"
             records, selected = _records(snapshot, version, definition, len(definitions) > 1)
-            group["entries"].append((snapshot, structured, records))
+            fallback_to_text = bool(structured and not records and snapshot.get("raw_text"))
+            entry_structured = structured and not fallback_to_text
+            group["entries"].append((snapshot, entry_structured, records))
             if structured and snapshot["period"] == "current" and not records:
                 reason = (
                     "本期无可导出的解析记录（"
                     + str(snapshot.get("parse_status") or "未知状态")
-                    + "）。"
+                    + ("），已回退保留原始输出。" if fallback_to_text else "）。")
                     if selected
-                    else "缺少记录集关联或解析记录，未混入其他检查项数据。"
+                    else (
+                        "缺少记录集关联或解析记录，已回退保留原始输出。"
+                        if fallback_to_text
+                        else "缺少记录集关联或解析记录，未混入其他检查项数据。"
+                    )
                 )
                 notes.append(
                     [snapshot["device_id"], snapshot["command"], definition["name"], reason]

@@ -15,7 +15,7 @@ export function businessHref(href: string): string {
   if (!href.startsWith('/')) return href
   const url = new URL(href, 'https://netops.invalid')
   if (url.pathname === '/apps/patrol' || (url.pathname === '/devices' && url.searchParams.get('tab') === 'patrol')) {
-    url.pathname = '/apps/inspection'
+    url.pathname = appRoutes.patrol
     url.searchParams.delete('tab')
     return url.pathname + url.search + url.hash
   }
@@ -23,35 +23,16 @@ export function businessHref(href: string): string {
     url.pathname = appRoutes.devices
     return url.pathname + url.search + url.hash
   }
-  if (workbenchEnabled) {
-    if (
-      url.pathname === '/devices' &&
-      url.searchParams.get('tab') === 'patrol'
-    ) {
-      url.pathname = '/apps/patrol'
-      url.searchParams.delete('tab')
-    } else if (
-      url.pathname === '/skills/parser' ||
-      url.pathname.startsWith('/skills/parser/')
-    ) {
-      url.pathname = url.pathname.replace(
-        '/skills/parser',
-        '/apps/patrol-rules',
-      )
-    }
-  } else {
-    if (url.pathname === '/apps/patrol') {
-      url.pathname = '/devices'
-      url.searchParams.set('tab', 'patrol')
-    } else if (
-      url.pathname === '/apps/patrol-rules' ||
-      url.pathname.startsWith('/apps/patrol-rules/')
-    ) {
-      url.pathname = url.pathname.replace(
-        '/apps/patrol-rules',
-        '/skills/parser',
-      )
-    }
+  if (
+    url.pathname === '/skills/parser'
+    || url.pathname.startsWith('/skills/parser/')
+    || url.pathname === '/apps/patrol-rules'
+    || url.pathname.startsWith('/apps/patrol-rules/')
+  ) {
+    url.pathname = url.pathname
+      .replace('/skills/parser', appRoutes.rules)
+      .replace('/apps/patrol-rules', appRoutes.rules)
+    return url.pathname + url.search + url.hash
   }
   return url.pathname + url.search + url.hash
 }

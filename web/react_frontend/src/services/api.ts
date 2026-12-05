@@ -3205,14 +3205,28 @@ export interface DeviceDynamicGroup {
   description?: string | null
   selector: Record<string, unknown>
   status: string
+  matched_count?: number
   created_at?: string | null
   updated_at?: string | null
 }
 
+export interface DeviceDynamicGroupOptionItem {
+  value: string
+  count: number
+}
+
+export interface DeviceDynamicGroupOptionsResponse {
+  active_device_count: number
+  fields: Record<string, DeviceDynamicGroupOptionItem[]>
+}
+
 export interface DeviceDynamicGroupPreview {
   success: boolean
-  group: DeviceDynamicGroup
+  group?: DeviceDynamicGroup
+  group_disabled?: boolean
+  selector?: Record<string, unknown>
   total: number
+  potential_total?: number
   limit: number
   items: ManagedDevice[]
 }
@@ -3730,21 +3744,6 @@ export const skillApi = {
     const response = await api.get<import('../types/workflowDsl').SkillSchema>(`/skills/${name}/schema/`)
     return response.data
   },
-}
-
-export interface ParserValueMappingRule {
-  check_item: string
-  vendor: string
-  model: string
-  command: string
-  canonical: string
-  aliases: string[]
-}
-
-export interface ParserValueMappingConfig {
-  version: number
-  config_path: string
-  scoped_value_mappings: ParserValueMappingRule[]
 }
 
 // Compatibility export: implementation is owned by the rule governance package.
@@ -5228,15 +5227,12 @@ export const workflowApi = {
   cancelPatrolBatch: inspectionBatchApi.cancelPatrolBatch,
   cancelPatrolBatchDevice: inspectionBatchApi.cancelPatrolBatchDevice,
   getPatrolBatchSummary: inspectionBatchApi.getPatrolBatchSummary,
-  listPatrolBatchCheckResults: inspectionBatchApi.listPatrolBatchCheckResults,
-  getPatrolBatchCheckResultDetail: inspectionBatchApi.getPatrolBatchCheckResultDetail,
   listPatrolBatchDevices: inspectionBatchApi.listPatrolBatchDevices,
   retryPatrolBatch: inspectionBatchApi.retryPatrolBatch,
   rerunPatrolBatch: inspectionBatchApi.rerunPatrolBatch,
   exportPatrolBatch: inspectionBatchApi.exportPatrolBatch,
   exportPatrolBatchReport: inspectionBatchApi.exportPatrolBatchReport,
   exportPatrolBatchTechnicalWorkbook: inspectionBatchApi.exportPatrolBatchTechnicalWorkbook,
-  exportPatrolBatchEvidencePackage: inspectionBatchApi.exportPatrolBatchEvidencePackage,
   exportPatrolBatchRawData: inspectionBatchApi.exportPatrolBatchRawData,
   exportPatrolBatchRawCli: inspectionBatchApi.exportPatrolBatchRawCli,
   exportPatrolBatchEvents: inspectionBatchApi.exportPatrolBatchEvents,
@@ -5374,8 +5370,6 @@ export const workflowApi = {
     return response.data
   },
 }
-
-export { patrolApi } from '../../../../src/apps/inspection/frontend/api'
 
 export interface WorkflowDryRunStep {
   index: number
