@@ -20,6 +20,7 @@ interface SessionLog { id: string; filename: string; device_name: string; host: 
 interface SessionLogPage { items: SessionLog[]; next_cursor: string | null }
 interface SessionLogDetail extends SessionLog { content: string }
 const endpoint = '/apps/device-access'
+const WARM_TERMINAL = { background: '#211E1A', foreground: '#E9E4D8', cursor: '#D97757' } as const
 const errorText = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback
 const activeBatch = (status?: string) => !!status && ['queued', 'pending', 'running', 'cancel_requested'].includes(status)
 const statuses: Record<string, string> = { queued: '排队中', pending: '待执行', running: '执行中', active: '进行中', connecting: '连接中', connected: '已连接', closed: '已关闭', disconnected: '已断开', cancel_requested: '正在停止', completed: '已完成', success: '成功', succeeded: '成功', failed: '失败', cancelled: '已停止', rejected: '已拒绝', denied: '已拒绝', skipped: '已跳过', not_executed: '未执行', interrupted: '已中断', waiting_for_input: '已中断' }
@@ -30,8 +31,34 @@ const actions: Record<string, string> = {
   terminal_requested: '打开终端', terminal_closed: '终端关闭', terminal_input_rejected: '终端输入被拒绝',
   batch_requested: '开始批量执行', batch_cancel_requested: '停止批量执行', batch_device_finished: '批量设备执行结束', batch_finished: '批量执行结束',
   session_created: '新建会话', session_updated: '修改会话', session_deleted: '删除会话', session_login_updated: '修改会话登录', session_login_saved: '保存会话登录', default_login_updated: '修改默认登录',
-  host_key_observed: '发现主机密钥', host_key_changed: '主机密钥变化', host_key_restored: '主机密钥恢复', host_key_accepted: '确认主机密钥', policy_changed: '修改命令白名单',
+  host_key_observed: '发现主机密钥', host_key_changed: '主机密钥变化', host_key_restored: '主机密钥恢复', host_key_accepted: '确认主机密钥', host_key_auto_accepted: '自动更新主机密钥', policy_changed: '修改命令白名单',
 }
+const batchErrors: Record<string, string> = {
+  authentication_failed: '用户名或密码不正确',
+  credentials_required: '未配置用户名和密码，请先设置会话或默认登录',
+  credential_expired: '登录凭据已过期，请重新设置',
+  host_key_unknown: '首次连接，主机密钥尚未信任',
+  host_key_changed: '设备主机密钥已变化',
+  host_key_rejected: '主机密钥校验未通过',
+  concurrency_wait_timeout: '设备并发会话已满，等待超时（请关闭多余终端后重试）',
+  concurrency_lease_lost: '并发租约失效，已停止执行',
+  concurrency_control_unavailable: '并发控制服务暂不可用',
+  connection_failed: '无法连接设备',
+  connection_closed: '设备连接已关闭',
+  timeout: '连接或等待设备提示符超时',
+  command_failed: '设备返回命令错误',
+  policy_denied: '命令未匹配管理员 SSH 白名单',
+  policy_unavailable: 'SSH 白名单不可用，未发送命令',
+  policy_match_failed: '白名单匹配未完成，未发送命令',
+  invalid_command: '命令必须是无控制字符的完整单行',
+  interaction_required: '设备要求交互输入或触发分页，已停止',
+  output_limit: '命令输出超过总上限',
+  budget_exceeded: '批量执行超过 15 分钟时限',
+  not_authorized: '当前账号无权执行 SSH 命令',
+  cancelled: '批量执行已停止',
+  audit_unavailable: '操作记录暂时无法保存，已停止执行',
+}
+const batchErrorLabel = (code?: string) => (code ? batchErrors[code] || code : '')
 const actionLabel = (action: string) => actions[action.replace(/^ssh\./, '')] || action
 const dateLabel = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 const sourceLabel = (source: string) => ({ 'device-access': 'SSH 终端', topology: '拓扑', assistant: '知识问答', inspection: '巡检', 'rule-governance': '规则治理', 'device-management': '设备管理' }[source] || source)
@@ -178,10 +205,10 @@ function BatchPanel({ selected }: { selected: SavedSession[] }) {
         const { data } = await api.get<BatchRun>(`${endpoint}/batches/${run.id}`)
         if (disposed) return
         setRun(data); setError('')
-        if (activeBatch(data.status)) timer = setTimeout(() => void poll(), 1500)
+        if (activeBatch(data.status)) timer = setTimeout(() => void poll(), 500)
       } catch (reason) { if (!disposed) setError(errorText(reason, '结果读取失败，请刷新结果')) }
     }
-    timer = setTimeout(() => void poll(), 1500)
+    timer = setTimeout(() => void poll(), 300)
     return () => { disposed = true; clearTimeout(timer) }
   }, [run?.id, running, pollVersion])
   const start = async () => {
@@ -211,7 +238,7 @@ function BatchPanel({ selected }: { selected: SavedSession[] }) {
     finally { setStopping(false) }
   }
   return <section className="ssh-panel" aria-label="批量执行">
-    <div className="ssh-panel-heading"><div><h2>批量执行</h2><p>在左侧勾选会话，按下列顺序逐台执行。每行一条完整命令，每批最多 20 个会话、50 条命令。</p></div></div>
+    <div className="ssh-panel-heading"><div><h2>批量执行</h2><p>在左侧勾选会话，并发批量执行（最多 5 台同时执行）。每行一条完整命令，每批最多 20 个会话、50 条命令。</p></div></div>
     <div className="ssh-batch-targets">{targets.length ? targets.map(row => `${row.name} (${row.host})`).join(' → ') : '尚未选择会话'}</div>
     <Input.TextArea aria-label="批量命令" value={commands} onChange={event => setCommands(event.target.value)} rows={6} spellCheck={false} disabled={starting || running} placeholder={'display version\ndisplay interface brief'} />
     <div className="ssh-panel-actions">
@@ -223,12 +250,12 @@ function BatchPanel({ selected }: { selected: SavedSession[] }) {
     {run?.notice && <Alert type="warning" showIcon message={run.notice} />}
     {run && <div className="ssh-results" aria-label="批量执行结果">
       {!run.results.length && <p className="ssh-modal-note">等待设备执行结果…</p>}
-      {run.results.map(result => <details className="ssh-result" key={result.session_id}>
+      {run.results.map(result => <details className="ssh-result" key={result.session_id} open={result.status !== 'queued'}>
         <summary><strong>{result.name || result.host}</strong><span>{result.host}</span><span className={`ssh-result-status ssh-status-${result.status}`}>{statusLabel(result.status)}</span></summary>
-        {result.error && <p className="ssh-result-error">{result.error}</p>}
+        {result.error && <p className="ssh-result-error">{batchErrorLabel(result.error)}</p>}
         {result.commands.map((item, index) => <div className="ssh-command-result" key={`${index}:${item.command}`}>
           <div><code>{item.command}</code><span className={`ssh-result-status ssh-status-${item.status}`}>{statusLabel(item.status)}</span></div>
-          {item.output && <pre className="ssh-output">{item.output}</pre>}{item.truncated && <p className="ssh-modal-note">输出过长，此处仅显示前半部分；可在操作记录中查看。</p>}{item.error && <p className="ssh-result-error">{item.error}</p>}
+          {item.output && <pre className="ssh-output">{item.output}</pre>}{item.truncated && <p className="ssh-modal-note">输出过长，此处仅显示前半部分；可在操作记录中查看。</p>}{item.error && <p className="ssh-result-error">{batchErrorLabel(item.error)}</p>}
         </div>)}
       </details>)}
     </div>}
@@ -370,7 +397,7 @@ export default function Page() {
   })
   const single = checked.length === 1 ? sessions.find(row => row.id === checked[0]) : undefined
 
-  return <ConfigProvider theme={{ token: { colorPrimary: '#1671e8', borderRadius: 9, colorText: '#242b38', colorBorder: '#dce1e9', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif', controlHeight: 36 } }}>
+  return <ConfigProvider theme={{ token: { colorPrimary: '#A94F2E', borderRadius: 8, colorText: '#191817', colorBorder: '#D7D3C4', colorBgContainer: '#FDFCFA', colorBgElevated: '#FDFCFA', colorLink: '#A94F2E', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif', controlHeight: 36 } }}>
     <div className="ssh-app">
       <header className="ssh-toolbar">
         <div className="ssh-breadcrumb"><Link className="ssh-back" to="/workbench"><ArrowLeftOutlined aria-hidden="true" /> 工作台</Link><span className="ssh-breadcrumb-divider">/</span><span className="ssh-toolbar-title">SSH 终端</span></div>
@@ -406,7 +433,7 @@ export default function Page() {
           <Tabs className="ssh-workspace" defaultActiveKey="terminal" items={[
             { key: 'terminal', label: '终端', children: tabs.length ? <Tabs className="ssh-tabs" type="editable-card" hideAdd activeKey={active} onChange={setActive}
             onEdit={(key, action) => { if (action === 'remove' && typeof key === 'string') close(key) }}
-            items={tabs.map(tab => ({ key: tab.key, label: tab.session.name, children: <LiveTerminal target={{ session_id: tab.session.id }} height="calc(100dvh - 242px)" /> }))} />
+            items={tabs.map(tab => ({ key: tab.key, label: tab.session.name, children: <LiveTerminal target={{ session_id: tab.session.id }} height="calc(100dvh - 242px)" theme={WARM_TERMINAL} /> }))} />
             : <div className="ssh-empty">
               <div className="ssh-eyebrow">SSH 终端</div><h1>打开一个会话</h1>
               <p>在左侧双击会话打开终端，多个终端以标签页并排。没有填写用户名密码的会话使用默认用户名密码；登录失败时会提示重新输入。</p>

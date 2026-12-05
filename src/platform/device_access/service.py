@@ -58,7 +58,8 @@ class DeviceAccessService:
             raise DeviceAccessError("not_authorized", "resolved reference mismatch")
         validate_profile(profile)
         operation = operation_for(context, target, profile)
-        with self.admission.hold(target, profile) as lease:
+        hold_fn = getattr(self.admission, "hold_interactive", self.admission.hold)
+        with hold_fn(target, profile) as lease:
 
             def guard():
                 lease()

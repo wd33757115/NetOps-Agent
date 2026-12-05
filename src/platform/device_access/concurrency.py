@@ -173,7 +173,13 @@ class DistributedSSHQuota:
     def acquire(self, *, key: str | None = None) -> ConcurrencyLease:
         started_at = time.perf_counter()
         effective_key = str(key or self.key)
-        scope = "site" if ":site:" in effective_key else "global"
+        scope = (
+            "device"
+            if ":device" in effective_key
+            else "site"
+            if ":site:" in effective_key
+            else "global"
+        )
         if not self.enabled:
             _record_lease_acquire(
                 scope=scope,
@@ -319,7 +325,13 @@ class DistributedSSHQuota:
                 try:
                     if not self.renew(lease):
                         lease.lost = True
-                        _record_lease_lost("site" if ":site:" in lease.key else "global")
+                        _record_lease_lost(
+                            "device"
+                            if ":device" in lease.key
+                            else "site"
+                            if ":site:" in lease.key
+                            else "global"
+                        )
                         logger.error(
                             "device_access distributed concurrency lease lost key=%s token=%s",
                             lease.key,

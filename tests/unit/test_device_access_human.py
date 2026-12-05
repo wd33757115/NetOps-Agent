@@ -200,11 +200,12 @@ def test_batch_is_sequential_and_deduplicated_with_exact_payload(world, monkeypa
     completed = batches.read("u", view["id"])
     assert completed["status"] == "completed"
     assert [d["session_id"] for d in completed["results"]] == ids
-    assert [d["connection_session_id"] for d in completed["results"]] == [
+    assert {d["connection_session_id"] for d in completed["results"]} == {
         c.operation.session_id for c in channels
-    ]
+    }
     assert not set(ids) & {c.operation.session_id for c in channels}
-    assert channels[0].operation.device_name == "10.0.0.1"
+    by_host = {c.operation.host: c.operation.device_name for c in channels}
+    assert by_host["10.0.0.1"] == "10.0.0.1"
     with pytest.raises(HTTPException):
         batches.read("other", view["id"])
 
@@ -285,13 +286,40 @@ def test_cancel_during_batch_preserves_sent_result_and_skips_remaining(world, mo
         return result
 
     monkeypatch.setattr(HumanCLI, "execute", execute)
-    batches.run("u", view["id"], targets, request.commands)
+    batches.run("u", view["id"], targets, request.commands, max_workers=1)
     assert len(channels) == 1 and len(channels[0].sent) == 1
     result = batches.read("u", view["id"])
     assert result["status"] == "cancelled"
     assert result["results"][0]["commands"][0]["status"] == "succeeded"
     assert result["results"][0]["commands"][1]["status"] == "not_executed"
     assert result["results"][1]["status"] == "not_executed"
+
+
+def test_batch_runs_multiple_devices_concurrently(world, monkeypatch):
+    import threading
+
+    ids = [new_session("10.0.0.1"), new_session("10.0.0.2")]
+    request = body(ids, ["display version"])
+    view, _, targets = batches.create("u", request)
+    barrier = threading.Barrier(2, timeout=3)
+
+    class ConcurrentAccess:
+        @contextmanager
+        def terminal(self, *args, **kwargs):
+            op = governance.current_operation()
+            op.event("connecting", mode="human")
+            barrier.wait()  # Both devices must enter concurrently or this times out.
+            channel = Channel()
+            yield channel, lambda: None
+            channel.closed = True
+            op.event("disconnected", mode="human")
+
+    monkeypatch.setattr(service, "access", lambda *args, **kwargs: ConcurrentAccess())
+    batches.run("u", view["id"], targets, request.commands)
+    completed = batches.read("u", view["id"])
+    assert completed["status"] == "completed"
+    assert [d["host"] for d in completed["results"]] == ["10.0.0.1", "10.0.0.2"]
+    assert all(d["status"] == "succeeded" for d in completed["results"])
 
 
 def test_tightening_policy_during_batch_checks_next_send(world, monkeypatch):

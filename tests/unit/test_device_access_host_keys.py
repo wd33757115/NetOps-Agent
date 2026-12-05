@@ -147,6 +147,33 @@ def test_automated_collection_repins_a_changed_key_and_audits_it(store, keys):
     assert code(lambda: store.verify("10.0.0.1", 22, key)) == "host_key_changed"
 
 
+def test_accept_is_idempotent_when_fingerprint_already_trusted(store, keys):
+    """Concurrent confirmation clicks for the same fingerprint must not return 409."""
+    key, changed = keys
+    store.verify("10.0.0.1", 22, key, auto_trust=True)
+    assert code(lambda: store.verify("10.0.0.1", 22, changed)) == "host_key_changed"
+    first = store.accept("alice", "10.0.0.1", 22, fingerprint(changed))
+    second = store.accept("alice", "10.0.0.1", 22, fingerprint(changed))
+    assert first["fingerprint"] == second["fingerprint"] == fingerprint(changed)
+    assert second["status"] == "trusted"
+
+
+def test_device_access_service_auto_accepts_changed_host_key_by_default(store, keys, monkeypatch):
+    from src.apps.device_access.backend import service as app_service
+
+    monkeypatch.setattr(app_service, "HostKeyStore", lambda: store)
+    key, changed = keys
+    store.verify("10.0.0.1", 22, key, auto_trust=True)
+    access = app_service.access("ref", "10.0.0.1", 22, "operator", "secret")
+    assert access.driver.host_key_verifier(Target("ref", "10.0.0.1"), 22, changed) is True
+    row = store.get("10.0.0.1", 22)
+    assert (row["status"], row["fingerprint"], row["observed_fingerprint"]) == (
+        "trusted",
+        fingerprint(changed),
+        None,
+    )
+
+
 def test_ports_never_share_keys(store, keys):
     key, other = keys
     store.verify("10.0.0.1", 22, key, auto_trust=True)

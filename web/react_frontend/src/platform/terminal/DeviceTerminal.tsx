@@ -21,6 +21,9 @@ const reasons: Record<string, string> = {
   not_authorized: '当前账号不能使用 SSH 终端', terminal_unavailable: '终端服务不可用', cancelled: '已停止会话',
   connection_closed: '设备连接已关闭', output_limit: '设备输出超过上限，已停止会话', input_limit: '输入超过上限，已停止会话',
   audit_unavailable: '操作记录暂时无法保存，已停止会话', terminal_unsafe: '被拦截的命令未能清除，已断开',
+  concurrency_wait_timeout: '设备并发会话已满，等待超时（请关闭多余终端后重试）',
+  concurrency_lease_lost: '并发租约失效，已断开连接',
+  concurrency_control_unavailable: '并发控制服务暂不可用',
 }
 
 export const readHostKey = (host: string, port: number) => api.get<HostKey>(`/apps/device-access/host-keys/${host}/${port}`).then(({ data }) => data)
@@ -54,7 +57,7 @@ export function HostKeyModal({ hostKey, busy, onAccept, onCancel }: { hostKey?: 
   </Modal>
 }
 
-export function LiveTerminal({ target, height = '65vh' }: { target: TerminalTarget; height?: string }) {
+export function LiveTerminal({ target, height = '65vh', theme }: { target: TerminalTarget; height?: string; theme?: { background?: string; foreground?: string; cursor?: string } }) {
   const host = useRef<HTMLDivElement>(null)
   const connection = useRef<WebSocket>()
   const next = useRef<{ login?: Login; save?: boolean }>({})
@@ -77,7 +80,7 @@ export function LiveTerminal({ target, height = '65vh' }: { target: TerminalTarg
     next.current = {}
     connection.current = undefined
     setClosed(false); setConnected(false); setNotice(''); setStatus('正在连接…')
-    const terminal = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 3000, allowProposedApi: false, theme: { background: '#17212c', foreground: '#e5eaf0' } })
+    const terminal = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 3000, allowProposedApi: false, theme: { background: theme?.background ?? '#17212c', foreground: theme?.foreground ?? '#e5eaf0', cursor: theme?.cursor } })
     const fit = new FitAddon()
     terminal.loadAddon(fit)
     terminal.open(host.current!)
@@ -123,7 +126,7 @@ export function LiveTerminal({ target, height = '65vh' }: { target: TerminalTarg
       socket.onclose = () => stop()
     }).catch(error => { if (!disposed) { setClosed(true); setStatus(error.message || '无法打开终端') } })
     return () => { disposed = true; connection.current = undefined; observer.disconnect(); input.dispose(); socket?.close(); terminal.dispose() }
-  }, [key, attempt])
+  }, [key, attempt, theme?.background, theme?.foreground, theme?.cursor])
 
   const stopSession = () => {
     const socket = connection.current
@@ -135,7 +138,7 @@ export function LiveTerminal({ target, height = '65vh' }: { target: TerminalTarg
 
   return <div className="device-terminal" style={{ display: 'flex', flexDirection: 'column', height, minHeight: 240 }}>
     <Alert type={closed ? 'warning' : 'info'} message={status} style={{ marginBottom: 12 }} action={closed ? <Button size="small" onClick={() => connect()}>重新连接</Button> : connected ? <Button size="small" onClick={stopSession}>停止会话</Button> : undefined} />
-    <div ref={host} aria-label="设备 SSH 终端" style={{ flex: 1, minHeight: 0, background: '#17212c', padding: 12, borderRadius: 8 }} />
+    <div ref={host} aria-label="设备 SSH 终端" style={{ flex: 1, minHeight: 0, background: theme?.background ?? '#17212c', padding: 12, borderRadius: 8 }} />
     {notice && <Alert type="warning" showIcon message={notice} style={{ marginTop: 8 }} />}
     <LoginModal open={!!asking} title={asking === 'authentication_failed' ? '登录失败，请重新输入' : '输入用户名和密码'} allowSave={'session_id' in target}
       onCancel={() => setAsking(undefined)} onSubmit={(login, save) => { setAsking(undefined); connect(login, save) }} />

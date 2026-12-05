@@ -113,7 +113,6 @@ class HumanCLI:
         ticket = self.operation.before_command(command, command_id=command_id)
         sent = False
         try:
-            self.operation.check_command(command)
             self.before_send()
             self.channel.settimeout(2)
             sent = True  # A failed send may have reached the remote peer in part.

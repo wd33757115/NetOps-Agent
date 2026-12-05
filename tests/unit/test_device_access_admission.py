@@ -175,3 +175,46 @@ def test_redis_unavailable_does_not_fall_back_and_connect(monkeypatch):
     with pytest.raises(shared.ConcurrencyUnavailableError):
         with SSHAdmission().hold(Target("a", "192.0.2.1"), ConnectionProfile("manual", "operator")):
             pytest.fail("must not connect")
+
+
+def test_interactive_device_quota_allows_concurrent_sessions_in_distributed_mode(redis, monkeypatch):
+    monkeypatch.setattr(
+        "src.common.config.get_settings",
+        lambda: settings(
+            PATROL_DISTRIBUTED_CONCURRENCY_ENABLED=True,
+            PATROL_MAX_CONCURRENCY=10,
+            PATROL_SITE_MAX_CONCURRENCY=10,
+            DEVICE_ACCESS_INTERACTIVE_DEVICE_CONCURRENCY=2,
+            DEVICE_ACCESS_INTERACTIVE_WAIT_SECONDS=1,
+        ),
+    )
+    target = Target("a", "192.0.2.1")
+    profile = ConnectionProfile("manual", "operator")
+    with SSHAdmission().hold_interactive(target, profile) as lease1:
+        with SSHAdmission().hold_interactive(target, profile) as lease2:
+            lease1()
+            lease2()
+            with pytest.raises(shared.ConcurrencyWaitTimeoutError):
+                with SSHAdmission().hold_interactive(target, profile):
+                    pytest.fail("third concurrent interactive session should exceed limit=2")
+    assert all(not members for members in redis.zsets.values())
+
+
+def test_interactive_device_quota_allows_concurrent_sessions_locally(monkeypatch):
+    monkeypatch.setattr(
+        "src.common.config.get_settings",
+        lambda: settings(
+            PATROL_DISTRIBUTED_CONCURRENCY_ENABLED=False,
+            PATROL_MAX_CONCURRENCY=10,
+            PATROL_SITE_MAX_CONCURRENCY=10,
+            DEVICE_ACCESS_INTERACTIVE_DEVICE_CONCURRENCY=2,
+            DEVICE_ACCESS_INTERACTIVE_WAIT_SECONDS=1,
+        ),
+    )
+    target = Target("a", "192.0.2.1")
+    profile = ConnectionProfile("manual", "operator")
+    with SSHAdmission().hold_interactive(target, profile):
+        with SSHAdmission().hold_interactive(target, profile):
+            with pytest.raises(shared.ConcurrencyWaitTimeoutError):
+                with SSHAdmission().hold_interactive(target, profile):
+                    pytest.fail("third local interactive session should exceed limit=2")

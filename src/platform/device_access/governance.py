@@ -88,7 +88,7 @@ def get_policy():
 
 
 def write_event(*, actor_id, source_app, kind, detail=None, status="success", session=None):
-    from .session_logs import is_connection_event, sync_log
+    from .session_logs import should_sync_immediately, sync_log
 
     identifier = "audit-" + uuid4().hex
     payload = redact(dict(detail or {}))
@@ -113,7 +113,7 @@ def write_event(*, actor_id, source_app, kind, detail=None, status="success", se
                 target.flush()
     except Exception:
         raise DeviceAccessError("audit_unavailable", "SSH 审计写入失败，操作已停止") from None
-    if is_connection_event(kind, payload):
+    if should_sync_immediately(kind, payload):
         session_id = payload["session_id"]
         if session is None:
             sync_log(session_id)

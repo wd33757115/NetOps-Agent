@@ -37,6 +37,7 @@ CONNECTION_KINDS = (
             "host_key_changed",
             "host_key_rejected",
             "host_key_accepted",
+            "host_key_auto_accepted",
             "host_key_restored",
         }
     )
@@ -47,6 +48,15 @@ BEIJING = timezone(timedelta(hours=8))
 
 def is_connection_event(kind, detail):
     return kind in CONNECTION_KINDS and bool(detail.get("session_id"))
+
+
+def should_sync_immediately(kind, detail):
+    """Sync object storage synchronously on open (fail-closed probe) and close.
+
+    Intermediate events are already durable in PostgreSQL audit_logs and projected
+    into object storage on close (or on demand when read_log() is called mid-session).
+    """
+    return kind in (START_KINDS | CLOSE_KINDS) and bool(detail.get("session_id"))
 
 
 def connection_condition():
@@ -214,6 +224,7 @@ def _content(metadata, records):
         "host_key_rejected": "主机密钥被拒绝",
         "batch_device_finished": "批量设备结束",
         "host_key_accepted": "主机密钥已接受",
+        "host_key_auto_accepted": "自动更新主机密钥",
         "host_key_restored": "主机密钥已恢复",
         "terminal_input_rejected": "终端输入被拒绝",
     }

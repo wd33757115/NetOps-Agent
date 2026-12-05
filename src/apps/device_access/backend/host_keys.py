@@ -144,6 +144,14 @@ class HostKeyStore:
                 HostKey, (DOMAIN, str(ipaddress.ip_address(host)), port), with_for_update=True
             )
             previous = row.fingerprint_sha256 if row is not None else None
+            if (
+                row is not None
+                and row.status == "trusted"
+                and row.fingerprint_sha256 == confirmed
+                and not row.observed_fingerprint
+            ):
+                # Already trusted at the exact confirmed fingerprint (e.g. concurrent confirm).
+                return metadata(row)
             if row is not None and row.status == "pending" and row.fingerprint_sha256 == confirmed:
                 row.status = "trusted"
             elif row is not None and row.observed_fingerprint == confirmed:

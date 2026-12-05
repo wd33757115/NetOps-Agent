@@ -36,7 +36,7 @@ def sessions():
 
 def access(
     ref, host, port, username, password, *, driver_kind="paramiko", platform=None,
-    auto_trust=False, device_name=None,
+    auto_trust=False, accept_changed=True, device_name=None,
 ):
     """One device, one login. Host keys come from this App's store."""
     trust = HostKeyStore()
@@ -49,7 +49,7 @@ def access(
     elif driver_kind == "paramiko":
         driver = ParamikoDriver(
             host_key_verifier=lambda target, port, key: trust.verify(
-                target.host, port, key, auto_trust=auto_trust
+                target.host, port, key, auto_trust=auto_trust, accept_changed=accept_changed
             )
         )
     else:
