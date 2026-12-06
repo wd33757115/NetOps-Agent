@@ -231,8 +231,7 @@ export default function TaskDrawer({
     preview
       && previewPayload === payloadKey
       && preview.platform_readiness?.can_launch
-      && preview.ready_count > 0
-      && preview.check_item_mode !== false,
+      && preview.ready_count > 0,
   )
 
   const buildGenericPayload = (): Record<string, unknown> | null => {
@@ -399,6 +398,11 @@ export default function TaskDrawer({
       width={540}
       open={open}
       onClose={onClose}
+      styles={{
+        header: { background: '#FAF9F5', borderBottom: '1px solid #E5E0D5' },
+        body: { background: '#FAF9F5' },
+        footer: { background: '#F4F2EC', borderTop: '1px solid #E5E0D5' },
+      }}
       footer={
         <div className="schd-drawer-footer">
           <Button onClick={onClose}>取消</Button>
@@ -527,10 +531,11 @@ export default function TaskDrawer({
                 message="预检未通过"
                 description={
                   <>
-                    {preview.check_item_mode === false && (
-                      <div>
-                        目标设备未发布检查项（无冻结运行包），生产巡检发起会被拒绝；请先在巡检应用完成检查项发布。
-                      </div>
+                    {!preview.platform_readiness?.can_launch && (
+                      <div>巡检运行环境未通过准入检查，请检查平台服务状态。</div>
+                    )}
+                    {preview.platform_readiness?.can_launch && preview.ready_count === 0 && !(preview.errors || []).length && (
+                      <div>当前范围内没有可巡检的设备，请核对目标分组、命令模板或连接配置。</div>
                     )}
                     {(preview.errors || []).slice(0, 3).map((item, index) => (
                       <div key={index}>
@@ -641,7 +646,7 @@ export default function TaskDrawer({
         {cronPreview && (
           <div className="schd-code">
             cron: {cronPreview}
-            <span className="schd-dim">　（北京时间）</span>
+            <span className="schd-dim" style={{ marginLeft: 8 }}>（北京时间）</span>
           </div>
         )}
       </div>

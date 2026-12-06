@@ -124,3 +124,68 @@ export function runDetailLink(
   }
   return null
 }
+
+export function shortCode(id: string | null | undefined): string {
+  if (!id) return '—'
+  const clean = id
+    .replace(/^patrol-batch-/, '')
+    .replace(/^schd-/, '')
+    .replace(/^task-/, '')
+    .replace(/^run-/, '')
+  if (clean.length <= 10) return clean
+  return `${clean.slice(0, 4)}…${clean.slice(-4)}`
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    /* fallback */
+  }
+  try {
+    const el = document.createElement('textarea')
+    el.value = text
+    el.setAttribute('readonly', '')
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    document.body.appendChild(el)
+    el.select()
+    const ok = document.execCommand('copy')
+    el.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+export function bjDateInfo(iso: string | null | undefined): {
+  y: number
+  m: number
+  d: number
+  hh: string
+  mm: string
+  dateKey: string
+  weekday: string
+} | null {
+  const parts = bjParts(iso)
+  if (!parts) return null
+  const weekday = WEEKDAYS[(new Date(parts.y, parts.m - 1, parts.d).getDay() + 6) % 7] || ''
+  return { ...parts, weekday }
+}
+
+export function diffDays(aKey: string, bKey: string): number {
+  const [ay, am, ad] = aKey.split('-').map(Number)
+  const [by, bm, bd] = bKey.split('-').map(Number)
+  return Math.round((new Date(ay, am - 1, ad).getTime() - new Date(by, bm - 1, bd).getTime()) / 86400000)
+}
+
+export function medianNumber(values: number[]): number | null {
+  if (!values.length) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+}

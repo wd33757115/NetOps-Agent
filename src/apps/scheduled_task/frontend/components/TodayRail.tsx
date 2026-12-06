@@ -97,14 +97,22 @@ function groupRailMarks(marks: RailMark[]): RailGroup[] {
 
 export interface TodayRailProps {
   events: ScheduleEvent[]
-  stats: ScheduledTaskOverviewStats | null
+  stats?: ScheduledTaskOverviewStats | null
   nowTick: number
   /** 当前用户身份尚未就绪时不渲染空态，避免首屏闪现"没有计划"。 */
   ownerReady: boolean
+  /** 默认在暖调编辑风里由顶部 KPI 账簿承载汇总指标，不重复渲染底栏统计。 */
+  showSummaryFooter?: boolean
 }
 
 /** 今日执行带：本人的 24h 时间轴——这个应用的本体就是"何时执行"。 */
-export default function TodayRail({ events, stats, nowTick, ownerReady }: TodayRailProps) {
+export default function TodayRail({
+  events,
+  stats,
+  nowTick,
+  ownerReady,
+  showSummaryFooter = false,
+}: TodayRailProps) {
   const marks = useMemo<RailMark[]>(() => {
     // 日历投影会把窗口内全部槽位展开为 planned，已执行槽位会同时返回 run；
     // 同任务同槽位只保留 run（状态灯），避免空心刻度与 LED 重叠。
@@ -204,7 +212,7 @@ export default function TodayRail({ events, stats, nowTick, ownerReady }: TodayR
         ))}
         {ownerReady && marks.length === 0 && <div className="schd-rail-empty">今天没有计划执行</div>}
       </div>
-      {stats && (
+      {showSummaryFooter && stats && (
         <div className="schd-rail-foot">
           <span><b>{stats.enabled_count}</b>启用 / 共 {stats.total_count} 个</span>
           <span><b>{stats.today_planned}</b>今日将执行</span>
