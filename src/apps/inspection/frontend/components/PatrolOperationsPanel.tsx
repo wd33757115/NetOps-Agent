@@ -3,8 +3,8 @@ import { inspectionView } from '../inspectionNavigation'
 import PatrolTaskInbox from '@netops/components/devices/PatrolTaskInbox'
 import { useSearchParams } from 'react-router-dom'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Descriptions, Input, Progress, Select, Space, Switch, Table, Tabs, Tag, Typography, type TableProps } from 'antd'
-import { DownloadOutlined, FileExcelOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons'
+import { Alert, Button, Descriptions, Dropdown, Pagination, Progress, Space, Spin, Tabs, Tag, Typography, message, type TableProps } from 'antd'
+import { CheckOutlined, CopyOutlined, DownloadOutlined, FileExcelOutlined, MoreOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons'
 import { useQuery } from 'react-query'
 import { useCanConfigureNetOps } from '@netops/context/AuthContext'
 import type { PatrolBatchDeviceItem, PatrolBatchDevicePage, PatrolBatchResultSummary, PatrolBatchSummary } from '@netops/services/api'
@@ -18,6 +18,17 @@ import PatrolReportDialog from '@netops/components/devices/PatrolReportDialog'
 import { businessHref } from '@netops/apps/appRoutes'
 import { inspectionBatchApi } from '../api'
 import { canCancelPatrolBatch } from '@netops/components/devices/patrolBatchLifecycle'
+import {
+  compactTaskId,
+  copyTextToClipboard,
+  diffDays,
+  fmtCompactDuration,
+  medianNumber,
+  shortTaskCode,
+  summarizeAnomalies,
+  toBjParts,
+  todayBjParts,
+} from '../editorialUtils'
 
 type TableColumns<T> = TableProps<T>['columns']
 
@@ -39,6 +50,13 @@ interface PatrolBatchCounts {
 interface PatrolOperationsPanelProps {
   embedded?: boolean
   onNewPatrol?: () => void
+  onLaunchOnline?: () => void
+  onOpenBatch?: (batchId: string) => void
+  onRetryBatch?: (batchId: string) => void
+  onRerunBatch?: (batchId: string) => void
+  onArchiveBatch?: (batchId: string) => void
+  onRestoreBatch?: (batchId: string) => void
+  batchActionLoading?: boolean
   activeBatchResultSummary?: PatrolBatchResultSummary
   activeBatch?: PatrolBatchSummary
   activeBatchDevices?: PatrolBatchDevicePage
@@ -91,15 +109,6 @@ interface PatrolOperationsPanelProps {
 const ACTIVE_STATUSES = new Set(['pending', 'queued', 'running', 'in_progress', 'collecting', 'dispatching'])
 const ACTIONABLE_STATUSES = new Set(['failed', 'cancelled'])
 const PATROL_BATCH_PAGE_SIZE_OPTIONS = ['25', '50', '100']
-
-const statusColor = (status: string) => {
-  if (status === 'completed') return 'green'
-  if (status === 'failed' || status.endsWith('_failed')) return 'red'
-  if (status === 'cancelled') return 'orange'
-  if (status === 'blocked_asset_missing' || status === 'unsupported') return 'orange'
-  if (ACTIVE_STATUSES.has(status) || status === 'collecting' || status === 'processing' || status === 'planned') return 'blue'
-  return 'default'
-}
 
 const statusText = (status: string) => {
   const text: Record<string, string> = {
@@ -163,6 +172,13 @@ const noEventReasonLabel = (reason: string) => {
 const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
   embedded = false,
   onNewPatrol,
+  onLaunchOnline,
+  onOpenBatch,
+  onRetryBatch,
+  onRerunBatch,
+  onArchiveBatch,
+  onRestoreBatch,
+  batchActionLoading,
   activeBatchResultSummary,
   activeBatch,
   activeBatchDevices,
@@ -176,7 +192,6 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
   patrolBatchPageSize,
   patrolBatchSearch,
   patrolBatchStatus,
-  patrolBatchColumns,
   showArchivedBatches,
   onClearActiveBatch,
   onCancelBatch,
@@ -209,6 +224,31 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
   const isMobile = useIsMobile()
   const [liveEvents, setLiveEvents] = useState<Array<Record<string, unknown>>>([])
   const [liveStreamUnavailable, setLiveStreamUnavailable] = useState(false)
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
+  const [onlineSearchInput, setOnlineSearchInput] = useState(patrolBatchSearch)
+  const [detailDeviceSearchInput, setDetailDeviceSearchInput] = useState(batchDeviceSearch)
+  const [dossierTab, setDossierTab] = useState<'overview' | 'devices'>('overview')
+  const [deviceMiniFilter, setDeviceMiniFilter] = useState<'all' | 'abnormal' | 'ok'>('all')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  const handleCopyBatchId = async (id: string) => {
+    const ok = await copyTextToClipboard(id)
+    if (ok) {
+      setCopiedId(id)
+      message.success('已复制完整任务编号')
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600)
+    } else {
+      message.error('复制失败，请手动选中复制')
+    }
+  }
+
+  useEffect(() => {
+    setOnlineSearchInput(patrolBatchSearch)
+  }, [patrolBatchSearch])
+
+  useEffect(() => {
+    setDetailDeviceSearchInput(batchDeviceSearch)
+  }, [batchDeviceSearch])
 
   // The online page reads the same result model, opens the same report dialog and keeps its tab in the URL, as the offline page does.
   const [reportBatchId, setReportBatchId] = useState<string>()
@@ -282,73 +322,847 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
       .slice(0, 3)
   }, [activeBatchResultSummary])
 
+  const [patrolParams, setPatrolParams] = useSearchParams()
+  const activeViewKey = inspectionView(patrolParams).key
+  const isOnlineListVisible = activeViewKey === 'online' && !activePatrolBatchId
+
+  const selectedOnlineBatch = useMemo(
+    () => patrolBatches.find((b) => b.patrol_batch_id === selectedBatchId) || patrolBatches[0] || null,
+    [patrolBatches, selectedBatchId],
+  )
+
+  const selectedBatchDevicesQuery = useQuery(
+    ['online-dossier-devices', selectedOnlineBatch?.patrol_batch_id],
+    () => inspectionBatchApi.listPatrolBatchDevices(selectedOnlineBatch!.patrol_batch_id, { limit: 20 }),
+    {
+      enabled: Boolean(isOnlineListVisible && selectedOnlineBatch?.patrol_batch_id),
+      staleTime: 15000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  )
+
+  const selectedBatchAnalysisQuery = useQuery(
+    ['online-dossier-analysis', selectedOnlineBatch?.patrol_batch_id],
+    () => inspectionBatchApi.getPatrolBatchResultSummary(selectedOnlineBatch!.patrol_batch_id),
+    {
+      enabled: Boolean(
+        isOnlineListVisible
+        && selectedOnlineBatch?.patrol_batch_id
+        && (selectedOnlineBatch.completed_count > 0 || selectedOnlineBatch.failed_count > 0),
+      ),
+      staleTime: 60000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  )
+
+  const onlineToday = useMemo(() => todayBjParts(), [])
+
+  const onlineKpis = useMemo(() => {
+    let activeBatches = 0
+    let activeRunningDevices = 0
+    let activeTotalDevices = 0
+    let coveredDevices = 0
+    let skippedDevices = 0
+    let failedDevices = 0
+    const durations: number[] = []
+
+    for (const b of patrolBatches) {
+      const target = Number(b.target_count ?? b.total ?? 0)
+      const running = Number(b.running_count || 0) + Number(b.pending_count || 0)
+      coveredDevices += target
+      skippedDevices += Number(b.skipped_count || 0)
+      failedDevices += Number(b.failed_count || 0)
+      if (running > 0 || ACTIVE_STATUSES.has(String(b.aggregate_status || '').toLowerCase())) {
+        activeBatches += 1
+        activeRunningDevices += Number(b.completed_count || 0)
+        activeTotalDevices += target
+      }
+      const s = Date.parse(b.created_at || '')
+      const e = Date.parse(b.completed_at || '')
+      if (!Number.isNaN(s) && !Number.isNaN(e) && e >= s) {
+        durations.push(e - s)
+      }
+    }
+    return {
+      activeBatches,
+      activeRunningDevices,
+      activeTotalDevices,
+      coveredDevices,
+      skippedDevices,
+      failedDevices,
+      medianMs: medianNumber(durations),
+    }
+  }, [patrolBatches])
+
+  const onlineDateGroups = useMemo(() => {
+    const map = new Map<string, PatrolBatchSummary[]>()
+    for (const b of patrolBatches) {
+      const key = toBjParts(b.created_at)?.dateKey || 'unknown'
+      const arr = map.get(key)
+      if (arr) arr.push(b)
+      else map.set(key, [b])
+    }
+    return Array.from(map.entries()).map(([dateKey, items]) => {
+      const parts = toBjParts(items[0]?.created_at)
+      const isToday = dateKey === onlineToday.dateKey && dateKey !== 'unknown'
+      const isYesterday = dateKey !== 'unknown' && onlineToday.dateKey !== '' && diffDays(dateKey, onlineToday.dateKey) === -1
+      return {
+        dateKey,
+        dayNum: parts ? String(parts.d).padStart(2, '0') : '—',
+        dateSub: parts ? `${parts.m}月 · ${parts.weekday}` : '时间未记录',
+        isToday,
+        isYesterday,
+        items,
+      }
+    })
+  }, [patrolBatches, onlineToday.dateKey])
+
+  const openOnlineBatch = (batchId: string) => {
+    if (onOpenBatch) {
+      onOpenBatch(batchId)
+      return
+    }
+    const next = new URLSearchParams(searchParams)
+    next.set('patrol_view', 'online')
+    next.set('patrol_batch_id', batchId)
+    setSearchParams(next)
+  }
+
+  const batchKindAndLabel = (batch: PatrolBatchSummary) => {
+    const raw = String(batch.aggregate_status || 'pending').toLowerCase()
+    const hasRunning = Number(batch.running_count || 0) + Number(batch.pending_count || 0) > 0
+    if (batch.archived) return { kind: 'archived', label: '已归档' }
+    if (hasRunning || ACTIVE_STATUSES.has(raw)) return { kind: 'active', label: '采集中' }
+    if (raw === 'cancelled') return { kind: 'cancelled', label: '已取消' }
+    if (raw === 'failed' || Number(batch.failed_count || 0) > 0) return { kind: 'abnormal', label: '有失败' }
+    return { kind: 'completed', label: '已完成' }
+  }
+
+  const classifyDeviceItem = (d: PatrolBatchDeviceItem) => {
+    const execSt = String(d.execution_status || d.workflow_status || '').toLowerCase()
+    const connSt = String(d.connection_status || '').toLowerCase()
+    const isSkipped = d.selection_status === 'skipped'
+    const isRun = ACTIVE_STATUSES.has(execSt) || execSt === 'collecting'
+    const isBad = isSkipped
+      || execSt === 'failed'
+      || execSt.endsWith('_failed')
+      || execSt === 'cancelled'
+      || connSt === 'failed'
+    const isOk = !isBad && !isRun && (execSt === 'completed' || execSt === 'succeeded' || execSt === 'success' || connSt === 'succeeded')
+    return { execSt, connSt, isSkipped, isRun, isBad, isOk }
+  }
+
+  const dossierDeviceRows = useMemo(() => {
+    const items = selectedBatchDevicesQuery.data?.items || []
+    return items.filter((d) => {
+      const { isBad, isOk } = classifyDeviceItem(d)
+      if (deviceMiniFilter === 'abnormal') return isBad
+      if (deviceMiniFilter === 'ok') return isOk
+      return true
+    })
+  }, [selectedBatchDevicesQuery.data, deviceMiniFilter])
+
+  const dossierAnomalySummary = useMemo(
+    () => summarizeAnomalies(selectedBatchAnalysisQuery.data?.risks),
+    [selectedBatchAnalysisQuery.data],
+  )
+
   const onlineContent = (
-  <Space direction="vertical" size={8} style={{ width: '100%' }}>
-    <Space direction="vertical" size={8} style={{ width: '100%' }}>
-      <div className="patrol-history__header">
-        <Space direction="vertical" size={0}>
-          <Typography.Text strong>巡检批次历史</Typography.Text>
-          <Typography.Text type="secondary">
-            数量均按设备统计；运行期间实时更新，结束后作为批次记录保留。
-          </Typography.Text>
-        </Space>
-        <div className="patrol-history__filters">
-          <Input.Search
-            key={patrolBatchSearch}
-            size="small"
-            allowClear
-            defaultValue={patrolBatchSearch}
-            placeholder="任务名称、批次号、范围或设备"
-            className="patrol-history__search"
-            onSearch={onPatrolBatchSearch}
-          />
-          <Select
-            size="small"
-            allowClear
-            placeholder="执行状态"
-            value={patrolBatchStatus}
-            style={{ width: 112 }}
-            options={[
-              { label: '运行中', value: 'active' },
-              { label: '已完成', value: 'completed' },
-              { label: '失败', value: 'failed' },
-              { label: '已取消', value: 'cancelled' },
-            ]}
-            onChange={onPatrolBatchStatusChange}
-          />
-          <Switch
-            aria-label="显示归档批次"
-            size="small"
-            checked={showArchivedBatches}
-            onChange={onToggleArchivedBatches}
-            checkedChildren="归档"
-            unCheckedChildren="当前"
-          />
-          <Button size="small" onClick={onRefreshPatrolBatches}>刷新批次</Button>
-        </div>
-      </div>
-      <Table<PatrolBatchSummary>
-        className="patrol-history-table"
-        rowKey="patrol_batch_id"
-        size="small"
-        loading={patrolBatchesLoading}
-        pagination={{
-          current: patrolBatchPage,
-          pageSize: patrolBatchPageSize,
-          total: patrolBatchTotal,
-          showSizeChanger: !isMobile,
-          showQuickJumper: !isMobile,
-          showLessItems: isMobile,
-          pageSizeOptions: PATROL_BATCH_PAGE_SIZE_OPTIONS,
-          showTotal: (total, range) => `第 ${range[0]}-${range[1]} 条，共 ${total} 个批次`,
-          onChange: onPatrolBatchPageChange,
-        }}
-        dataSource={patrolBatches}
-        columns={patrolBatchColumns}
-        scroll={{ x: 1300 }}
-      />
-    </Space>
-    {activePatrolBatchId && (
+    <div className="we-online-wrap">
+      {!activePatrolBatchId && (
+        <section className="we-workspace" aria-label="在线巡检工作区">
+          {/* Masthead */}
+          <header className="we-masthead">
+            <div className="we-masthead-left">
+              <div className="we-kicker">
+                <span>ONLINE PATROL</span>
+                <i className="we-kicker-dot" />
+                <span>{onlineToday.y}年{onlineToday.m}月{onlineToday.d}日 · {onlineToday.weekday}</span>
+                <i className="we-kicker-dot" />
+                <span>在线设备采集实时同步</span>
+              </div>
+              <div className="we-title-row">
+                <h1>在线巡检</h1>
+                {onlineKpis.activeBatches > 0 ? (
+                  <span className="we-live-pill">
+                    <i className="we-pulse-dot" />
+                    <span>
+                      {onlineKpis.activeBatches} 个批次采集中 · {onlineKpis.activeRunningDevices}/{onlineKpis.activeTotalDevices} 台
+                    </span>
+                  </span>
+                ) : (
+                  <span className="we-subtle-pill">
+                    {showArchivedBatches ? '正在查看已归档批次' : '数量按设备统计 · 实时更新'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="we-masthead-actions">
+              <div className="we-search-box">
+                <SearchOutlined aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="搜索在线巡检批次"
+                  placeholder="搜索任务名、批次号或范围…"
+                  value={onlineSearchInput}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setOnlineSearchInput(v)
+                    if (!v.trim() && patrolBatchSearch) onPatrolBatchSearch('')
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onPatrolBatchSearch(onlineSearchInput.trim())
+                  }}
+                />
+              </div>
+
+              <button type="button" className="we-btn we-btn-ghost" onClick={onRefreshPatrolBatches}>
+                <ReloadOutlined spin={Boolean(patrolBatchesLoading)} /> 刷新
+              </button>
+
+              {(onLaunchOnline || onNewPatrol) && (
+                <button type="button" className="we-btn we-btn-primary" onClick={onLaunchOnline || onNewPatrol}>
+                  <PlayCircleOutlined aria-hidden="true" /> 发起在线巡检
+                </button>
+              )}
+            </div>
+          </header>
+
+          {/* 4-column Editorial Ledger KPI Strip */}
+          <div className="we-kpi-ledger">
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>批次总数</span><span className="we-kpi-en">BATCHES</span></div>
+              <div className="we-kpi-val">
+                <span className="we-kpi-num">{patrolBatchTotal}</span>
+                <span className="we-kpi-unit">次</span>
+              </div>
+              <div className="we-kpi-note">
+                {onlineKpis.activeBatches > 0 ? `${onlineKpis.activeBatches} 次执行中` : '当前页 ' + patrolBatches.length + ' 条记录'}
+              </div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>覆盖设备</span><span className="we-kpi-en">COVERAGE</span></div>
+              <div className="we-kpi-val">
+                <span className="we-kpi-num">{onlineKpis.coveredDevices}</span>
+                <span className="we-kpi-unit">台次</span>
+              </div>
+              <div className="we-kpi-note">
+                {onlineKpis.skippedDevices > 0 ? `当前页含 ${onlineKpis.skippedDevices} 台次跳过` : `当前页 ${patrolBatches.length} 批累计目标设备`}
+              </div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>异常与失败</span><span className="we-kpi-en">ATTENTION</span></div>
+              <div className="we-kpi-val">
+                <span className={`we-kpi-num${onlineKpis.failedDevices > 0 ? ' is-alert' : ''}`}>
+                  {onlineKpis.failedDevices}
+                </span>
+                <span className="we-kpi-unit">台次</span>
+              </div>
+              <div className="we-kpi-note">当前页采集超时或执行失败设备</div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>中位耗时</span><span className="we-kpi-en">MEDIAN</span></div>
+              <div className="we-kpi-val">
+                <span className="we-kpi-num">
+                  {onlineKpis.medianMs != null ? Math.round(onlineKpis.medianMs / 1000) : '—'}
+                </span>
+                {onlineKpis.medianMs != null && <span className="we-kpi-unit">秒</span>}
+              </div>
+              <div className="we-kpi-note">基于当前页已完成批次统计</div>
+            </div>
+          </div>
+
+          {/* Asymmetric Split: Left Batch Stream + Right Online Dossier */}
+          <div className="we-split-grid">
+            <section className="we-paper-sheet we-ledger-sheet" aria-busy={patrolBatchesLoading}>
+              <div className="we-ledger-toolbar">
+                <div className="we-filter-tabs">
+                  {(
+                    [
+                      [undefined, '全部'],
+                      ['active', '运行中'],
+                      ['failed', '有失败'],
+                      ['completed', '已完成'],
+                      ['cancelled', '已取消'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val || 'all'}
+                      type="button"
+                      className={`we-filter-tab${(patrolBatchStatus || undefined) === val ? ' is-active' : ''}${val === 'failed' && onlineKpis.failedDevices > 0 ? ' has-alert' : ''}`}
+                      onClick={() => onPatrolBatchStatusChange(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="we-toolbar-right">
+                  <button
+                    type="button"
+                    className={`we-archive-pill${showArchivedBatches ? ' is-on' : ''}`}
+                    onClick={() => onToggleArchivedBatches(!showArchivedBatches)}
+                  >
+                    {showArchivedBatches ? '已归档' : '查看归档'}
+                  </button>
+                  <span className="we-toolbar-meta">共 {patrolBatchTotal} 个批次 · 按时间倒序</span>
+                </div>
+              </div>
+
+              <div className="we-stream">
+                {patrolBatchesLoading && !patrolBatches.length ? (
+                  <div className="we-empty-state"><Spin /><p>正在加载在线巡检批次…</p></div>
+                ) : onlineDateGroups.length === 0 ? (
+                  <div className="we-empty-state">
+                    <h3>暂无在线巡检批次</h3>
+                    <p>{patrolBatchSearch || patrolBatchStatus ? '尝试调整搜索词或切换状态筛选。' : '点击右上角“发起在线巡检”开始采集设备数据。'}</p>
+                  </div>
+                ) : (
+                  onlineDateGroups.map((group) => (
+                    <div key={group.dateKey} className={`we-date-group${group.isToday ? ' is-today' : ''}`}>
+                      <div className="we-date-gutter">
+                        <div className="we-date-gutter-inner">
+                          <div className="we-date-day">{group.dayNum}</div>
+                          <div className="we-date-sub">{group.dateSub}</div>
+                          {group.isToday && <span className="we-date-tag">今日</span>}
+                          {group.isYesterday && <span className="we-date-tag is-muted">昨日</span>}
+                        </div>
+                      </div>
+
+                      <div className="we-batch-rows">
+                        {group.items.map((batch) => {
+                          const parts = toBjParts(batch.created_at)
+                          const isSel = selectedOnlineBatch?.patrol_batch_id === batch.patrol_batch_id
+                          const { kind, label } = batchKindAndLabel(batch)
+                          const target = Number(batch.target_count ?? batch.total ?? 0)
+                          const completed = Number(batch.completed_count || 0)
+                          const failed = Number(batch.failed_count || 0)
+                          const running = Number(batch.running_count || 0) + Number(batch.pending_count || 0)
+                          const skipped = Number(batch.skipped_count || 0)
+                          const pct = target > 0 ? Math.min(100, Math.round(((completed + failed) / target) * 100)) : 0
+                          const barColor = kind === 'active'
+                            ? 'var(--we-accent)'
+                            : kind === 'abnormal'
+                              ? 'var(--we-bad)'
+                              : kind === 'cancelled'
+                                ? 'var(--we-warn)'
+                                : kind === 'archived'
+                                  ? 'var(--we-ink-4)'
+                                  : 'var(--we-ok)'
+                          const title = batch.ticket_id?.trim() || batch.target_label || '在线巡检任务'
+                          const scopeDesc = [
+                            batch.source === 'scheduled' ? '定时触发' : '手动发起',
+                            batch.target_label && batch.target_label !== title ? batch.target_label : `${target} 台设备`,
+                            skipped > 0 ? `跳过 ${skipped} 台` : '',
+                          ].filter(Boolean).join(' · ')
+
+                          return (
+                            <div
+                              key={batch.patrol_batch_id}
+                              role="button"
+                              tabIndex={0}
+                              className={`we-batch-row${isSel ? ' is-selected' : ''}`}
+                              onClick={() => {
+                                setSelectedBatchId(batch.patrol_batch_id)
+                                setDeviceMiniFilter('all')
+                              }}
+                              onDoubleClick={() => openOnlineBatch(batch.patrol_batch_id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setSelectedBatchId(batch.patrol_batch_id)
+                                }
+                              }}
+                            >
+                              <div className="we-row-time we-mono">
+                                {parts ? `${parts.hh}:${parts.mm}` : '—'}
+                              </div>
+
+                              <div className="we-row-main">
+                                <div className="we-row-title-line">
+                                  <span className="we-row-title" title={title}>{title}</span>
+                                  <span className="we-row-source we-mono">#{shortTaskCode(batch.patrol_batch_id)}</span>
+                                </div>
+                                <div className="we-row-scope">{scopeDesc}</div>
+                              </div>
+
+                              <div className="we-row-right">
+                                <div className={`we-row-status st-${kind}`}>
+                                  <i className="we-status-dot" />
+                                  <span>{label}</span>
+                                </div>
+                                <div className="we-progress-text we-mono">
+                                  {kind === 'active' ? (
+                                    <><span className="acc-num">{completed}/{target}</span> · {running} 采集中</>
+                                  ) : failed > 0 ? (
+                                    <>{completed}/{target} · <span className="bad-num">{failed} 失败</span></>
+                                  ) : (
+                                    <span>{completed}/{target} 正常</span>
+                                  )}
+                                </div>
+                                <div className="we-hair-bar">
+                                  <div className="we-hair-bar-fill" style={{ width: `${Math.max(kind === 'active' ? 8 : 0, pct)}%`, background: barColor }} />
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {patrolBatchTotal > patrolBatchPageSize && (
+                <div className="we-pager-bar">
+                  <Pagination
+                    size="small"
+                    current={patrolBatchPage}
+                    pageSize={patrolBatchPageSize}
+                    total={patrolBatchTotal}
+                    showSizeChanger={!isMobile}
+                    pageSizeOptions={PATROL_BATCH_PAGE_SIZE_OPTIONS}
+                    showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条，共 ${total} 个批次`}
+                    onChange={onPatrolBatchPageChange}
+                  />
+                </div>
+              )}
+            </section>
+
+            {/* Right: 388px Online Inspection Dossier */}
+            <aside className="we-paper-sheet we-dossier" aria-label="在线巡检卷宗">
+              {selectedOnlineBatch ? (() => {
+                const { kind, label } = batchKindAndLabel(selectedOnlineBatch)
+                const title = selectedOnlineBatch.ticket_id?.trim() || selectedOnlineBatch.target_label || '在线巡检任务'
+                const target = Number(selectedOnlineBatch.target_count ?? selectedOnlineBatch.total ?? 0)
+                const completed = Number(selectedOnlineBatch.completed_count || 0)
+                const failed = Number(selectedOnlineBatch.failed_count || 0)
+                const running = Number(selectedOnlineBatch.running_count || 0) + Number(selectedOnlineBatch.pending_count || 0)
+                const createdTs = Date.parse(selectedOnlineBatch.created_at || '')
+                const completedTs = Date.parse(selectedOnlineBatch.completed_at || '')
+                const durMs = !Number.isNaN(createdTs) && !Number.isNaN(completedTs) && completedTs >= createdTs
+                  ? completedTs - createdTs
+                  : null
+                const canStop = canCancelPatrolBatch({
+                  archived: selectedOnlineBatch.archived,
+                  dispatchStatus: selectedOnlineBatch.dispatch_status,
+                  runningCount: selectedOnlineBatch.running_count,
+                  pendingCount: selectedOnlineBatch.pending_count,
+                })
+                const devItems = selectedBatchDevicesQuery.data?.items || []
+                const badDevCount = devItems.filter((d) => classifyDeviceItem(d).isBad).length
+                const okDevCount = devItems.filter((d) => classifyDeviceItem(d).isOk).length
+                const skipped = Number(selectedOnlineBatch.skipped_count || 0)
+                const abnormalDevices = Math.min(target, Math.max(failed, dossierAnomalySummary.totalDevices))
+                const uncoveredDevices = Math.min(Math.max(0, target - abnormalDevices), skipped)
+                const normalDevices = Math.max(0, target - abnormalDevices - uncoveredDevices)
+                const coveredDevices = Math.max(0, target - failed - uncoveredDevices)
+                const coveragePct = target > 0
+                  ? (running > 0 ? Math.round((completed / target) * 100) : Math.round((coveredDevices / target) * 100))
+                  : null
+                const coverageText = running > 0
+                  ? `已采集 ${completed} / ${target} 台`
+                  : failed > 0
+                    ? `${failed} 台采集失败${uncoveredDevices > 0 ? ` · ${uncoveredDevices} 台未覆盖` : ''}`
+                    : uncoveredDevices > 0
+                      ? `${uncoveredDevices} 台未覆盖`
+                      : '覆盖完整'
+                const hasRealAnomaly = dossierAnomalySummary.totalItems > 0 || failed > 0
+                const selParts = toBjParts(selectedOnlineBatch.created_at)
+
+                const moreMenuItems = [
+                  ...(failed > 0 && onRetryBatch && !selectedOnlineBatch.archived ? [{
+                    key: 'retry',
+                    label: '重试失败设备',
+                    disabled: Boolean(batchActionLoading),
+                  }] : []),
+                  ...(onRerunBatch && !selectedOnlineBatch.archived && running === 0 ? [{
+                    key: 'rerun',
+                    label: '全量重跑',
+                    disabled: Boolean(batchActionLoading),
+                  }] : []),
+                  ...((selectedOnlineBatch.archived ? onRestoreBatch : onArchiveBatch) && running === 0 ? [{
+                    key: selectedOnlineBatch.archived ? 'restore' : 'archive',
+                    label: selectedOnlineBatch.archived ? '恢复批次' : '归档批次',
+                    danger: !selectedOnlineBatch.archived,
+                    disabled: Boolean(batchActionLoading),
+                  }] : []),
+                ]
+
+                return (
+                  <>
+                    <div className="we-dossier-head">
+                      <div className="we-dossier-top">
+                        <span className={`we-dossier-badge badge-${hasRealAnomaly && kind === 'completed' ? 'abnormal' : kind}`}>
+                          <i className="we-status-dot" />
+                          {hasRealAnomaly && kind === 'completed' ? '存在异常' : label}
+                        </span>
+                        <span className="we-dossier-id we-mono">
+                          在线采集 · #{shortTaskCode(selectedOnlineBatch.patrol_batch_id)}
+                        </span>
+                      </div>
+
+                      <h2 className="we-dossier-title" title={title}>{title}</h2>
+                      <p className="we-dossier-subtitle">
+                        {selectedOnlineBatch.target_label && selectedOnlineBatch.target_label !== title
+                          ? `${selectedOnlineBatch.target_label} · `
+                          : ''}
+                        {selParts ? `${selParts.m}月${selParts.d}日 ${selParts.hh}:${selParts.mm}` : '时间未记录'}
+                        {durMs != null ? ` · 耗时 ${fmtCompactDuration(durMs)}` : ''}
+                        {` · ${target} 台设备`}
+                      </p>
+
+                      <div className="we-dossier-facts">
+                        <div className="we-fact-item">
+                          <span>正常 / 总计</span>
+                          <strong className="we-mono">{normalDevices} / {target}</strong>
+                        </div>
+                        <div className="we-fact-item">
+                          <span>异常设备</span>
+                          <strong className={`we-mono${abnormalDevices > 0 ? ' is-bad' : ''}`}>
+                            {abnormalDevices} 台
+                          </strong>
+                        </div>
+                        <div className="we-fact-item">
+                          <span>{running > 0 ? '采集进度' : '规则覆盖'}</span>
+                          <strong className="we-mono">
+                            {coveragePct != null ? `${coveragePct}%` : '—'}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="we-dossier-tabs">
+                      <button
+                        type="button"
+                        className={`we-d-tab${dossierTab === 'overview' ? ' is-active' : ''}`}
+                        onClick={() => setDossierTab('overview')}
+                      >
+                        巡检概览
+                      </button>
+                      <button
+                        type="button"
+                        className={`we-d-tab${dossierTab === 'devices' ? ' is-active' : ''}`}
+                        onClick={() => setDossierTab('devices')}
+                      >
+                        设备明细 ({selectedBatchDevicesQuery.data?.total ?? target})
+                      </button>
+                    </div>
+
+                    <div className="we-dossier-body">
+                      {dossierTab === 'overview' ? (
+                        <>
+                          {target > 0 && (
+                            <div className="we-d-section">
+                              <div className="we-d-sec-head">
+                                <span>设备结论 · {target} 台</span>
+                                <span className="we-mono">
+                                  {failed > 0
+                                    ? `${failed} 台采集失败`
+                                    : uncoveredDevices > 0
+                                      ? `${uncoveredDevices} 未覆盖`
+                                      : '全部覆盖'}
+                                </span>
+                              </div>
+                              {target <= 24 ? (
+                                <div
+                                  className="we-dgrid"
+                                  style={target <= 6 ? { gridTemplateColumns: `repeat(${target}, minmax(0, 48px))` } : undefined}
+                                >
+                                  {Array.from({ length: normalDevices }).map((_, i) => (
+                                    <span key={`ok-${i}`} className="we-dcell" title="正常" />
+                                  ))}
+                                  {Array.from({ length: abnormalDevices }).map((_, i) => (
+                                    <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
+                                  ))}
+                                  {Array.from({ length: uncoveredDevices }).map((_, i) => (
+                                    <span key={`sk-${i}`} className="we-dcell is-skip" title="未覆盖" />
+                                  ))}
+                                </div>
+                              ) : target <= 80 ? (
+                                <div className="we-dgrid is-dense">
+                                  {Array.from({ length: normalDevices }).map((_, i) => (
+                                    <span key={`ok-${i}`} className="we-dcell" title="正常" />
+                                  ))}
+                                  {Array.from({ length: abnormalDevices }).map((_, i) => (
+                                    <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
+                                  ))}
+                                  {Array.from({ length: uncoveredDevices }).map((_, i) => (
+                                    <span key={`sk-${i}`} className="we-dcell is-skip" title="未覆盖" />
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="we-prop-wrap">
+                                  <div className="we-prop-bar">
+                                    {normalDevices > 0 && <i className="is-ok" style={{ flex: normalDevices }} />}
+                                    {abnormalDevices > 0 && <i className="is-bad" style={{ flex: abnormalDevices }} />}
+                                    {uncoveredDevices > 0 && <i className="is-skip" style={{ flex: uncoveredDevices }} />}
+                                  </div>
+                                  <div className="we-prop-note we-mono">
+                                    <span>{normalDevices} 正常</span>
+                                    {abnormalDevices > 0 && <b className="is-bad">{abnormalDevices} 异常</b>}
+                                    {uncoveredDevices > 0 && <span>{uncoveredDevices} 未覆盖</span>}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="we-d-section">
+                            <div className="we-kv">
+                              <span>数据来源</span><em>{selectedOnlineBatch.source === 'scheduled' ? '在线设备采集（定时触发）' : '在线设备采集'}</em>
+                              <span>覆盖说明</span><em>{coverageText}</em>
+                              <span>任务编号</span>
+                              <em className="we-id-copy-wrap" title={selectedOnlineBatch.patrol_batch_id}>
+                                <span className="we-mono">{compactTaskId(selectedOnlineBatch.patrol_batch_id)}</span>
+                                <button
+                                  type="button"
+                                  className={`we-copy-btn${copiedId === selectedOnlineBatch.patrol_batch_id ? ' is-copied' : ''}`}
+                                  aria-label="复制完整任务编号"
+                                  onClick={() => void handleCopyBatchId(selectedOnlineBatch.patrol_batch_id)}
+                                >
+                                  {copiedId === selectedOnlineBatch.patrol_batch_id ? <><CheckOutlined /> 已复制</> : <><CopyOutlined /> 复制</>}
+                                </button>
+                              </em>
+                            </div>
+                          </div>
+
+                          <div className="we-d-section is-last">
+                            <div className="we-d-sec-head">
+                              <span>异常项摘要</span>
+                              <span className={dossierAnomalySummary.totalItems > 0 || failed > 0 ? 'we-sec-bad' : ''}>
+                                {selectedBatchAnalysisQuery.isLoading
+                                  ? '读取中…'
+                                  : dossierAnomalySummary.totalItems > 0
+                                    ? `共 ${dossierAnomalySummary.totalItems} 项异常`
+                                    : failed > 0
+                                      ? `${failed} 台采集失败`
+                                      : '0 项异常'}
+                              </span>
+                            </div>
+
+                            {selectedBatchAnalysisQuery.isLoading ? (
+                              <p className="we-d-note">正在汇总检查项结论…</p>
+                            ) : dossierAnomalySummary.totalItems > 0 ? (
+                              <div className="we-findings">
+                                {dossierAnomalySummary.mode === 'device'
+                                  ? dossierAnomalySummary.byDevice.map((g) => (
+                                    <div key={g.device} className="we-finding-card">
+                                      <div className="we-finding-head">
+                                        <span>{g.device}</span>
+                                        <span className="we-mono">{g.count} 项异常</span>
+                                      </div>
+                                      <div className="we-finding-body">{g.descriptions.join('；')}</div>
+                                    </div>
+                                  ))
+                                  : dossierAnomalySummary.byType.map((g) => (
+                                    <div key={g.typeLabel} className="we-finding-card">
+                                      <div className="we-finding-head">
+                                        <span>{g.typeLabel}</span>
+                                        <span className="we-mono">{g.deviceCount} 台</span>
+                                      </div>
+                                      <div className="we-finding-body">
+                                        {g.sampleDevices.join('、')}
+                                        {g.deviceCount > g.sampleDevices.length ? ` 等 ${g.deviceCount} 台设备` : ''}（共 {g.itemCount} 项）
+                                      </div>
+                                    </div>
+                                  ))}
+                                {dossierAnomalySummary.restItems > 0 && (
+                                  <button type="button" className="we-text-link" onClick={() => openOnlineBatch(selectedOnlineBatch.patrol_batch_id)}>
+                                    其余 {dossierAnomalySummary.restItems} 项异常 → 进入详情查看全部
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <p className="we-d-note">
+                                {running > 0
+                                  ? '批次正在采集中，完成后将生成完整检查项结论与异常汇总。'
+                                  : failed > 0
+                                    ? `本次有 ${failed} 台设备未能完成采集，尚未产出检查项结论；切换至“设备明细”或进入详情可查看失败原因与原始回包。`
+                                    : '已评估检查项未发现异常；执行完成不等于设备健康，请结合覆盖范围与原始证据判断。'}
+                              </p>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="we-dev-filter-bar">
+                            <div className="we-mini-pills">
+                              <button
+                                type="button"
+                                className={`we-mini-pill${deviceMiniFilter === 'all' ? ' is-active' : ''}`}
+                                onClick={() => setDeviceMiniFilter('all')}
+                              >
+                                全部 ({devItems.length})
+                              </button>
+                              <button
+                                type="button"
+                                className={`we-mini-pill${deviceMiniFilter === 'abnormal' ? ' is-active' : ''}`}
+                                onClick={() => setDeviceMiniFilter('abnormal')}
+                              >
+                                异常 ({badDevCount})
+                              </button>
+                              <button
+                                type="button"
+                                className={`we-mini-pill${deviceMiniFilter === 'ok' ? ' is-active' : ''}`}
+                                onClick={() => setDeviceMiniFilter('ok')}
+                              >
+                                正常 ({okDevCount})
+                              </button>
+                            </div>
+                            <span className="we-toolbar-meta">
+                              {(selectedBatchDevicesQuery.data?.total || 0) > devItems.length ? '前 20 台' : '全部展示'}
+                            </span>
+                          </div>
+
+                          {selectedBatchDevicesQuery.isLoading ? (
+                            <div className="we-d-loading"><Spin size="small" /><span>加载设备明细…</span></div>
+                          ) : dossierDeviceRows.length === 0 ? (
+                            <p className="we-d-note">当前筛选条件下暂无设备记录。</p>
+                          ) : (
+                            <div className="we-dev-list">
+                              {dossierDeviceRows.map((dev) => {
+                                const { execSt, connSt, isSkipped, isRun: isDevRun, isBad: isDevBad, isOk: isDevOk } = classifyDeviceItem(dev)
+                                const dotCls = isDevBad ? 'is-bad' : isDevRun ? 'is-accent' : isDevOk ? 'is-ok' : 'is-muted'
+                                const dStart = Date.parse(dev.created_at || '')
+                                const dEnd = Date.parse(dev.completed_at || '')
+                                const dDur = !Number.isNaN(dStart) && !Number.isNaN(dEnd) && dEnd >= dStart ? fmtCompactDuration(dEnd - dStart) : null
+                                const connLabel = connSt === 'succeeded'
+                                  ? '采集成功'
+                                  : connSt === 'failed'
+                                    ? '采集失败'
+                                    : connSt === 'pending'
+                                      ? '采集中'
+                                      : connSt === 'not_attempted'
+                                        ? '未连接'
+                                        : ''
+                                const execLabel = execSt ? statusText(execSt) : ''
+                                const metaParts = [
+                                  isSkipped ? '预检跳过' : connLabel,
+                                  execLabel && execLabel !== connLabel && execLabel !== '-' ? execLabel : '',
+                                  dDur ? `耗时 ${dDur}` : '',
+                                ].filter(Boolean)
+                                const errText = dev.error_message
+                                  ? (dev.failure_code ? `${dev.failure_code}: ${dev.error_message}` : dev.error_message)
+                                  : ''
+                                return (
+                                  <div key={dev.device_id} className="we-dev-item">
+                                    <div className="we-dev-left">
+                                      <div className="we-dev-name-row">
+                                        <i className={`we-dot-sm ${dotCls}`} />
+                                        <span className="we-dev-name">{dev.device_name || dev.device_id}</span>
+                                        {dev.management_ip && <span className="we-dev-ip we-mono">{dev.management_ip}</span>}
+                                      </div>
+                                      <div className="we-dev-meta">
+                                        {metaParts.length > 0 ? metaParts.join(' · ') : '已纳入批次'}
+                                      </div>
+                                      {errText && <div className="we-dev-issue">{errText}</div>}
+                                    </div>
+                                    <div className="we-dev-actions">
+                                      {!isSkipped && (
+                                        <button
+                                          type="button"
+                                          className="we-link-btn"
+                                          onClick={() => onOpenDeviceEvidence(
+                                            dev.device_id,
+                                            dev.device_name,
+                                            dev.workflow_run_id,
+                                            selectedOnlineBatch.patrol_batch_id,
+                                          )}
+                                        >
+                                          证据
+                                        </button>
+                                      )}
+                                      {isDevRun && (
+                                        <button
+                                          type="button"
+                                          className="we-link-btn is-danger"
+                                          onClick={() => onCancelBatchDevice(
+                                            selectedOnlineBatch.patrol_batch_id,
+                                            dev.device_id,
+                                            dev.device_name || dev.device_id,
+                                          )}
+                                        >
+                                          停止
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    <div className="we-dossier-foot">
+                      <div className="we-foot-left">
+                        <button
+                          type="button"
+                          className="we-btn we-btn-ghost"
+                          disabled={Boolean(exportBatchReportLoading)}
+                          onClick={() => onExportBatchReport(selectedOnlineBatch.patrol_batch_id)}
+                        >
+                          {exportBatchReportLoading ? '导出中…' : '导出报告'}
+                        </button>
+                        {moreMenuItems.length > 0 && (
+                          <Dropdown
+                            trigger={['click']}
+                            menu={{
+                              items: moreMenuItems,
+                              onClick: ({ key }) => {
+                                const bid = selectedOnlineBatch.patrol_batch_id
+                                if (key === 'retry') onRetryBatch?.(bid)
+                                if (key === 'rerun') onRerunBatch?.(bid)
+                                if (key === 'archive') onArchiveBatch?.(bid)
+                                if (key === 'restore') onRestoreBatch?.(bid)
+                              },
+                            }}
+                          >
+                            <button type="button" className="we-btn we-btn-ghost we-btn-icon" aria-label="更多批次操作">
+                              <MoreOutlined />
+                            </button>
+                          </Dropdown>
+                        )}
+                      </div>
+
+                      <div className="we-foot-right">
+                        {canStop && (
+                          <button
+                            type="button"
+                            className="we-btn we-btn-danger-ghost"
+                            disabled={Boolean(cancelBatchLoading)}
+                            onClick={() => onCancelBatch(selectedOnlineBatch.patrol_batch_id)}
+                          >
+                            停止批次
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="we-btn we-btn-dossier-primary"
+                          onClick={() => openOnlineBatch(selectedOnlineBatch.patrol_batch_id)}
+                        >
+                          进入详情 →
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )
+              })() : (
+                <div className="we-empty-state" style={{ margin: 'auto' }}>
+                  <h3>选择在线巡检批次</h3>
+                  <p>点击左侧任意批次，在此查看设备明细、CLI 证据与结论摘要。</p>
+                </div>
+              )}
+            </aside>
+          </div>
+        </section>
+      )}
+      {activePatrolBatchId && (
       <InspectionDetailPage open title={activeBatch?.ticket_id?.trim() || activeBatch?.target_label || '在线巡检任务'}
         subtitle={activePatrolBatchId} backLabel="返回在线任务" onClose={onClearActiveBatch}
         extra={<Space>
@@ -472,95 +1286,206 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
             )}
 
           </Space> },
-          { key: 'devices', label: `设备 (${activeBatchDevices?.total ?? activeBatch?.target_count ?? activeBatchSummary.total})`, children: <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            <Space direction="vertical" size={8} style={{ width: '100%' }}>
-              <Space wrap>
-                <Typography.Text strong>设备执行明细</Typography.Text>
-                <Input.Search key={`${activePatrolBatchId}-${batchDeviceSearch}`} allowClear
-                  defaultValue={batchDeviceSearch}
-                  placeholder="搜索设备名、设备 ID 或管理地址" style={{ width: 320 }}
-                  onSearch={onBatchDeviceSearchChange}
-                  onChange={(event) => !event.target.value && onBatchDeviceSearchChange('')} />
-                <Select allowClear aria-label="设备选择结果" placeholder="全部设备" style={{ width: 160 }}
-                  value={batchDeviceSelectionStatus}
-                  onChange={onBatchDeviceSelectionStatusChange}
-                  options={[
-                    { value: 'launched', label: '已发起' },
-                    { value: 'skipped', label: '预检跳过' },
-                  ]} />
-              </Space>
+          { key: 'devices', label: `设备 (${activeBatchDevices?.total ?? activeBatch?.target_count ?? activeBatchSummary.total})`, children: (
+            <div className="we-detail-dev-wrap">
+              <div className="we-detail-dev-toolbar">
+                <div className="we-detail-dev-left">
+                  <span className="we-detail-dev-heading">设备执行明细</span>
+                  <div className="we-source-switch" role="tablist" aria-label="设备选择结果筛选">
+                    {(
+                      [
+                        [undefined, '全部设备'],
+                        ['launched', '已发起'],
+                        ['skipped', '预检跳过'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val || 'all'}
+                        type="button"
+                        role="tab"
+                        aria-selected={(batchDeviceSelectionStatus || undefined) === val}
+                        className={(batchDeviceSelectionStatus || undefined) === val ? 'is-on' : ''}
+                        onClick={() => onBatchDeviceSelectionStatusChange(val)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="we-search-box">
+                  <SearchOutlined aria-hidden="true" />
+                  <input
+                    type="search"
+                    aria-label="搜索批次设备"
+                    placeholder="搜索设备名、设备 ID 或管理地址…"
+                    value={detailDeviceSearchInput}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      setDetailDeviceSearchInput(val)
+                      if (!val.trim() && batchDeviceSearch) onBatchDeviceSearchChange('')
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') onBatchDeviceSearchChange(detailDeviceSearchInput.trim())
+                    }}
+                  />
+                </div>
+              </div>
+
               {activeBatchDevices ? (
-                <Table<PatrolBatchDeviceItem>
-                  rowKey="device_id"
-                  size="small"
-                  loading={activeBatchDevicesLoading}
-                  dataSource={activeBatchDevices.items}
-                  pagination={{
-                    current: batchDevicePage,
-                    pageSize: activeBatchDevices.limit,
-                    total: activeBatchDevices.total,
-                    showSizeChanger: false,
-                    showTotal: (total) => `共 ${total} 台设备`,
-                    onChange: onBatchDevicePageChange,
-                  }}
-                  columns={[
-                    { title: '设备', width: 260, render: (_, row) => (
-                      <Space direction="vertical" size={0}>
-                        <Typography.Text strong>{row.device_name || row.device_id}</Typography.Text>
-                        <Typography.Text type="secondary">{row.management_ip || row.device_id}</Typography.Text>
-                      </Space>
-                    ) },
-                    { title: '范围结果', dataIndex: 'selection_status', width: 120,
-                      render: (value) => (
-                        <Tag color={value === 'launched' ? 'green' : value === 'selected' ? 'blue' : 'orange'}>
-                          {value === 'launched' ? '已发起' : value === 'selected' ? '待分发' : '预检跳过'}
-                        </Tag>
-                      ) },
-                    { title: '登录 / 采集', dataIndex: 'connection_status', width: 130,
-                      render: (value) => <Tag color={value === 'succeeded' ? 'green' : value === 'failed' ? 'red' : value === 'pending' ? 'blue' : 'default'}>{value === 'succeeded' ? '成功' : value === 'failed' ? '失败' : value === 'pending' ? '处理中' : value === 'not_attempted' ? '未尝试' : '待确认'}</Tag> },
-                    { title: '执行状态', dataIndex: 'workflow_status', width: 120,
-                      render: (value, row) => {
-                        const executionStatus = row.execution_status || value
-                        return executionStatus ? <Tag color={statusColor(executionStatus)}>{statusText(executionStatus)}</Tag> : '-'
-                      } },
-                    { title: '失败原因', width: 320, render: (_, row) => row.error_message
-                      ? <Typography.Text type="danger">{row.failure_code ? `${row.failure_code}: ` : ''}{row.error_message}</Typography.Text>
-                      : <Typography.Text type="secondary">-</Typography.Text> },
-                    { title: '操作', width: 230, fixed: 'right', render: (_, row) => {
-                      const executionStatus = row.execution_status || row.workflow_status || ''
-                      return (
-                      <Space>
-                        <Button size="small" icon={<SearchOutlined />}
-                          onClick={() => onOpenDeviceEvidence(
-                            row.device_id,
-                            row.device_name,
-                            row.workflow_run_id,
-                            activePatrolBatchId,
-                          )}>巡检详情</Button>
-                        {ACTIONABLE_STATUSES.has(executionStatus) && (
-                          <Button size="small" icon={<ReloadOutlined />} loading={retryRunLoading}
-                            onClick={() => onRetryRun(row.device_id)}>重试</Button>
-                        )}
-                        {activePatrolBatchId && ACTIVE_STATUSES.has(executionStatus) && (
-                          <Button size="small" danger icon={<StopOutlined />} loading={cancelBatchLoading}
-                            onClick={() => onCancelBatchDevice(
-                              activePatrolBatchId,
-                              row.device_id,
-                              row.device_name || row.device_id,
-                            )}>停止</Button>
-                        )}
-                      </Space>
-                      )
-                    } },
-                  ]}
-                  scroll={{ x: 1200 }}
-                />
+                <section className="we-paper-sheet we-detail-dev-sheet" aria-busy={activeBatchDevicesLoading}>
+                  <div className="we-detail-dev-head">
+                    <span>设备 / 管理地址</span>
+                    <span>范围结果</span>
+                    <span>登录 / 采集</span>
+                    <span>执行状态</span>
+                    <span>耗时 / 失败说明</span>
+                    <span className="is-right">操作</span>
+                  </div>
+
+                  {activeBatchDevicesLoading && !activeBatchDevices.items.length ? (
+                    <div className="we-empty-state"><Spin /><p>正在加载设备清单…</p></div>
+                  ) : activeBatchDevices.items.length === 0 ? (
+                    <div className="we-empty-state">
+                      <h3>没有匹配的设备记录</h3>
+                      <p>尝试清空搜索关键词或切换范围筛选条件。</p>
+                    </div>
+                  ) : (
+                    <div className="we-detail-dev-list">
+                      {activeBatchDevices.items.map((row) => {
+                        const executionStatus = row.execution_status || row.workflow_status || ''
+                        const { isRun, isBad, isOk } = classifyDeviceItem(row)
+                        const dotCls = isBad ? 'is-bad' : isRun ? 'is-accent' : isOk ? 'is-ok' : 'is-muted'
+                        const selLabel = row.selection_status === 'launched'
+                          ? '已发起'
+                          : row.selection_status === 'selected'
+                            ? '待分发'
+                            : '预检跳过'
+                        const selPillCls = row.selection_status === 'launched'
+                          ? 'we-pill-ok'
+                          : row.selection_status === 'selected'
+                            ? 'we-pill-accent'
+                            : 'we-pill-warn'
+                        const connLabel = row.connection_status === 'succeeded'
+                          ? '采集成功'
+                          : row.connection_status === 'failed'
+                            ? '采集失败'
+                            : row.connection_status === 'pending'
+                              ? '处理中'
+                              : row.connection_status === 'not_attempted'
+                                ? '未尝试'
+                                : '待确认'
+                        const connPillCls = row.connection_status === 'succeeded'
+                          ? 'we-pill-ok'
+                          : row.connection_status === 'failed'
+                            ? 'we-pill-bad'
+                            : row.connection_status === 'pending'
+                              ? 'we-pill-accent'
+                              : 'we-pill-muted'
+                        const execCls = isBad ? 'st-abnormal' : isRun ? 'st-active' : isOk ? 'st-completed' : 'st-archived'
+                        const startTs = Date.parse(row.created_at || '')
+                        const endTs = Date.parse(row.completed_at || '')
+                        const durText = !Number.isNaN(startTs) && !Number.isNaN(endTs) && endTs >= startTs
+                          ? `耗时 ${fmtCompactDuration(endTs - startTs)}`
+                          : ''
+
+                        return (
+                          <div key={row.device_id} className="we-detail-dev-row">
+                            <div className="we-detail-dev-id">
+                              <div className="we-dev-name-row">
+                                <i className={`we-dot-sm ${dotCls}`} />
+                                <span className="we-detail-dev-name">{row.device_name || row.device_id}</span>
+                              </div>
+                              <div className="we-detail-dev-ip we-mono">{row.management_ip || row.device_id}</div>
+                            </div>
+
+                            <div>
+                              <span className={`we-pill ${selPillCls}`}>{selLabel}</span>
+                            </div>
+
+                            <div>
+                              <span className={`we-pill ${connPillCls}`}>{connLabel}</span>
+                            </div>
+
+                            <div>
+                              <span className={`we-row-status ${execCls}`}>
+                                <i className="we-status-dot" />
+                                <span>{executionStatus ? statusText(executionStatus) : '—'}</span>
+                              </span>
+                            </div>
+
+                            <div className="we-detail-dev-note">
+                              {row.error_message ? (
+                                <span className="we-dev-issue" style={{ marginTop: 0 }}>
+                                  {row.failure_code ? `${row.failure_code}: ` : ''}{row.error_message}
+                                </span>
+                              ) : (
+                                <span className="we-mono we-detail-dev-dur">{durText || '—'}</span>
+                              )}
+                            </div>
+
+                            <div className="we-detail-dev-ops">
+                              <button
+                                type="button"
+                                className="we-link-btn"
+                                onClick={() => onOpenDeviceEvidence(
+                                  row.device_id,
+                                  row.device_name,
+                                  row.workflow_run_id,
+                                  activePatrolBatchId,
+                                )}
+                              >
+                                巡检详情
+                              </button>
+                              {ACTIONABLE_STATUSES.has(executionStatus) && (
+                                <button
+                                  type="button"
+                                  className="we-link-btn"
+                                  disabled={Boolean(retryRunLoading)}
+                                  onClick={() => onRetryRun(row.device_id)}
+                                >
+                                  重试
+                                </button>
+                              )}
+                              {activePatrolBatchId && ACTIVE_STATUSES.has(executionStatus) && (
+                                <button
+                                  type="button"
+                                  className="we-link-btn is-danger"
+                                  disabled={Boolean(cancelBatchLoading)}
+                                  onClick={() => onCancelBatchDevice(
+                                    activePatrolBatchId,
+                                    row.device_id,
+                                    row.device_name || row.device_id,
+                                  )}
+                                >
+                                  停止
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div className="we-pager-bar">
+                    <Pagination
+                      size="small"
+                      current={batchDevicePage}
+                      pageSize={activeBatchDevices.limit}
+                      total={activeBatchDevices.total}
+                      showSizeChanger={false}
+                      showTotal={(total) => `共 ${total} 台设备`}
+                      onChange={onBatchDevicePageChange}
+                    />
+                  </div>
+                </section>
               ) : (
                 <Alert type="info" showIcon message="旧批次没有设备清单"
                   description="仍可查看最终报告；新发起批次会保存完整目标范围并支持服务端分页。" />
               )}
-            </Space>
-          </Space> },
+            </div>
+          ) },
           { key: 'flow', label: '巡检执行流程', children: <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <PatrolBatchPipeline
               batch={activeBatch}
@@ -664,9 +1589,8 @@ const PatrolOperationsPanel: React.FC<PatrolOperationsPanelProps> = ({
       {reportBatchId && <PatrolReportDialog key={reportBatchId} jobId={reportBatchId} onClose={() => setReportBatchId(undefined)} />}
       </InspectionDetailPage>
     )}
-  </Space>
+    </div>
   )
-  const [patrolParams, setPatrolParams] = useSearchParams()
   return (
     <Tabs
       destroyInactiveTabPane

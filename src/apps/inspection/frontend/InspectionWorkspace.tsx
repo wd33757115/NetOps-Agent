@@ -21,7 +21,7 @@ import { canCancelPatrolBatch } from '@netops/components/devices/patrolBatchLife
 import EvidenceTimeline from '@netops/components/devices/EvidenceTimeline';
 import { type DevicePatrolLaunchResult, type DevicePatrolPreview, type ManagedDevice, type PatrolBatchPage, type PatrolBatchResultSummary, type PatrolBatchDevicePage, type PatrolProductionReadiness, type WorkflowRunSummary } from '@netops/services/api';
 import { useIsMobile } from '@netops/hooks/useBreakpoint';
-const INSPECTION_THEME = { token: { colorPrimary: '#A94F2E', colorSuccess: '#55714B', colorWarning: '#A07B2E', colorError: '#A84A32', colorInfo: '#6B6859', colorText: '#191817', colorBorder: '#D7D3C4', colorBgContainer: '#FDFCFA', colorBgElevated: '#FDFCFA', borderRadius: 8, controlHeight: 36 } };
+const INSPECTION_THEME = { token: { colorPrimary: '#C96442', colorSuccess: '#4E6E52', colorWarning: '#A87628', colorError: '#B54534', colorInfo: '#737067', colorText: '#141413', colorBorder: '#E5E0D5', colorBgContainer: '#FDFCF9', colorBgElevated: '#FDFCF9', borderRadius: 8, controlHeight: 36 } };
 interface PatrolFormValues {
   save_baseline?: boolean;
   ticket_id?: string;
@@ -1110,11 +1110,19 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
       }} />}
       </Space>;
   };
-  return <ConfigProvider theme={INSPECTION_THEME}><InspectionLayout onNewPatrol={() => setSourcePickerOpen(true)}>
+  const openOnlinePatrolWizard = () => {
+    setSourcePickerOpen(false);
+    patrolForm.resetFields();
+    patrolForm.setFieldsValue(patrolDraft.values);
+    invalidatePatrolPreview();
+    setPatrolLaunch(null);
+    setPatrolOpen(true);
+  };
+  return <ConfigProvider theme={INSPECTION_THEME} button={{ autoInsertSpace: false }}><InspectionLayout onNewPatrol={() => setSourcePickerOpen(true)}>
       <Tabs activeKey={"patrol"} renderTabBar={() => <></>} items={[{
       key: 'patrol',
       label: '巡检运行',
-      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onCancelBatchDevice={confirmCancelPatrolBatchDevice} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => { void Promise.all([refetchActiveBatchRuns(), refetchActiveBatchResultSummary(), refetchActiveBatchDevices()]); }} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
+      children: <PatrolOperationsPanel embedded onNewPatrol={() => setSourcePickerOpen(true)} onLaunchOnline={openOnlinePatrolWizard} onOpenBatch={batchId => { setActivePatrolBatchId(batchId); setBatchDevicePage(1); setBatchDeviceSearch(''); setBatchDeviceSelectionStatus(undefined); }} onRetryBatch={batchId => retryPatrolBatch.mutate(batchId)} onRerunBatch={batchId => rerunPatrolBatch.mutate(batchId)} onArchiveBatch={batchId => archivePatrolBatch.mutate(batchId)} onRestoreBatch={batchId => restorePatrolBatch.mutate(batchId)} batchActionLoading={retryPatrolBatch.isLoading || rerunPatrolBatch.isLoading || archivePatrolBatch.isLoading || restorePatrolBatch.isLoading} activeBatch={activeBatch} activeBatchDevices={activeBatchDevices} activeBatchDevicesLoading={activeBatchDevicesLoading} activeBatchResultSummary={activeBatchResultSummary} activeBatchSummary={activeBatchSummary} activePatrolBatchId={activePatrolBatchId} patrolBatches={patrolBatches} patrolBatchesLoading={patrolBatchesLoading} patrolBatchTotal={patrolBatchPage?.total || 0} patrolBatchPage={batchHistoryPage} patrolBatchPageSize={batchHistoryPageSize} patrolBatchSearch={batchHistorySearch} patrolBatchStatus={batchHistoryStatus} patrolBatchColumns={patrolBatchColumns} showArchivedBatches={showArchivedPatrolBatches} onClearActiveBatch={() => setActivePatrolBatchId(null)} onCancelBatch={confirmCancelPatrolBatch} onCancelBatchDevice={confirmCancelPatrolBatchDevice} onExportBatchReport={batchId => exportPatrolBatchReport.mutate(batchId)} onExportBatchTechnicalWorkbook={batchId => exportPatrolBatchTechnicalWorkbook.mutate(batchId)} onExportBatchRawCli={batchId => exportPatrolBatchRawCli.mutate(batchId)} onExportBatchEvents={batchId => exportPatrolBatchEvents.mutate(batchId)} onOpenDeviceEvidence={openDeviceEvidenceTimeline} onRefreshActiveBatchRuns={() => { void Promise.all([refetchActiveBatchRuns(), refetchActiveBatchResultSummary(), refetchActiveBatchDevices()]); }} onRefreshPatrolBatches={() => refetchPatrolBatches()} onPatrolBatchPageChange={(page, pageSize) => {
         updateBatchHistoryQuery({
           patrol_batch_id: undefined,
           batch_page: pageSize === batchHistoryPageSize ? page : 1,

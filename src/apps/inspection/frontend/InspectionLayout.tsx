@@ -1,6 +1,6 @@
 import { InspectionPageHost } from './InspectionDetailPage'
 import React, { useEffect, useRef } from 'react'
-import { ArrowLeftOutlined, ArrowRightOutlined, CloudServerOutlined, FileTextOutlined, InboxOutlined, PlusOutlined, RadarChartOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, CloudServerOutlined, FileTextOutlined, InboxOutlined } from '@ant-design/icons'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from 'react-query'
 import { appRoutes, workbenchEnabled } from '@netops/apps/appRoutes'
@@ -10,15 +10,14 @@ import './InspectionWorkspace.css'
 
 const icons = [InboxOutlined, CloudServerOutlined, FileTextOutlined]
 
-export default function InspectionLayout({ children, onNewPatrol }: {
+export default function InspectionLayout({ children }: {
   children: React.ReactNode
-  onNewPatrol: () => void
+  onNewPatrol?: () => void
 }) {
   const [params, setParams] = useSearchParams()
   const view = inspectionView(params)
   const mainRef = useRef<HTMLElement>(null)
 
-  // 共享 patrol-inbox 查询缓存，零额外请求即可在侧栏展示最近任务数
   const onlineCountQuery = useQuery(
     ['patrol-inbox-online', ''],
     () => workflowApi.listPatrolBatches({ limit: 20, search: '' }),
@@ -29,9 +28,10 @@ export default function InspectionLayout({ children, onNewPatrol }: {
     () => offlinePatrolApi.list({ page_size: 20, search: '' }),
     { staleTime: 10000, keepPreviousData: true, refetchOnWindowFocus: false },
   )
-  const onlineCount = onlineCountQuery.data?.items?.length ?? null
-  const offlineCount = offlineCountQuery.data?.items?.length ?? null
-  const totalCount = onlineCount != null && offlineCount != null ? onlineCount + offlineCount : null
+  const onlineCount = onlineCountQuery.data?.total ?? onlineCountQuery.data?.items?.length ?? null
+  const offlineCount = offlineCountQuery.data?.total ?? offlineCountQuery.data?.items?.length ?? null
+  const recentTotal = (onlineCountQuery.data?.items?.length ?? 0) + (offlineCountQuery.data?.items?.length ?? 0)
+  const totalCount = onlineCountQuery.data && offlineCountQuery.data ? recentTotal : null
   const navCounts: Record<string, number | null> = {
     tasks: totalCount,
     online: onlineCount,
@@ -51,27 +51,14 @@ export default function InspectionLayout({ children, onNewPatrol }: {
     return () => observer.disconnect()
   }, [])
 
-  const isTasksView = view.key === 'tasks'
-
   return (
     <div className="inspection-app">
-      <div className="inspection-toolbar">
-        <Link to={workbenchEnabled ? appRoutes.workbench : '/'}>
-          <ArrowLeftOutlined aria-hidden="true" /> {workbenchEnabled ? '工作台' : '首页'}
-        </Link>
-        <span className="inspection-crumb-sep" aria-hidden="true">/</span>
-        <strong className="inspection-crumb-cur">网络巡检</strong>
-        <Link className="inspection-assistant-link" to="/">
-          知识问答 <ArrowRightOutlined aria-hidden="true" />
-        </Link>
-      </div>
-
       <div className="inspection-window">
         <aside className="inspection-sidebar">
           <div className="inspection-brand">
-            <span aria-hidden="true"><RadarChartOutlined /></span>
+            <span className="inspection-brand-mark" aria-hidden="true">N</span>
             <div>
-              <strong>网络巡检</strong>
+              <strong>NetOps</strong>
               <small>INSPECTION</small>
             </div>
           </div>
@@ -89,34 +76,38 @@ export default function InspectionLayout({ children, onNewPatrol }: {
                   onClick={() => {
                     const next = new URLSearchParams(params)
                     next.set('patrol_view', item.key)
+                    next.delete('patrol_batch_id')
+                    next.delete('offline_job_id')
                     setParams(next)
                   }}
                 >
                   <Icon aria-hidden="true" />
                   <span>{item.label}</span>
-                  {count != null && <em className="inspection-nav-cnt ins-num">{count}</em>}
+                  {count != null && <em className="inspection-nav-cnt we-mono">{count}</em>}
                 </button>
               )
             })}
           </nav>
         </aside>
 
-        <main className={`inspection-main${isTasksView ? ' is-tasks' : ''}`} ref={mainRef}>
-          <InspectionPageHost view={view.key}>
-            {!isTasksView && (
-              <header className="inspection-heading">
-                <div>
-                  <h1>{view.title}</h1>
-                  <p>{view.description}</p>
-                </div>
-                <button type="button" className="ins-pri-btn" onClick={onNewPatrol}>
-                  <PlusOutlined aria-hidden="true" /> 新建巡检
-                </button>
-              </header>
-            )}
-            <div className={`inspection-body${isTasksView ? ' is-tasks' : ''}`}>{children}</div>
-          </InspectionPageHost>
-        </main>
+        <div className="inspection-right-pane">
+          <div className="inspection-toolbar">
+            <Link to={workbenchEnabled ? appRoutes.workbench : '/'}>
+              <ArrowLeftOutlined aria-hidden="true" /> {workbenchEnabled ? '工作台' : '首页'}
+            </Link>
+            <span className="inspection-crumb-sep" aria-hidden="true">/</span>
+            <strong className="inspection-crumb-cur">网络巡检</strong>
+            <Link className="inspection-assistant-link" to="/">
+              知识问答 <ArrowRightOutlined aria-hidden="true" />
+            </Link>
+          </div>
+
+          <main className="inspection-main is-editorial" ref={mainRef}>
+            <InspectionPageHost view={view.key}>
+              <div className="inspection-body is-editorial">{children}</div>
+            </InspectionPageHost>
+          </main>
+        </div>
       </div>
     </div>
   )

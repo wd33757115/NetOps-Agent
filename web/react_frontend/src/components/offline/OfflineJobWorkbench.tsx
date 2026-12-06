@@ -6,9 +6,9 @@ import {
   Progress, Segmented, Select, Space, Spin, Steps, Switch, Table, Tabs, Tag, Typography, message,
 } from 'antd'
 import {
-  ArrowLeftOutlined, CheckCircleOutlined, CloudUploadOutlined, DeleteOutlined, DownloadOutlined, EyeOutlined,
+  ArrowLeftOutlined, CheckCircleOutlined, CheckOutlined, CloudUploadOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EyeOutlined,
   FolderOpenOutlined, MoreOutlined, PlayCircleOutlined, ReloadOutlined,
-  SafetyCertificateOutlined,
+  SafetyCertificateOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from 'react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -68,6 +68,51 @@ const jobTypeLabel = (
     return jobType === 'parser_validation' ? '单周期 CLI 样本' : '双周期 CLI 样本'
   }
   return jobType === 'history_compare' ? '双周期变化分析' : '单周期离线巡检'
+}
+
+const OFFLINE_WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const OFFLINE_BJ_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+const offlineBjParts = (iso?: string | null) => {
+  if (!iso) return null
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return null
+  const map = Object.fromEntries(OFFLINE_BJ_FMT.formatToParts(dt).map((p) => [p.type, p.value]))
+  const y = Number(map.year)
+  const m = Number(map.month)
+  const d = Number(map.day)
+  const hh = map.hour === '24' ? '00' : map.hour
+  const mm = map.minute
+  const weekday = OFFLINE_WEEKDAYS[(new Date(y, m - 1, d).getDay() + 6) % 7] || ''
+  return { y, m, d, hh, mm, dateKey: `${map.year}-${map.month}-${map.day}`, weekday }
+}
+
+const offlineShortCode = (id: string) => {
+  const clean = id.replace(/^offline-/, '').replace(/^patrol-current-offline-/, '')
+  return clean.length <= 10 ? clean : `${clean.slice(0, 4)}…${clean.slice(-4)}`
+}
+
+const offlineDiffDays = (aKey: string, bKey: string) => {
+  const [ay, am, ad] = aKey.split('-').map(Number)
+  const [by, bm, bd] = bKey.split('-').map(Number)
+  return Math.round((new Date(ay, am - 1, ad).getTime() - new Date(by, bm - 1, bd).getTime()) / 86400000)
+}
+
+const offlineStatusKind = (job: OfflinePatrolJob) => {
+  if (job.archived) return 'archived'
+  if (ACTIVE.has(job.status)) return 'active'
+  if (job.status === 'failed' || job.status === 'blocked' || Number(job.blocker_count || 0) > 0) return 'abnormal'
+  if (job.status === 'cancelled') return 'cancelled'
+  if (job.status === 'completed') return 'completed'
+  return 'attention'
 }
 
 const jobScaleLabel = (job: OfflinePatrolJob) => {
@@ -341,6 +386,41 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
   const [detailJobId, setDetailJobId] = useState<string | null>(focusedSourceJobId)
   const [detailTab, setDetailTab] = useState(focusedSourceJobTab)
   const [artifactLoading, setArtifactLoading] = useState<string | null>(null)
+  const [copiedOfflineId, setCopiedOfflineId] = useState<string | null>(null)
+
+  const handleCopyOfflineId = async (id: string) => {
+    let ok = false
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(id)
+        ok = true
+      }
+    } catch {
+      /* fallback */
+    }
+    if (!ok) {
+      try {
+        const el = document.createElement('textarea')
+        el.value = id
+        el.setAttribute('readonly', '')
+        el.style.position = 'fixed'
+        el.style.opacity = '0'
+        document.body.appendChild(el)
+        el.select()
+        ok = document.execCommand('copy')
+        el.remove()
+      } catch {
+        ok = false
+      }
+    }
+    if (ok) {
+      setCopiedOfflineId(id)
+      message.success('已复制完整任务编号')
+      window.setTimeout(() => setCopiedOfflineId((prev) => (prev === id ? null : prev)), 1600)
+    } else {
+      message.error('复制失败，请手动选中复制')
+    }
+  }
   const [draftJob, setDraftJob] = useState<OfflinePatrolJob | null>(null)
   const [jobType, setJobType] = useState<OfflinePatrolJobType>(
     initialJobType || (isAssetSource ? 'parser_validation' : searchParams.get('offline_kind') === 'history_compare' ? 'history_compare' : 'single_patrol'),
@@ -864,10 +944,661 @@ export const OfflineFileJobWorkbench: React.FC<OfflineFileJobWorkbenchProps> = (
       : ['baseline', 'current']
 
   const [reportJobId, setReportJobId] = useState<string>()
+  const [selectedOfflineId, setSelectedOfflineId] = useState<string | null>(null)
+  const [offlineSearchInput, setOfflineSearchInput] = useState('')
+
+  const offlineItems = useMemo(() => listQuery.data?.items || [], [listQuery.data])
+  const selectedOfflineJob = useMemo(
+    () => offlineItems.find((j) => j.id === selectedOfflineId) || offlineItems[0] || null,
+    [offlineItems, selectedOfflineId],
+  )
+
+  const offlineDossierReplay = useQuery(
+    ['offline-dossier-replay', selectedOfflineJob?.id],
+    () => jobApi.replay(selectedOfflineJob!.id),
+    {
+      enabled: Boolean(!isAssetSource && !isDetailPage && !detailJobId && selectedOfflineJob?.status === 'completed'),
+      staleTime: 60000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  )
+
+  const offlineToday = useMemo(() => offlineBjParts(new Date().toISOString()), [])
+
+  const offlineKpis = useMemo(() => {
+    let activeCnt = 0
+    let pendingCnt = 0
+    let completedCnt = 0
+    let doubleCnt = 0
+    for (const j of offlineItems) {
+      if (ACTIVE.has(j.status)) activeCnt += 1
+      else if (j.status === 'completed') completedCnt += 1
+      else if (j.status !== 'cancelled') pendingCnt += 1
+      if (j.job_type === 'history_compare') doubleCnt += 1
+    }
+    return {
+      total: listQuery.data?.total || offlineItems.length,
+      activeCnt,
+      pendingCnt,
+      completedCnt,
+      doubleCnt,
+      singleCnt: Math.max(0, offlineItems.length - doubleCnt),
+    }
+  }, [offlineItems, listQuery.data?.total])
+
+  const offlineDateGroups = useMemo(() => {
+    const map = new Map<string, OfflinePatrolJob[]>()
+    for (const j of offlineItems) {
+      const key = offlineBjParts(j.created_at)?.dateKey || 'unknown'
+      const arr = map.get(key)
+      if (arr) arr.push(j)
+      else map.set(key, [j])
+    }
+    const todayKey = offlineToday?.dateKey || ''
+    return Array.from(map.entries()).map(([dateKey, items]) => {
+      const parts = offlineBjParts(items[0]?.created_at)
+      const isToday = dateKey === todayKey && dateKey !== 'unknown'
+      const isYesterday = dateKey !== 'unknown' && todayKey !== '' && offlineDiffDays(dateKey, todayKey) === -1
+      return {
+        dateKey,
+        dayNum: parts ? String(parts.d).padStart(2, '0') : '—',
+        dateSub: parts ? `${parts.m}月 · ${parts.weekday}` : '时间未记录',
+        isToday,
+        isYesterday,
+        items,
+      }
+    })
+  }, [offlineItems, offlineToday?.dateKey])
+
+  const offlineDossierAnoms = useMemo(() => {
+    const risks = offlineDossierReplay.data?.risks || []
+    if (!risks.length) return { total: 0, deviceCount: 0, mode: 'device' as const, items: [] as Array<{ head: string; right: string; body: string }>, rest: 0 }
+    const devMap = new Map<string, { cnt: number; descs: Set<string> }>()
+    const typeMap = new Map<string, { cnt: number; devs: Set<string> }>()
+    const eventLabels: Record<string, string> = {
+      NumericHealthAbnormal: '数值指标异常',
+      OpticalPowerAbnormal: '光功率异常',
+      InterfaceDown: '接口状态异常',
+      InterfaceErrors: '接口错包异常',
+      BgpPeerDown: 'BGP 邻居异常',
+      OspfNeighborDown: 'OSPF 邻居异常',
+      VrrpStateAbnormal: 'VRRP 状态异常',
+      CpuHigh: 'CPU 占用异常',
+      MemoryHigh: '内存占用异常',
+    }
+    const fmtEntity = (raw?: string | null) => {
+      if (!raw) return ''
+      const s = String(raw).trim()
+      if (s.startsWith('[') && s.endsWith(']')) {
+        try {
+          const arr = JSON.parse(s)
+          if (Array.isArray(arr)) {
+            const cleaned = arr.map((x) => String(x ?? '').trim()).filter((x) => x && x !== 'aggregate' && x !== 'default' && x !== 'global')
+            return (cleaned.length ? cleaned : arr.map((x) => String(x ?? '').trim()).filter(Boolean)).join(' / ')
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      return s
+    }
+    for (const r of risks) {
+      const dev = r.device_name || r.device_id || '未命名设备'
+      const rawType = r.event_type || '检查项异常'
+      const label = eventLabels[rawType] || rawType.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.-]+/g, ' ').trim()
+      const entity = fmtEntity(r.entity_key)
+      const desc = entity ? `${label}（${entity}）` : label
+      const d = devMap.get(dev) || { cnt: 0, descs: new Set<string>() }
+      d.cnt += 1
+      d.descs.add(desc)
+      devMap.set(dev, d)
+      const t = typeMap.get(label) || { cnt: 0, devs: new Set<string>() }
+      t.cnt += 1
+      t.devs.add(dev)
+      typeMap.set(label, t)
+    }
+    if (devMap.size <= 3) {
+      const sorted = Array.from(devMap.entries()).sort((a, b) => b[1].cnt - a[1].cnt).slice(0, 3)
+      const shown = sorted.reduce((acc, [, v]) => acc + v.cnt, 0)
+      return {
+        total: risks.length,
+        deviceCount: devMap.size,
+        mode: 'device' as const,
+        items: sorted.map(([dev, v]) => ({ head: dev, right: `${v.cnt} 项异常`, body: Array.from(v.descs).slice(0, 2).join('；') })),
+        rest: Math.max(0, risks.length - shown),
+      }
+    }
+    const sorted = Array.from(typeMap.entries()).sort((a, b) => b[1].devs.size - a[1].devs.size || b[1].cnt - a[1].cnt).slice(0, 3)
+    const shown = sorted.reduce((acc, [, v]) => acc + v.cnt, 0)
+    return {
+      total: risks.length,
+      deviceCount: devMap.size,
+      mode: 'type' as const,
+      items: sorted.map(([label, v]) => {
+        const samples = Array.from(v.devs).slice(0, 2).join('、')
+        return {
+          head: label,
+          right: `${v.devs.size} 台`,
+          body: `${samples}${v.devs.size > 2 ? ` 等 ${v.devs.size} 台` : ''}（共 ${v.cnt} 项）`,
+        }
+      }),
+      rest: Math.max(0, risks.length - shown),
+    }
+  }, [offlineDossierReplay.data])
+
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {reportJobId && PatrolReportDialog && <PatrolReportDialog key={reportJobId} jobId={reportJobId} onClose={() => setReportJobId(undefined)} />}
-      {!isDetailPage && <>
+      {!isDetailPage && !isAssetSource && (
+        <section className="we-workspace" aria-label="离线巡检工作区">
+          {/* Masthead */}
+          <header className="we-masthead">
+            <div className="we-masthead-left">
+              <div className="we-kicker">
+                <span>OFFLINE PATROL</span>
+                <i className="we-kicker-dot" />
+                <span>{offlineToday ? `${offlineToday.y}年${offlineToday.m}月${offlineToday.d}日 · ${offlineToday.weekday}` : '离线档案'}</span>
+                <i className="we-kicker-dot" />
+                <span>单周期巡检与双周期变化分析</span>
+              </div>
+              <div className="we-title-row">
+                <h1>离线巡检</h1>
+                {offlineKpis.activeCnt > 0 ? (
+                  <span className="we-live-pill">
+                    <i className="we-pulse-dot" />
+                    <span>{offlineKpis.activeCnt} 个任务分析中</span>
+                  </span>
+                ) : (
+                  <span className="we-subtle-pill">
+                    {archived ? '正在查看已归档任务' : '导入原始采集文件 · 共用统一报告模板'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="we-masthead-actions">
+              <div className="we-search-box">
+                <SearchOutlined aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="搜索离线巡检任务"
+                  placeholder="搜索任务名称或任务 ID…"
+                  value={offlineSearchInput}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setOfflineSearchInput(v)
+                    if (!v.trim() && search) { setSearch(''); setPage(1) }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { setSearch(offlineSearchInput.trim()); setPage(1) }
+                  }}
+                />
+              </div>
+
+              <button type="button" className="we-btn we-btn-ghost" onClick={() => void refresh()}>
+                <ReloadOutlined spin={listQuery.isFetching} /> 刷新
+              </button>
+
+              <button type="button" className="we-btn we-btn-ghost" onClick={() => resetWizard('history_compare')}>
+                对比两个周期
+              </button>
+
+              <button type="button" className="we-btn we-btn-primary" onClick={() => resetWizard('single_patrol')}>
+                <CloudUploadOutlined aria-hidden="true" /> 发起离线巡检
+              </button>
+            </div>
+          </header>
+
+          {/* 4-column Editorial Ledger KPI Strip */}
+          <div className="we-kpi-ledger">
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>离线任务</span><span className="we-kpi-en">JOBS</span></div>
+              <div className="we-kpi-val">
+                <span className="we-kpi-num">{offlineKpis.total}</span>
+                <span className="we-kpi-unit">项</span>
+              </div>
+              <div className="we-kpi-note">当前页单周期 {offlineKpis.singleCnt} · 双周期 {offlineKpis.doubleCnt}</div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>分析中</span><span className="we-kpi-en">ACTIVE</span></div>
+              <div className="we-kpi-val">
+                <span className={`we-kpi-num${offlineKpis.activeCnt > 0 ? ' is-accent' : ''}`}>{offlineKpis.activeCnt}</span>
+                <span className="we-kpi-unit">项</span>
+              </div>
+              <div className="we-kpi-note">解析、比对与规则评估流水</div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>待处理</span><span className="we-kpi-en">PENDING</span></div>
+              <div className="we-kpi-val">
+                <span className={`we-kpi-num${offlineKpis.pendingCnt > 0 ? ' is-alert' : ''}`}>{offlineKpis.pendingCnt}</span>
+                <span className="we-kpi-unit">项</span>
+              </div>
+              <div className="we-kpi-note">待上传文件、确认映射或修复阻断</div>
+            </div>
+            <div className="we-kpi-cell">
+              <div className="we-kpi-label"><span>已就绪报告</span><span className="we-kpi-en">READY</span></div>
+              <div className="we-kpi-val">
+                <span className="we-kpi-num">{offlineKpis.completedCnt}</span>
+                <span className="we-kpi-unit">份</span>
+              </div>
+              <div className="we-kpi-note">支持复用原文件再次分析与 Word 导出</div>
+            </div>
+          </div>
+
+          {/* Asymmetric Split: Left Offline Stream + Right Offline Dossier */}
+          <div className="we-split-grid">
+            <section className="we-paper-sheet we-ledger-sheet" aria-busy={listQuery.isLoading}>
+              <div className="we-ledger-toolbar">
+                <div className="we-filter-tabs">
+                  {(
+                    [
+                      [undefined, '全部'],
+                      ['completed', '已完成'],
+                      ['running', '分析中'],
+                      ['blocked', '已阻断'],
+                      ['draft', '待上传'],
+                      ['failed', '失败'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val || 'all'}
+                      type="button"
+                      className={`we-filter-tab${status === val ? ' is-active' : ''}`}
+                      onClick={() => { setStatus(val); setPage(1) }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="we-toolbar-right">
+                  <div className="we-source-switch" role="tablist" aria-label="任务用途筛选">
+                    {(
+                      [
+                        [undefined, '全部用途'],
+                        ['single_patrol', '单周期'],
+                        ['history_compare', '双周期'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val || 'all'}
+                        type="button"
+                        role="tab"
+                        aria-selected={jobTypeFilter === val}
+                        className={jobTypeFilter === val ? 'is-on' : ''}
+                        onClick={() => { setJobTypeFilter(val as OfflinePatrolJobType | undefined); setPage(1) }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={`we-archive-pill${archived ? ' is-on' : ''}`}
+                    onClick={() => { setArchived(!archived); setPage(1) }}
+                  >
+                    {archived ? '已归档' : '查看归档'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="we-stream">
+                {listQuery.isLoading && !offlineItems.length ? (
+                  <div className="we-empty-state"><Spin /><p>正在加载离线巡检任务…</p></div>
+                ) : offlineDateGroups.length === 0 ? (
+                  <div className="we-empty-state">
+                    <h3>暂无离线巡检任务</h3>
+                    <p>{search || status || jobTypeFilter ? '调整筛选条件或搜索关键词后再试。' : '点击右上角“发起离线巡检”或“对比两个周期”导入采集文件。'}</p>
+                  </div>
+                ) : (
+                  offlineDateGroups.map((group) => (
+                    <div key={group.dateKey} className={`we-date-group${group.isToday ? ' is-today' : ''}`}>
+                      <div className="we-date-gutter">
+                        <div className="we-date-gutter-inner">
+                          <div className="we-date-day">{group.dayNum}</div>
+                          <div className="we-date-sub">{group.dateSub}</div>
+                          {group.isToday && <span className="we-date-tag">今日</span>}
+                          {group.isYesterday && <span className="we-date-tag is-muted">昨日</span>}
+                        </div>
+                      </div>
+
+                      <div className="we-batch-rows">
+                        {group.items.map((job) => {
+                          const parts = offlineBjParts(job.created_at)
+                          const isSel = selectedOfflineJob?.id === job.id
+                          const kind = offlineStatusKind(job)
+                          const label = statusLabel[job.status] || job.status
+                          const name = offlineJobDisplayName(job)
+                          const blockers = Number(job.blocker_count || 0)
+                          const warnings = Number(job.warning_count || 0)
+                          const pct = ACTIVE.has(job.status)
+                            ? Math.max(8, Number(job.progress?.percent || 0))
+                            : job.status === 'completed'
+                              ? 100
+                              : 35
+                          const barColor = kind === 'active'
+                            ? 'var(--we-accent)'
+                            : kind === 'abnormal'
+                              ? 'var(--we-bad)'
+                              : kind === 'completed'
+                                ? 'var(--we-ok)'
+                                : 'var(--we-warn)'
+
+                          return (
+                            <div
+                              key={job.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`we-batch-row${isSel ? ' is-selected' : ''}`}
+                              onClick={() => setSelectedOfflineId(job.id)}
+                              onDoubleClick={() => openDetail(job.id, job.status === 'completed')}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setSelectedOfflineId(job.id)
+                                }
+                              }}
+                            >
+                              <div className="we-row-time we-mono">
+                                {parts ? `${parts.hh}:${parts.mm}` : '—'}
+                              </div>
+
+                              <div className="we-row-main">
+                                <div className="we-row-title-line">
+                                  <span className="we-row-title" title={name}>{name}</span>
+                                  <span className="we-row-source">{jobTypeLabel(job.job_type, purpose)}</span>
+                                </div>
+                                <div className="we-row-scope">
+                                  {jobScaleLabel(job)}
+                                  {blockers > 0 ? ` · ${blockers} 项阻断` : warnings > 0 ? ` · ${warnings} 项覆盖提醒` : ''}
+                                </div>
+                              </div>
+
+                              <div className="we-row-right">
+                                <div className={`we-row-status st-${kind}`}>
+                                  <i className="we-status-dot" />
+                                  <span>{label}</span>
+                                </div>
+                                <div className="we-progress-text we-mono">
+                                  {ACTIVE.has(job.status) ? (
+                                    <span className="acc-num">{job.progress?.percent || 0}% · 处理中</span>
+                                  ) : blockers > 0 ? (
+                                    <span className="bad-num">{blockers} 项阻断</span>
+                                  ) : warnings > 0 ? (
+                                    <span>{warnings} 项覆盖提醒</span>
+                                  ) : (
+                                    <span>{job.preview_totals?.file_count ? `${job.preview_totals.file_count} 份文件` : '待上传'}</span>
+                                  )}
+                                </div>
+                                <div className="we-hair-bar">
+                                  <div className="we-hair-bar-fill" style={{ width: `${pct}%`, background: barColor }} />
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {(listQuery.data?.total || 0) > pageSize && (
+                <div className="we-pager-bar">
+                  <Pagination
+                    size="small"
+                    current={page}
+                    pageSize={pageSize}
+                    total={listQuery.data?.total || 0}
+                    showSizeChanger={!isMobile}
+                    pageSizeOptions={PAGE_SIZE_OPTIONS}
+                    showTotal={(total, range) => `第 ${range[0]}-${range[1]} 条，共 ${total} 个任务`}
+                    onChange={(next, size) => { setPage(size === pageSize ? next : 1); setPageSize(size) }}
+                  />
+                </div>
+              )}
+            </section>
+
+            {/* Right: 388px Offline Inspection Dossier */}
+            <aside className="we-paper-sheet we-dossier" aria-label="离线巡检卷宗">
+              {selectedOfflineJob ? (() => {
+                const job = selectedOfflineJob
+                const kind = offlineStatusKind(job)
+                const label = statusLabel[job.status] || job.status
+                const name = offlineJobDisplayName(job)
+                const parts = offlineBjParts(job.created_at)
+                const totals = job.preview_totals || {}
+                const blockers = Number(job.blocker_count || 0)
+                const warnings = Number(job.warning_count || 0)
+                const canResume = !job.archived && WIZARD_RESUMABLE.has(job.status)
+                const isDone = job.status === 'completed'
+                const totalDevs = Number(totals.device_count || 0)
+                const anomDevs = Math.min(totalDevs, offlineDossierAnoms.deviceCount)
+                const normalDevs = Math.max(0, totalDevs - anomDevs)
+                const hasRealAnomaly = offlineDossierAnoms.total > 0 || job.status === 'failed'
+                const badgeKind = hasRealAnomaly && kind === 'completed' ? 'abnormal' : kind
+                const badgeLabel = hasRealAnomaly && kind === 'completed' ? '存在异常' : label
+                const isDouble = job.job_type === 'history_compare'
+
+                const moreItems = [
+                  ...(isDone && !job.archived ? [{ key: 'rerun', label: '复用文件新建分析', disabled: rerunJob.isLoading }] : []),
+                  ...(ACTIVE.has(job.status) ? [{ key: 'cancel', label: '取消任务', danger: true }] : []),
+                  { key: job.archived ? 'restore' : 'archive', label: job.archived ? '恢复记录' : '归档记录', danger: !job.archived },
+                ]
+
+                return (
+                  <>
+                    <div className="we-dossier-head">
+                      <div className="we-dossier-top">
+                        <span className={`we-dossier-badge badge-${badgeKind}`}>
+                          <i className="we-status-dot" />
+                          {badgeLabel}
+                        </span>
+                        <span className="we-dossier-id we-mono">
+                          {isDouble ? '离线 · 双周期' : '离线文件'} · #{offlineShortCode(job.id)}
+                        </span>
+                      </div>
+
+                      <h2 className="we-dossier-title" title={name}>{name}</h2>
+                      <p className="we-dossier-subtitle">
+                        {jobTypeLabel(job.job_type, purpose)}
+                        {job.report_intent ? ` · ${reportIntentLabel[job.report_intent] || job.report_intent}` : ''}
+                        {parts ? ` · ${parts.m}月${parts.d}日 ${parts.hh}:${parts.mm}` : ''}
+                      </p>
+
+                      <div className="we-dossier-facts">
+                        <div className="we-fact-item">
+                          <span>正常 / 总计</span>
+                          <strong className="we-mono">{normalDevs} / {totalDevs}</strong>
+                        </div>
+                        <div className="we-fact-item">
+                          <span>异常设备</span>
+                          <strong className={`we-mono${anomDevs > 0 ? ' is-bad' : ''}`}>{anomDevs} 台</strong>
+                        </div>
+                        <div className="we-fact-item">
+                          <span>采集文件</span>
+                          <strong className="we-mono">{totals.file_count || 0} 份</strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="we-dossier-body">
+                      {totalDevs > 0 && (
+                        <div className="we-d-section">
+                          <div className="we-d-sec-head">
+                            <span>设备结论 · {totalDevs} 台</span>
+                            <span className="we-mono">
+                              {blockers > 0 ? `${blockers} 项阻断` : warnings > 0 ? `${warnings} 项覆盖提醒` : '全部覆盖'}
+                            </span>
+                          </div>
+                          {totalDevs <= 24 ? (
+                            <div
+                              className="we-dgrid"
+                              style={totalDevs <= 6 ? { gridTemplateColumns: `repeat(${totalDevs}, minmax(0, 48px))` } : undefined}
+                            >
+                              {Array.from({ length: normalDevs }).map((_, i) => (
+                                <span key={`ok-${i}`} className="we-dcell" title="正常" />
+                              ))}
+                              {Array.from({ length: anomDevs }).map((_, i) => (
+                                <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
+                              ))}
+                            </div>
+                          ) : totalDevs <= 80 ? (
+                            <div className="we-dgrid is-dense">
+                              {Array.from({ length: normalDevs }).map((_, i) => (
+                                <span key={`ok-${i}`} className="we-dcell" title="正常" />
+                              ))}
+                              {Array.from({ length: anomDevs }).map((_, i) => (
+                                <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="we-prop-wrap">
+                              <div className="we-prop-bar">
+                                {normalDevs > 0 && <i className="is-ok" style={{ flex: normalDevs }} />}
+                                {anomDevs > 0 && <i className="is-bad" style={{ flex: anomDevs }} />}
+                              </div>
+                              <div className="we-prop-note we-mono">
+                                <span>{normalDevs} 正常</span>
+                                {anomDevs > 0 && <b className="is-bad">{anomDevs} 异常</b>}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="we-d-section">
+                        <div className="we-kv">
+                          <span>数据来源</span><em>离线采集文件（{jobTypeLabel(job.job_type, purpose)}）</em>
+                          <span>数据规模</span><em>{jobScaleLabel(job)}</em>
+                          {blockers > 0 && <><span>阻断项</span><em style={{ color: 'var(--we-bad)', fontWeight: 500 }}>{blockers} 项需处理</em></>}
+                          {warnings > 0 && <><span>覆盖说明</span><em>{warnings} 项需结合证据复核</em></>}
+                          <span>任务编号</span>
+                          <em className="we-id-copy-wrap" title={job.id}>
+                            <span className="we-mono">{offlineShortCode(job.id)}</span>
+                            <button
+                              type="button"
+                              className={`we-copy-btn${copiedOfflineId === job.id ? ' is-copied' : ''}`}
+                              aria-label="复制完整任务编号"
+                              onClick={() => void handleCopyOfflineId(job.id)}
+                            >
+                              {copiedOfflineId === job.id ? <><CheckOutlined /> 已复制</> : <><CopyOutlined /> 复制</>}
+                            </button>
+                          </em>
+                        </div>
+                      </div>
+
+                      <div className="we-d-section is-last">
+                        <div className="we-d-sec-head">
+                          <span>异常项摘要</span>
+                          <span className={offlineDossierAnoms.total > 0 ? 'we-sec-bad' : ''}>
+                            {offlineDossierReplay.isLoading
+                              ? '读取中…'
+                              : isDone
+                                ? `共 ${offlineDossierAnoms.total} 项异常`
+                                : label}
+                          </span>
+                        </div>
+
+                        {offlineDossierReplay.isLoading ? (
+                          <p className="we-d-note">正在加载离线分析结论…</p>
+                        ) : offlineDossierAnoms.total > 0 ? (
+                          <div className="we-findings">
+                            {offlineDossierAnoms.items.map((it) => (
+                              <div key={it.head} className="we-finding-card">
+                                <div className="we-finding-head">
+                                  <span>{it.head}</span>
+                                  <span className="we-mono">{it.right}</span>
+                                </div>
+                                <div className="we-finding-body">{it.body}</div>
+                              </div>
+                            ))}
+                            {offlineDossierAnoms.rest > 0 && (
+                              <button
+                                type="button"
+                                className="we-text-link"
+                                onClick={() => openDetail(job.id, true)}
+                              >
+                                其余 {offlineDossierAnoms.rest} 项异常 → 查看完整结果
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="we-d-note">
+                            {isDone
+                              ? '已完成规则评估且未发现已匹配异常；进入结果页可核对变化明细、覆盖提醒与原始命令输出。'
+                              : canResume
+                                ? '当前任务尚未执行完成，可点击右下角继续上传文件、确认设备映射或启动分析。'
+                                : '任务正在后台处理中，请稍候查看结果。'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="we-dossier-foot">
+                      <div className="we-foot-left">
+                        {isDone && (
+                          <button
+                            type="button"
+                            className="we-btn we-btn-ghost"
+                            onClick={() => void downloadArtifact(job, 'report')}
+                          >
+                            导出报告
+                          </button>
+                        )}
+                        {moreItems.length > 0 && (
+                          <Dropdown
+                            trigger={['click']}
+                            menu={{
+                              items: moreItems,
+                              onClick: ({ key }) => {
+                                if (key === 'rerun') rerunJob.mutate(job.id)
+                                else jobAction.mutate({ id: job.id, action: key as any })
+                              },
+                            }}
+                          >
+                            <button type="button" className="we-btn we-btn-ghost we-btn-icon" aria-label="更多操作">
+                              <MoreOutlined />
+                            </button>
+                          </Dropdown>
+                        )}
+                      </div>
+
+                      <div className="we-foot-right">
+                        {canResume ? (
+                          <button
+                            type="button"
+                            className="we-btn we-btn-primary"
+                            disabled={resumeLoadingId === job.id}
+                            onClick={() => void resumeJob(job)}
+                          >
+                            {resumeActionLabel(job.status)} →
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="we-btn we-btn-dossier-primary"
+                            onClick={() => openDetail(job.id, isDone)}
+                          >
+                            {isDone ? '进入详情 →' : '查看进度 →'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )
+              })() : (
+                <div className="we-empty-state" style={{ margin: 'auto' }}>
+                  <h3>选择离线巡检任务</h3>
+                  <p>点击左侧任意离线任务，在此查看采集规模、异常摘要与快捷操作。</p>
+                </div>
+              )}
+            </aside>
+          </div>
+        </section>
+      )}
+      {!isDetailPage && isAssetSource && <>
       <div className="patrol-history__header">
         <Space direction="vertical" size={0}>
           <Typography.Text strong>{isAssetSource ? 'CLI 样本导入' : '离线巡检任务'}</Typography.Text>

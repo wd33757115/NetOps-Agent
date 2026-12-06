@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react'
 import { Alert, Spin, message } from 'antd'
 import {
+  CheckOutlined,
+  CopyOutlined,
   PlusOutlined,
   RadarChartOutlined,
   ReloadOutlined,
@@ -13,11 +15,22 @@ import {
   workflowApi,
   type OfflinePatrolAnalysisSummary,
   type OfflinePatrolJob,
-  type OfflinePatrolReportRisk,
   type PatrolBatchResultSummary,
   type PatrolBatchSummary,
 } from '@netops/services/api'
 import { inspectionBatchApi } from '../api'
+import {
+  compactTaskId,
+  copyTextToClipboard,
+  diffDays,
+  fmtCompactDuration,
+  fmtDuration,
+  shortTaskCode,
+  summarizeAnomalies,
+  toBjParts,
+  todayBjParts,
+  triggerBlobDownload,
+} from '../editorialUtils'
 
 type TaskSource = 'online' | 'offline'
 type StatusTab = 'all' | 'abnormal' | 'active' | 'attention' | 'normal'
@@ -39,6 +52,7 @@ interface TaskRow {
   failedDevices: number
   skippedDevices: number
   scopeText: string
+  targetLabel?: string
   metaSub: string
   durationMs: number | null
   note: string
@@ -46,169 +60,8 @@ interface TaskRow {
   rawOffline?: OfflinePatrolJob
 }
 
-const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 const ACTIVE_STATES = new Set(['active', 'running', 'in_progress', 'collecting', 'dispatching', 'queued', 'pending'])
 const ATTENTION_STATES = new Set(['blocked', 'draft', 'uploading', 'ready'])
-
-const BJ_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-interface BjDateParts {
-  y: number
-  m: number
-  d: number
-  hh: string
-  mm: string
-  dateKey: string
-  weekday: string
-}
-
-function toBjParts(iso?: string | null): BjDateParts | null {
-  if (!iso) return null
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return null
-  const map = Object.fromEntries(BJ_FMT.formatToParts(dt).map((p) => [p.type, p.value]))
-  const y = Number(map.year)
-  const m = Number(map.month)
-  const d = Number(map.day)
-  const hh = map.hour === '24' ? '00' : map.hour
-  const mm = map.minute
-  const weekday = WEEKDAYS[(new Date(y, m - 1, d).getDay() + 6) % 7] || ''
-  return { y, m, d, hh, mm, dateKey: `${map.year}-${map.month}-${map.day}`, weekday }
-}
-
-function fmtDuration(ms: number | null | undefined): string {
-  if (ms == null || ms < 0) return ''
-  const totalSec = Math.round(ms / 1000)
-  const min = Math.floor(totalSec / 60)
-  const sec = totalSec % 60
-  return min > 0 ? `${min} 分 ${String(sec).padStart(2, '0')} 秒` : `${sec} 秒`
-}
-
-function fmtCompactDuration(ms: number | null | undefined): string {
-  if (ms == null || ms < 0) return ''
-  const totalSec = Math.round(ms / 1000)
-  const min = Math.floor(totalSec / 60)
-  const sec = totalSec % 60
-  return min > 0 ? `${min}m ${String(sec).padStart(2, '0')}s` : `${sec}s`
-}
-
-function compactTaskId(id: string): string {
-  if (id.length <= 24) return id
-  return `${id.slice(0, 14)}…${id.slice(-4)}`
-}
-
-function shortTaskCode(id: string): string {
-  const clean = id.replace(/^patrol-batch-/, '').replace(/^patrol-current-offline-/, '')
-  if (clean.length <= 10) return clean
-  return `${clean.slice(0, 4)}…${clean.slice(-4)}`
-}
-
-function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-function diffDays(aKey: string, bKey: string): number {
-  const [ay, am, ad] = aKey.split('-').map(Number)
-  const [by, bm, bd] = bKey.split('-').map(Number)
-  return Math.round((new Date(ay, am - 1, ad).getTime() - new Date(by, bm - 1, bd).getTime()) / 86400000)
-}
-
-function humanizeEventType(eventType: string): string {
-  if (!eventType) return '检查项异常'
-  return eventType.replace(/[_.-]+/g, ' ').trim()
-}
-
-interface DeviceAnomalyGroup {
-  device: string
-  count: number
-  descriptions: string[]
-}
-
-interface TypeAnomalyGroup {
-  typeLabel: string
-  deviceCount: number
-  itemCount: number
-  sampleDevices: string[]
-}
-
-function summarizeAnomalies(risks: OfflinePatrolReportRisk[] | undefined): {
-  totalItems: number
-  totalDevices: number
-  mode: 'device' | 'type'
-  byDevice: DeviceAnomalyGroup[]
-  byType: TypeAnomalyGroup[]
-  restItems: number
-} {
-  const list = Array.isArray(risks) ? risks : []
-  if (list.length === 0) {
-    return { totalItems: 0, totalDevices: 0, mode: 'device', byDevice: [], byType: [], restItems: 0 }
-  }
-
-  const deviceMap = new Map<string, { count: number; descriptions: Set<string> }>()
-  const typeMap = new Map<string, { itemCount: number; devices: Set<string> }>()
-
-  for (const item of list) {
-    const devName = item.device_name || item.device_id || '未命名设备'
-    const label = humanizeEventType(item.event_type)
-    const detail = item.entity_key ? `${label}（${item.entity_key}）` : label
-
-    const devEntry = deviceMap.get(devName) || { count: 0, descriptions: new Set<string>() }
-    devEntry.count += 1
-    devEntry.descriptions.add(detail)
-    deviceMap.set(devName, devEntry)
-
-    const typeEntry = typeMap.get(label) || { itemCount: 0, devices: new Set<string>() }
-    typeEntry.itemCount += 1
-    typeEntry.devices.add(devName)
-    typeMap.set(label, typeEntry)
-  }
-
-  const byDevice: DeviceAnomalyGroup[] = Array.from(deviceMap.entries())
-    .map(([device, val]) => ({
-      device,
-      count: val.count,
-      descriptions: Array.from(val.descriptions).slice(0, 2),
-    }))
-    .sort((a, b) => b.count - a.count)
-
-  const byType: TypeAnomalyGroup[] = Array.from(typeMap.entries())
-    .map(([typeLabel, val]) => ({
-      typeLabel,
-      deviceCount: val.devices.size,
-      itemCount: val.itemCount,
-      sampleDevices: Array.from(val.devices).slice(0, 2),
-    }))
-    .sort((a, b) => b.deviceCount - a.deviceCount || b.itemCount - a.itemCount)
-
-  const mode = byDevice.length <= 3 ? 'device' : 'type'
-  const shownItems = mode === 'device'
-    ? byDevice.slice(0, 3).reduce((acc, g) => acc + g.count, 0)
-    : byType.slice(0, 3).reduce((acc, g) => acc + g.itemCount, 0)
-
-  return {
-    totalItems: list.length,
-    totalDevices: byDevice.length,
-    mode,
-    byDevice: byDevice.slice(0, 3),
-    byType: byType.slice(0, 3),
-    restItems: Math.max(0, list.length - shownItems),
-  }
-}
 
 export default function PatrolTaskInbox({
   onNewPatrol,
@@ -224,6 +77,18 @@ export default function PatrolTaskInbox({
   const [statusTab, setStatusTab] = useState<StatusTab>('all')
   const [selectedKey, setSelectedKey] = useState<string>()
   const [exportingId, setExportingId] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  const handleCopyTaskId = async (id: string) => {
+    const ok = await copyTextToClipboard(id)
+    if (ok) {
+      setCopiedId(id)
+      message.success('已复制完整任务编号')
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600)
+    } else {
+      message.error('复制失败，请手动选中复制')
+    }
+  }
 
   const online = useQuery(
     ['patrol-inbox-online', search],
@@ -269,23 +134,28 @@ export default function PatrolTaskInbox({
             ? 'abnormal'
             : 'completed'
       const statusLabel = isActive
-        ? '进行中'
+        ? '采集中'
         : isCancelled
           ? '已取消'
           : hasFail
             ? '存在异常'
-            : '执行完成'
+            : '已完成'
       const createdTs = Date.parse(row.created_at || '') || 0
       const finishedTs = Date.parse(row.completed_at || '') || 0
       const durationMs = createdTs > 0 && finishedTs >= createdTs ? finishedTs - createdTs : null
-      const metaParts = [`${total} 台设备`]
-      if (row.source === 'scheduled') metaParts.push('定时触发')
+      const taskName = row.ticket_id?.trim() || row.target_label || '在线巡检任务'
+      const metaParts = [
+        row.target_label && row.target_label !== taskName ? row.target_label : '',
+        row.source === 'scheduled' ? '定时触发' : '手动发起',
+        `${total} 台设备`,
+      ].filter(Boolean)
+      if (skipped > 0) metaParts.push(`跳过 ${skipped} 台`)
       if (durationMs != null && !isActive) metaParts.push(`耗时 ${fmtDuration(durationMs)}`)
 
       return {
         id: row.patrol_batch_id,
         key: `online:${row.patrol_batch_id}`,
-        name: row.target_label || row.ticket_id || '在线巡检任务',
+        name: taskName,
         source: 'online',
         sourceLabel: '在线采集',
         time: row.created_at || '',
@@ -299,10 +169,11 @@ export default function PatrolTaskInbox({
         failedDevices: failed,
         skippedDevices: skipped,
         scopeText: `${total} 台设备`,
+        targetLabel: row.target_label || '',
         metaSub: metaParts.join(' · '),
         durationMs,
         note: failed > 0 || skipped > 0
-          ? `${failed} 台失败 · ${skipped} 台未覆盖`
+          ? `${failed} 台异常 · ${skipped} 台未覆盖`
           : '核对检查项结论与覆盖范围',
         rawOnline: row,
       }
@@ -335,10 +206,12 @@ export default function PatrolTaskInbox({
             ? '存在异常'
             : isAttention
               ? '待处理'
-              : '执行完成'
-      const isDouble = row.job_type === 'double_period'
+              : '已完成'
+      const isDouble = row.job_type === 'history_compare'
       const scopeParts = [`${devices} 台设备`]
       if (files > 0) scopeParts.push(`${files} 份文件`)
+      const metaParts = [isDouble ? '双周期对比' : '单周期离线', ...scopeParts]
+      if (warnings > 0 && !blockers) metaParts.push(`${warnings} 项覆盖提醒`)
 
       return {
         id: row.id,
@@ -357,7 +230,7 @@ export default function PatrolTaskInbox({
         failedDevices: isFailed ? Math.max(1, blockers) : 0,
         skippedDevices: 0,
         scopeText: scopeParts.join(' · '),
-        metaSub: scopeParts.join(' · '),
+        metaSub: metaParts.join(' · '),
         durationMs: null,
         note: blockers > 0
           ? `${blockers} 项待处理`
@@ -381,13 +254,17 @@ export default function PatrolTaskInbox({
     let abnormal = 0
     let attention = 0
     let normal = 0
+    let onlineCnt = 0
+    let offlineCnt = 0
     for (const r of sourceScopedRows) {
+      if (r.source === 'online') onlineCnt += 1
+      else offlineCnt += 1
       if (r.statusKind === 'active') active += 1
       else if (r.statusKind === 'abnormal') abnormal += 1
       else if (r.statusKind === 'attention') attention += 1
       else if (r.statusKind === 'completed') normal += 1
     }
-    return { total: sourceScopedRows.length, active, abnormal, attention, normal }
+    return { total: sourceScopedRows.length, active, abnormal, attention, normal, onlineCnt, offlineCnt }
   }, [sourceScopedRows])
 
   const activeBannerTask = useMemo(
@@ -410,9 +287,10 @@ export default function PatrolTaskInbox({
     [filteredRows, selectedKey],
   )
 
-  // 按需懒加载选中已完成任务的详细摘要（带缓存，零拖慢首屏）
-  const selectedCompletedOnline = selected?.source === 'online' && (selected.statusKind === 'completed' || selected.statusKind === 'abnormal')
-  const selectedCompletedOffline = selected?.source === 'offline' && (selected.statusKind === 'completed' || selected.statusKind === 'abnormal')
+  const selectedCompletedOnline = selected?.source === 'online'
+    && (selected.statusKind === 'completed' || selected.statusKind === 'abnormal')
+  const selectedCompletedOffline = selected?.source === 'offline'
+    && (selected.statusKind === 'completed' || selected.statusKind === 'abnormal')
 
   const onlineSummaryQuery = useQuery<PatrolBatchResultSummary>(
     ['patrol-inbox-online-summary', selected?.id],
@@ -432,7 +310,6 @@ export default function PatrolTaskInbox({
     { enabled: Boolean(selectedCompletedOffline && selected?.id), staleTime: 60000, retry: false, refetchOnWindowFocus: false },
   )
 
-  // 右侧凭单派生指标（在线 / 离线共用结果模型）
   const dossier = useMemo(() => {
     if (!selected) return null
     const analysis = selected.source === 'online' ? onlineAnalysisQuery.data : offlineAnalysisQuery.data
@@ -447,16 +324,25 @@ export default function PatrolTaskInbox({
     const uncoveredDevices = Math.min(Math.max(0, totalDevices - failedOrAnomDevices), selected.skippedDevices)
     const normalDevices = Math.max(0, totalDevices - failedOrAnomDevices - uncoveredDevices)
 
-    // 覆盖率：优先取 check_item_summary.coverage，否则取设备执行覆盖比例
     let coveragePct: number | null = null
     let coverageDetailText = ''
     const cov = batchSummary?.check_item_summary?.coverage
     if (cov && cov.expected_check_count > 0) {
       coveragePct = Math.round((cov.assessed_check_count / cov.expected_check_count) * 100)
       coverageDetailText = `${cov.expected_check_count} 项检查项 · ${cov.insufficient_check_count || 0} 项未覆盖`
+    } else if (selected.statusKind === 'cancelled') {
+      coveragePct = totalDevices > 0 ? Math.round((selected.doneDevices / totalDevices) * 100) : null
+      coverageDetailText = '任务已取消'
     } else if (totalDevices > 0 && (selected.statusKind === 'completed' || selected.statusKind === 'abnormal')) {
-      coveragePct = Math.round(((totalDevices - uncoveredDevices) / totalDevices) * 100)
-      coverageDetailText = uncoveredDevices > 0 ? `${uncoveredDevices} 台未覆盖` : '覆盖完整'
+      const coveredDevices = Math.max(0, totalDevices - selected.failedDevices - uncoveredDevices)
+      coveragePct = Math.round((coveredDevices / totalDevices) * 100)
+      if (selected.failedDevices > 0) {
+        coverageDetailText = uncoveredDevices > 0
+          ? `${selected.failedDevices} 台采集失败 · ${uncoveredDevices} 台未覆盖`
+          : `${selected.failedDevices} 台采集失败`
+      } else {
+        coverageDetailText = uncoveredDevices > 0 ? `${uncoveredDevices} 台未覆盖` : '覆盖完整'
+      }
     } else if (totalDevices > 0 && selected.statusKind === 'active') {
       coveragePct = Math.round((selected.doneDevices / totalDevices) * 100)
       coverageDetailText = `已采集 ${selected.doneDevices} / ${totalDevices} 台`
@@ -490,9 +376,8 @@ export default function PatrolTaskInbox({
     selectedCompletedOffline,
   ])
 
-  const todayKey = useMemo(() => toBjParts(new Date().toISOString())?.dateKey || '', [])
+  const today = useMemo(() => todayBjParts(), [])
 
-  // 按北京时间日期分组（左日右表编年锚点）
   const dayGroups = useMemo(() => {
     const map = new Map<string, TaskRow[]>()
     for (const row of filteredRows) {
@@ -503,21 +388,18 @@ export default function PatrolTaskInbox({
     }
     return Array.from(map.entries()).map(([dateKey, items]) => {
       const sampleParts = toBjParts(items[0]?.time)
-      const isToday = dateKey === todayKey && dateKey !== 'unknown'
-      const isYesterday = dateKey !== 'unknown' && todayKey !== '' && diffDays(dateKey, todayKey) === -1
-      const anomCount = items.filter((r) => r.statusKind === 'abnormal').length
+      const isToday = dateKey === today.dateKey && dateKey !== 'unknown'
+      const isYesterday = dateKey !== 'unknown' && today.dateKey !== '' && diffDays(dateKey, today.dateKey) === -1
       return {
         dateKey,
         dayNum: sampleParts ? String(sampleParts.d).padStart(2, '0') : '—',
-        monthLabel: sampleParts ? `${sampleParts.m} 月` : '',
-        weekday: sampleParts?.weekday || '',
+        dateSub: sampleParts ? `${sampleParts.m}月 · ${sampleParts.weekday}` : '时间未记录',
         isToday,
         isYesterday,
-        anomCount,
         items,
       }
     })
-  }, [filteredRows, todayKey])
+  }, [filteredRows, today.dateKey])
 
   const loading = online.isLoading || offline.isLoading
   const fetching = online.isFetching || offline.isFetching
@@ -565,25 +447,43 @@ export default function PatrolTaskInbox({
   const selectedParts = selected ? toBjParts(selected.time) : null
 
   return (
-    <section className="ins-inbox" aria-label="巡检任务中心">
-      {/* 页头：76px 轻字重 DIN 大数字锚点 + 统一工具栏 */}
-      <header className="ins-head">
-        <div className="ins-hero-num ins-num">{loading ? '—' : counts.total}</div>
-        <div className="ins-hero-meta">
-          <h1>
-            巡检任务
-            {!loading && <span className="ins-num">最近 {counts.total} 项</span>}
-          </h1>
-          <p>汇总在线设备采集与离线文件分析，核对检查项结论、覆盖范围与原始证据 · 北京时间 UTC+8</p>
+    <section className="we-workspace" aria-label="巡检任务中心">
+      {/* Masthead */}
+      <header className="we-masthead">
+        <div className="we-masthead-left">
+          <div className="we-kicker">
+            <span>INSPECTION OVERVIEW</span>
+            <i className="we-kicker-dot" />
+            <span>{today.y}年{today.m}月{today.d}日 · {today.weekday}</span>
+            <i className="we-kicker-dot" />
+            <span>在线与离线统一档案</span>
+          </div>
+          <div className="we-title-row">
+            <h1>巡检任务</h1>
+            {activeBannerTask ? (
+              <button
+                type="button"
+                className="we-live-pill"
+                onClick={() => openTask(activeBannerTask)}
+              >
+                <i className="we-pulse-dot" />
+                <span>
+                  {counts.active} 个任务执行中 · {activeBannerTask.doneDevices}/{activeBannerTask.deviceCount || '—'} 台
+                </span>
+              </button>
+            ) : (
+              <span className="we-subtle-pill">在线、离线各取最近 20 项</span>
+            )}
+          </div>
         </div>
 
-        <div className="ins-tools">
-          <div className="ins-search">
+        <div className="we-masthead-actions">
+          <div className="we-search-box">
             <SearchOutlined aria-hidden="true" />
             <input
               type="search"
               aria-label="搜索巡检任务"
-              placeholder="搜索范围、任务或工单…"
+              placeholder="搜索任务名、范围或编号…"
               value={searchInput}
               onChange={(e) => {
                 const v = e.target.value
@@ -596,136 +496,124 @@ export default function PatrolTaskInbox({
             />
           </div>
 
-          <div className="ins-seg" role="tablist" aria-label="来源筛选">
-            {(
-              [
-                ['all', '全部'],
-                ['online', '在线'],
-                ['offline', '离线'],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                role="tab"
-                aria-selected={sourceFilter === val}
-                className={sourceFilter === val ? 'is-on' : ''}
-                onClick={() => setSourceFilter(val)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className="ins-ic-btn"
-            aria-label="刷新列表"
-            title="刷新"
-            onClick={refresh}
-          >
-            <ReloadOutlined spin={fetching} />
+          <button type="button" className="we-btn we-btn-ghost" onClick={refresh}>
+            <ReloadOutlined spin={fetching} /> 刷新
           </button>
 
           {onNewPatrol && (
-            <button type="button" className="ins-pri-btn" onClick={onNewPatrol}>
+            <button type="button" className="we-btn we-btn-primary" onClick={onNewPatrol}>
               <PlusOutlined aria-hidden="true" /> 新建巡检
             </button>
           )}
         </div>
       </header>
 
-      {/* 顶部细线读数条（与日程页 1:1 同款） */}
-      <div className="ins-stats" aria-label="当前列表统计">
-        <div className="ins-stat">
-          <span className="k">最近任务</span>
-          <b className="ins-num">{loading ? '—' : counts.total}<small> 项</small></b>
+      {/* Editorial Ledger KPI Strip */}
+      <div className="we-kpi-ledger" aria-label="当前列表统计">
+        <div className="we-kpi-cell">
+          <div className="we-kpi-label"><span>最近任务</span><span className="we-kpi-en">RECENT</span></div>
+          <div className="we-kpi-val">
+            <span className="we-kpi-num">{loading ? '—' : counts.total}</span>
+            <span className="we-kpi-unit">项</span>
+          </div>
+          <div className="we-kpi-note">在线 {counts.onlineCnt} 项 · 离线 {counts.offlineCnt} 项</div>
         </div>
-        <div className="ins-stat">
-          <span className="k">进行中</span>
-          <b className="ins-num">{loading ? '—' : counts.active}</b>
+        <div className="we-kpi-cell">
+          <div className="we-kpi-label"><span>执行中</span><span className="we-kpi-en">ACTIVE</span></div>
+          <div className="we-kpi-val">
+            <span className={`we-kpi-num${counts.active > 0 ? ' is-accent' : ''}`}>{loading ? '—' : counts.active}</span>
+            <span className="we-kpi-unit">项</span>
+          </div>
+          <div className="we-kpi-note">{activeBannerTask ? `当前：${activeBannerTask.name}` : '当前无在跑任务'}</div>
         </div>
-        <div className={`ins-stat${counts.abnormal > 0 ? ' is-bad' : ''}`}>
-          <span className="k">存在异常</span>
-          <b className="ins-num">{loading ? '—' : counts.abnormal}</b>
+        <div className="we-kpi-cell">
+          <div className="we-kpi-label"><span>存在异常</span><span className="we-kpi-en">ATTENTION</span></div>
+          <div className="we-kpi-val">
+            <span className={`we-kpi-num${counts.abnormal > 0 ? ' is-alert' : ''}`}>{loading ? '—' : counts.abnormal}</span>
+            <span className="we-kpi-unit">项</span>
+          </div>
+          <div className="we-kpi-note">需核对检查项结论与原始回包</div>
         </div>
-        <div className="ins-stat">
-          <span className="k">待处理</span>
-          <b className="ins-num">{loading ? '—' : counts.attention}</b>
-        </div>
-
-        <div className="ins-live-bar">
-          {activeBannerTask ? (
-            <>
-              <i className="ins-pulse" />
-              <span>正在执行</span>
-              <strong>{activeBannerTask.name}</strong>
-              {activeBannerTask.deviceCount > 0 && (
-                <b className="ins-num">
-                  {activeBannerTask.doneDevices} / {activeBannerTask.deviceCount} 台
-                </b>
-              )}
-              <button
-                type="button"
-                className="ins-live-go"
-                onClick={() => openTask(activeBannerTask)}
-              >
-                追踪 →
-              </button>
-            </>
-          ) : (
-            <span className="ins-live-idle">
-              {hasError ? '部分数据加载失败' : '在线、离线各取最近 20 项'}
-            </span>
-          )}
+        <div className="we-kpi-cell">
+          <div className="we-kpi-label"><span>待处理</span><span className="we-kpi-en">PENDING</span></div>
+          <div className="we-kpi-val">
+            <span className="we-kpi-num">{loading ? '—' : counts.attention}</span>
+            <span className="we-kpi-unit">项</span>
+          </div>
+          <div className="we-kpi-note">待上传文件、预检或确认映射</div>
         </div>
       </div>
 
       {hasError && (
         <Alert
-          className="ins-alert"
+          className="we-alert"
           showIcon
           type="warning"
           message="部分巡检任务加载失败，已加载任务仍可正常查看。"
-          action={<button type="button" className="ins-alert-btn" onClick={refresh}>重试</button>}
+          action={<button type="button" className="we-btn we-btn-ghost we-btn-xs" onClick={refresh}>重试</button>}
         />
       )}
 
-      {/* 双栏主体：左纯白编年清单 + 右 356px 巡检凭单 */}
-      <div className="ins-body">
-        <section className="ins-panel ins-list-card" aria-busy={loading}>
-          <div className="ins-lbar">
-            {(
-              [
-                ['all', '全部', counts.total],
-                ['abnormal', '存在异常', counts.abnormal],
-                ['active', '进行中', counts.active],
-                ['attention', '待处理', counts.attention],
-                ['normal', '执行完成', counts.normal],
-              ] as const
-            ).map(([tabKey, label, cnt]) => (
-              <button
-                key={tabKey}
-                type="button"
-                className={`ins-tab${statusTab === tabKey ? ' is-on' : ''}${tabKey === 'abnormal' && cnt > 0 ? ' is-bad' : ''}`}
-                onClick={() => setStatusTab(tabKey)}
-              >
-                {label}
-                <span className="cnt ins-num">{cnt}</span>
-              </button>
-            ))}
-            <span className="ins-lbar-note">按发起时间倒序</span>
+      {/* Asymmetric Split: Left Ledger + Right Dossier */}
+      <div className="we-split-grid">
+        <section className="we-paper-sheet we-ledger-sheet" aria-busy={loading}>
+          <div className="we-ledger-toolbar">
+            <div className="we-filter-tabs">
+              {(
+                [
+                  ['all', '全部', counts.total],
+                  ['abnormal', '存在异常', counts.abnormal],
+                  ['active', '进行中', counts.active],
+                  ['attention', '待处理', counts.attention],
+                  ['normal', '已完成', counts.normal],
+                ] as const
+              ).map(([tabKey, label, cnt]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  className={`we-filter-tab${statusTab === tabKey ? ' is-active' : ''}${tabKey === 'abnormal' && cnt > 0 ? ' has-alert' : ''}`}
+                  onClick={() => setStatusTab(tabKey)}
+                >
+                  {label}
+                  <span className="we-cnt we-mono">{cnt}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="we-toolbar-right">
+              <div className="we-source-switch" role="tablist" aria-label="来源筛选">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['online', '在线'],
+                    ['offline', '离线'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    role="tab"
+                    aria-selected={sourceFilter === val}
+                    className={sourceFilter === val ? 'is-on' : ''}
+                    onClick={() => setSourceFilter(val)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="we-toolbar-meta">共 {filteredRows.length} 条</span>
+            </div>
           </div>
 
-          <div className="ins-stream">
+          <div className="we-stream">
             {loading && !allRows.length ? (
-              <div className="ins-empty-box">
+              <div className="we-empty-state">
                 <Spin />
                 <p role="status">正在加载巡检任务…</p>
               </div>
             ) : dayGroups.length === 0 ? (
-              <div className="ins-empty-box">
-                <span className="ins-empty-ic"><RadarChartOutlined /></span>
+              <div className="we-empty-state">
+                <RadarChartOutlined className="we-empty-ic" />
                 <h3>{search || sourceFilter !== 'all' || statusTab !== 'all' ? '没有匹配的巡检任务' : '从一次巡检开始'}</h3>
                 <p>
                   {search || sourceFilter !== 'all' || statusTab !== 'all'
@@ -735,7 +623,7 @@ export default function PatrolTaskInbox({
                 {search || sourceFilter !== 'all' || statusTab !== 'all' ? (
                   <button
                     type="button"
-                    className="ins-btn"
+                    className="we-btn we-btn-ghost"
                     onClick={() => {
                       setSearch('')
                       setSearchInput('')
@@ -746,118 +634,98 @@ export default function PatrolTaskInbox({
                     清除筛选
                   </button>
                 ) : onNewPatrol ? (
-                  <button type="button" className="ins-pri-btn" onClick={onNewPatrol}>
+                  <button type="button" className="we-btn we-btn-primary" onClick={onNewPatrol}>
                     <PlusOutlined /> 创建首次巡检
                   </button>
                 ) : null}
               </div>
             ) : (
               dayGroups.map((group) => (
-                <div
-                  key={group.dateKey}
-                  className={`ins-day-grp${group.isToday ? ' is-today' : ''}`}
-                >
-                  <div className="ins-da">
-                    <b className="ins-num">{group.dayNum}</b>
-                    <span className="wd">
-                      {group.weekday || '未记录'}
-                      {group.isToday && <em>今天</em>}
-                      {group.isYesterday && <span className="yest">· 昨天</span>}
-                      {!group.isToday && !group.isYesterday && group.monthLabel && (
-                        <span className="yest">· {group.monthLabel}</span>
-                      )}
-                    </span>
-                    <span className="sub ins-num">
-                      {group.items.length} 项
-                      {group.anomCount > 0 ? <> · <i>{group.anomCount} 异常</i></> : null}
-                    </span>
+                <div key={group.dateKey} className={`we-date-group${group.isToday ? ' is-today' : ''}`}>
+                  <div className="we-date-gutter">
+                    <div className="we-date-gutter-inner">
+                      <div className="we-date-day">{group.dayNum}</div>
+                      <div className="we-date-sub">{group.dateSub}</div>
+                      {group.isToday && <span className="we-date-tag">今日</span>}
+                      {group.isYesterday && <span className="we-date-tag is-muted">昨日</span>}
+                    </div>
                   </div>
 
-                  <div className="ins-drows">
+                  <div className="we-batch-rows">
                     {group.items.map((row) => {
                       const parts = toBjParts(row.time)
                       const isSel = selected?.key === row.key
-                      const pct = row.deviceCount > 0
-                        ? Math.round((row.doneDevices / row.deviceCount) * 100)
-                        : 0
+                      const total = Math.max(1, row.deviceCount)
                       const normalEst = Math.max(0, row.deviceCount - row.failedDevices - row.skippedDevices)
-                      const covPct = row.deviceCount > 0
-                        ? Math.round(((row.deviceCount - row.skippedDevices) / row.deviceCount) * 100)
-                        : null
+                      const fillPct = row.statusKind === 'active'
+                        ? Math.max(8, Math.round((row.doneDevices / total) * 100))
+                        : row.statusKind === 'cancelled'
+                          ? (row.deviceCount > 0 ? Math.round((row.doneDevices / total) * 100) : 0)
+                          : row.deviceCount > 0
+                            ? Math.round(((row.deviceCount - row.skippedDevices) / total) * 100)
+                            : 100
+                      const barColor = row.statusKind === 'active'
+                        ? 'var(--we-accent)'
+                        : row.statusKind === 'abnormal'
+                          ? 'var(--we-bad)'
+                          : row.statusKind === 'attention'
+                            ? 'var(--we-warn)'
+                            : row.statusKind === 'cancelled'
+                              ? 'var(--we-ink-4)'
+                              : 'var(--we-ok)'
 
                       return (
-                        <button
+                        <div
                           key={row.key}
-                          type="button"
-                          className={`ins-row${isSel ? ' is-sel' : ''}`}
-                          aria-pressed={isSel}
+                          role="button"
+                          tabIndex={0}
+                          className={`we-batch-row${isSel ? ' is-selected' : ''}`}
                           onClick={() => setSelectedKey(row.key)}
                           onDoubleClick={() => openTask(row)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              setSelectedKey(row.key)
+                            }
+                          }}
                         >
-                          <span className="tm ins-num">
+                          <div className="we-row-time we-mono">
                             {parts ? `${parts.hh}:${parts.mm}` : '—'}
-                          </span>
+                          </div>
 
-                          <span className="rid">
-                            <span className="top">
-                              <b title={row.name}>{row.name}</b>
-                              <span className="src">{row.sourceLabel}</span>
-                            </span>
-                            <span className="sub">{row.metaSub}</span>
-                          </span>
+                          <div className="we-row-main">
+                            <div className="we-row-title-line">
+                              <span className="we-row-title" title={row.name}>{row.name}</span>
+                              <span className="we-row-source">{row.sourceLabel}</span>
+                            </div>
+                            <div className="we-row-scope">{row.metaSub}</div>
+                          </div>
 
-                          <span className="res">
-                            {row.statusKind === 'active' ? (
-                              <>
-                                <span className="res-top">
-                                  <span className="eacc ins-num">
-                                    {row.deviceCount > 0 ? `${row.doneDevices} / ${row.deviceCount}` : '执行中'}
-                                  </span>
-                                  <span>{row.deviceCount > 0 ? '台已采集' : '正在处理'}</span>
-                                </span>
-                                <span className="ins-pbar">
-                                  <i style={{ width: `${Math.max(8, pct)}%` }} />
-                                </span>
-                              </>
-                            ) : row.statusKind === 'abnormal' ? (
-                              <>
-                                <span className="res-top">
-                                  <span className="ebad">
-                                    {row.failedDevices > 0 ? `${row.failedDevices} 台异常` : '存在异常'}
-                                  </span>
-                                  {normalEst > 0 && <span>· {normalEst} 正常</span>}
-                                </span>
-                                <span className="res-sub ins-num">
-                                  {covPct != null ? `覆盖 ${covPct}%` : row.note}
-                                  {row.skippedDevices > 0 ? ` · ${row.skippedDevices} 未覆盖` : ''}
-                                </span>
-                              </>
-                            ) : row.statusKind === 'attention' ? (
-                              <>
-                                <span className="res-top"><span>{row.note}</span></span>
-                                <span className="res-sub">等待确认后执行</span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="res-top">
-                                  <b className="ins-num">
-                                    {row.deviceCount > 0 ? `${normalEst} / ${row.deviceCount}` : '已完成'}
-                                  </b>
-                                  {row.deviceCount > 0 && <span>设备已采集</span>}
-                                </span>
-                                <span className="res-sub ins-num">
-                                  {covPct != null ? `覆盖 ${covPct}%` : row.note}
-                                  {row.skippedDevices > 0 ? ` · ${row.skippedDevices} 未覆盖` : ''}
-                                </span>
-                              </>
-                            )}
-                          </span>
-
-                          <span className={`ins-st is-${row.statusKind}`}>
-                            <i className={`ins-dt is-${row.statusKind}`} />
-                            {row.statusLabel}
-                          </span>
-                        </button>
+                          <div className="we-row-right">
+                            <div className={`we-row-status st-${row.statusKind}`}>
+                              <i className="we-status-dot" />
+                              <span>{row.statusLabel}</span>
+                            </div>
+                            <div className="we-progress-text we-mono">
+                              {row.statusKind === 'active' ? (
+                                <><span className="acc-num">{row.doneDevices}/{row.deviceCount || '—'}</span> · 采集中</>
+                              ) : row.statusKind === 'cancelled' ? (
+                                <span>{row.doneDevices > 0 ? `${row.doneDevices}/${row.deviceCount} 已采集` : `已取消 · ${row.deviceCount} 台`}</span>
+                              ) : row.statusKind === 'abnormal' ? (
+                                <>{normalEst}/{row.deviceCount} · <span className="bad-num">{row.failedDevices || 1} 异常</span></>
+                              ) : row.statusKind === 'attention' ? (
+                                <span>{row.note}</span>
+                              ) : row.source === 'offline' ? (
+                                <span>{row.fileCount > 0 ? `${row.deviceCount} 台 · ${row.fileCount} 份文件` : '已完成'}</span>
+                              ) : (
+                                <span>{row.deviceCount > 0 ? `${normalEst}/${row.deviceCount} 已采集` : '已完成'}</span>
+                              )}
+                            </div>
+                            <div className="we-hair-bar">
+                              <div className="we-hair-bar-fill" style={{ width: `${fillPct}%`, background: barColor }} />
+                            </div>
+                          </div>
+                        </div>
                       )
                     })}
                   </div>
@@ -865,128 +733,100 @@ export default function PatrolTaskInbox({
               ))
             )}
           </div>
-
-          <div className="ins-lfoot">
-            <span>共 {filteredRows.length} 项任务 · 双击行可直接打开结果</span>
-            <span>执行完成不等于设备健康，请结合覆盖范围与异常证据判断</span>
-          </div>
         </section>
 
-        {/* 右侧：356px 纯白通透「巡检凭单」 */}
-        <aside className="ins-panel ins-dossier" aria-label={selected ? '巡检凭单' : '巡检指引'}>
+        {/* Right: 388px Inspection Dossier */}
+        <aside className="we-paper-sheet we-dossier" aria-label={selected ? '巡检卷宗' : '巡检指引'}>
           {selected && dossier ? (
             <>
-              <div className="ins-dh">
-                <div className="ins-dh-top">
-                  <span className={`ins-dh-st is-${dossier.hasRealAnomaly ? 'abnormal' : selected.statusKind}`}>
-                    <i className={`ins-dt is-${dossier.hasRealAnomaly ? 'abnormal' : selected.statusKind}`} />
+              <div className="we-dossier-head">
+                <div className="we-dossier-top">
+                  <span className={`we-dossier-badge badge-${dossier.hasRealAnomaly ? 'abnormal' : selected.statusKind}`}>
+                    <i className="we-status-dot" />
                     {dossier.hasRealAnomaly ? '存在异常' : selected.statusLabel}
                   </span>
-                  <span className="ins-dh-id ins-num">
+                  <span className="we-dossier-id we-mono">
                     {selected.sourceLabel} · #{shortTaskCode(selected.id)}
                   </span>
                 </div>
-                <h2 title={selected.name}>{selected.name}</h2>
-                <div className="ins-dh-main">
-                  <span className="ins-dh-tm ins-num">
-                    {selectedParts ? `${selectedParts.hh}:${selectedParts.mm}` : '—'}
-                  </span>
-                  <div className="ins-dh-sub">
-                    <strong>
-                      {selectedParts?.dateKey === todayKey
-                        ? '今天'
-                        : selectedParts
-                          ? `${selectedParts.m} 月 ${selectedParts.d} 日`
-                          : '时间未记录'}
+
+                <h2 className="we-dossier-title" title={selected.name}>{selected.name}</h2>
+                <p className="we-dossier-subtitle">
+                  {selected.targetLabel && selected.targetLabel !== selected.name ? `${selected.targetLabel} · ` : ''}
+                  {selectedParts ? `${selectedParts.m}月${selectedParts.d}日 ${selectedParts.hh}:${selectedParts.mm}` : '时间未记录'}
+                  {selected.durationMs != null ? ` · 耗时 ${fmtCompactDuration(selected.durationMs)}` : ''}
+                  {` · ${selected.scopeText}`}
+                </p>
+
+                <div className="we-dossier-facts">
+                  <div className="we-fact-item">
+                    <span>正常 / 总计</span>
+                    <strong className="we-mono">{dossier.normalDevices} / {dossier.totalDevices}</strong>
+                  </div>
+                  <div className="we-fact-item">
+                    <span>异常设备</span>
+                    <strong className={`we-mono${dossier.abnormalDevices > 0 ? ' is-bad' : ''}`}>
+                      {dossier.abnormalDevices} 台
                     </strong>
-                    <span>
-                      {selectedParts ? `${selectedParts.m} 月 ${selectedParts.d} 日 · ${selectedParts.weekday}` : ''}
-                      {selected.durationMs != null ? ` · ${fmtCompactDuration(selected.durationMs)}` : ''}
-                    </span>
                   </div>
-                  <div className="ins-ring" title={dossier.coveragePct != null ? `覆盖 ${dossier.coveragePct}%` : '暂无覆盖数据'}>
-                    <svg width="54" height="54" viewBox="0 0 54 54">
-                      <circle cx="27" cy="27" r="23" fill="none" stroke="var(--ins-hair)" strokeWidth="2.8" />
-                      {dossier.coveragePct != null && (
-                        <circle
-                          cx="27"
-                          cy="27"
-                          r="23"
-                          fill="none"
-                          stroke="var(--ins-ink)"
-                          strokeWidth="2.8"
-                          strokeLinecap="round"
-                          strokeDasharray={`${(2 * Math.PI * 23 * dossier.coveragePct) / 100} ${2 * Math.PI * 23}`}
-                        />
-                      )}
-                    </svg>
-                    <div>
-                      <b className="ins-num">{dossier.coveragePct != null ? `${dossier.coveragePct}%` : '—'}</b>
-                      <small>{selected.statusKind === 'active' ? '进度' : '覆盖'}</small>
-                    </div>
+                  <div className="we-fact-item">
+                    <span>{selected.statusKind === 'active' ? '采集进度' : '规则覆盖'}</span>
+                    <strong className="we-mono">
+                      {dossier.coveragePct != null ? `${dossier.coveragePct}%` : '—'}
+                    </strong>
                   </div>
                 </div>
               </div>
 
-              {/* 三格轻字重读数 */}
-              <div className="ins-k3">
-                <div><b className="ins-num">{dossier.normalDevices}</b><span>正常设备</span></div>
-                <div className={dossier.abnormalDevices > 0 ? 'is-bad' : ''}>
-                  <b className="ins-num">{dossier.abnormalDevices}</b><span>异常设备</span>
-                </div>
-                <div><b className="ins-num">{dossier.totalDevices}</b><span>巡检范围</span></div>
-              </div>
-
-              {/* 中间可滚动明细区 */}
-              <div className="ins-dbody">
-                {/* 设备结论区：三档自适应（<=24 8列矩阵 / 25-80 16列微点阵 / >80 三段比例条） */}
+              <div className="we-dossier-body">
+                {/* 三档自适应设备结论 */}
                 {dossier.totalDevices > 0 && (
-                  <div className="ins-blk">
-                    <div className="ins-sec">
-                      <span>设备结论 · <b className="ins-num">{dossier.totalDevices}</b> 台</span>
-                      <span className="ins-num">
-                        {dossier.uncoveredDevices > 0 ? `${dossier.uncoveredDevices} 未覆盖` : '全部覆盖'}
+                  <div className="we-d-section">
+                    <div className="we-d-sec-head">
+                      <span>设备结论 · {dossier.totalDevices} 台</span>
+                      <span className="we-mono">
+                        {selected.failedDevices > 0
+                          ? `${selected.failedDevices} 台采集失败`
+                          : dossier.uncoveredDevices > 0
+                            ? `${dossier.uncoveredDevices} 未覆盖`
+                            : '全部覆盖'}
                       </span>
                     </div>
-
                     {dossier.totalDevices <= 24 ? (
-                      <div className="ins-dgrid">
+                      <div
+                        className="we-dgrid"
+                        style={dossier.totalDevices <= 6 ? { gridTemplateColumns: `repeat(${dossier.totalDevices}, minmax(0, 48px))` } : undefined}
+                      >
                         {Array.from({ length: dossier.normalDevices }).map((_, i) => (
-                          <span key={`ok-${i}`} className="ins-dcell" title="正常" />
+                          <span key={`ok-${i}`} className="we-dcell" title="正常" />
                         ))}
                         {Array.from({ length: dossier.abnormalDevices }).map((_, i) => (
-                          <span key={`bad-${i}`} className="ins-dcell is-bad" title="异常" />
+                          <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
                         ))}
                         {Array.from({ length: dossier.uncoveredDevices }).map((_, i) => (
-                          <span key={`sk-${i}`} className="ins-dcell is-skip" title="未覆盖" />
+                          <span key={`sk-${i}`} className="we-dcell is-skip" title="未覆盖" />
                         ))}
                       </div>
                     ) : dossier.totalDevices <= 80 ? (
-                      <div className="ins-dgrid is-dense">
+                      <div className="we-dgrid is-dense">
                         {Array.from({ length: dossier.normalDevices }).map((_, i) => (
-                          <span key={`ok-${i}`} className="ins-dcell" title="正常" />
+                          <span key={`ok-${i}`} className="we-dcell" title="正常" />
                         ))}
                         {Array.from({ length: dossier.abnormalDevices }).map((_, i) => (
-                          <span key={`bad-${i}`} className="ins-dcell is-bad" title="异常" />
+                          <span key={`bad-${i}`} className="we-dcell is-bad" title="异常" />
                         ))}
                         {Array.from({ length: dossier.uncoveredDevices }).map((_, i) => (
-                          <span key={`sk-${i}`} className="ins-dcell is-skip" title="未覆盖" />
+                          <span key={`sk-${i}`} className="we-dcell is-skip" title="未覆盖" />
                         ))}
                       </div>
                     ) : (
-                      <div className="ins-prop-wrap">
-                        <div className="ins-prop-bar">
-                          {dossier.normalDevices > 0 && (
-                            <i className="is-ok" style={{ flex: dossier.normalDevices }} />
-                          )}
-                          {dossier.abnormalDevices > 0 && (
-                            <i className="is-bad" style={{ flex: dossier.abnormalDevices }} />
-                          )}
-                          {dossier.uncoveredDevices > 0 && (
-                            <i className="is-skip" style={{ flex: dossier.uncoveredDevices }} />
-                          )}
+                      <div className="we-prop-wrap">
+                        <div className="we-prop-bar">
+                          {dossier.normalDevices > 0 && <i className="is-ok" style={{ flex: dossier.normalDevices }} />}
+                          {dossier.abnormalDevices > 0 && <i className="is-bad" style={{ flex: dossier.abnormalDevices }} />}
+                          {dossier.uncoveredDevices > 0 && <i className="is-skip" style={{ flex: dossier.uncoveredDevices }} />}
                         </div>
-                        <div className="ins-prop-note ins-num">
+                        <div className="we-prop-note we-mono">
                           <span>{dossier.normalDevices} 正常</span>
                           {dossier.abnormalDevices > 0 && <b className="is-bad">{dossier.abnormalDevices} 异常</b>}
                           {dossier.uncoveredDevices > 0 && <span>{dossier.uncoveredDevices} 未覆盖</span>}
@@ -996,130 +836,113 @@ export default function PatrolTaskInbox({
                   </div>
                 )}
 
-                {/* 元数据 kv */}
-                <div className="ins-blk">
-                  <div className="ins-kv">
-                    <span>数据来源</span>
-                    <em>{selected.source === 'online' ? '在线设备采集' : '离线采集文件'}</em>
-                    <span>巡检范围</span>
-                    <em>{selected.scopeText}</em>
-                    {dossier.coverageDetailText && (
-                      <>
-                        <span>覆盖情况</span>
-                        <em>{dossier.coverageDetailText}</em>
-                      </>
-                    )}
+                {/* 基础档案字段 */}
+                <div className="we-d-section">
+                  <div className="we-kv">
+                    <span>数据来源</span><em>{selected.source === 'online' ? '在线设备采集' : '离线采集文件'}</em>
+                    {dossier.coverageDetailText && <><span>覆盖说明</span><em>{dossier.coverageDetailText}</em></>}
                     <span>任务编号</span>
-                    <em className="ins-num ins-muted-id" title={selected.id}>{compactTaskId(selected.id)}</em>
+                    <em className="we-id-copy-wrap" title={selected.id}>
+                      <span className="we-mono">{compactTaskId(selected.id)}</span>
+                      <button
+                        type="button"
+                        className={`we-copy-btn${copiedId === selected.id ? ' is-copied' : ''}`}
+                        aria-label="复制完整任务编号"
+                        onClick={() => void handleCopyTaskId(selected.id)}
+                      >
+                        {copiedId === selected.id ? <><CheckOutlined /> 已复制</> : <><CopyOutlined /> 复制</>}
+                      </button>
+                    </em>
                   </div>
                 </div>
 
-                {/* 异常项摘要区（<=3 台按设备 / >3 台按问题聚合 TOP 3） */}
-                <div className="ins-blk is-last">
-                  <div className="ins-sec">
+                {/* 两档自适应异常项摘要 */}
+                <div className="we-d-section is-last">
+                  <div className="we-d-sec-head">
                     <span>异常项摘要</span>
-                    {dossier.isDetailLoading ? (
-                      <span className="ins-sec-muted">读取中…</span>
-                    ) : dossier.anomalySummary.totalItems > 0 ? (
-                      <span className="ins-sec-bad">共 {dossier.anomalySummary.totalItems} 项异常</span>
-                    ) : (
-                      <span className="ins-sec-muted">
-                        {selected.statusKind === 'active'
-                          ? '执行中'
-                          : selected.statusKind === 'attention'
-                            ? '待处理'
+                    <span className={dossier.anomalySummary.totalItems > 0 || selected.failedDevices > 0 ? 'we-sec-bad' : ''}>
+                      {dossier.isDetailLoading
+                        ? '读取中…'
+                        : dossier.anomalySummary.totalItems > 0
+                          ? `共 ${dossier.anomalySummary.totalItems} 项异常`
+                          : selected.failedDevices > 0
+                            ? `${selected.failedDevices} 台采集失败`
                             : '0 项异常'}
-                      </span>
-                    )}
+                    </span>
                   </div>
 
                   {dossier.isDetailLoading ? (
-                    <div className="ins-anom-empty">正在汇总检查项结论…</div>
+                    <p className="we-d-note">正在汇总检查项结论…</p>
                   ) : dossier.anomalySummary.totalItems > 0 ? (
-                    <div className="ins-anoms">
+                    <div className="we-findings">
                       {dossier.anomalySummary.mode === 'device'
                         ? dossier.anomalySummary.byDevice.map((g) => (
-                          <div key={g.device} className="ins-anom">
-                            <div className="ah">
-                              <b>{g.device}</b>
-                              <code className="ins-num">{g.count} 项异常</code>
+                          <div key={g.device} className="we-finding-card">
+                            <div className="we-finding-head">
+                              <span>{g.device}</span>
+                              <span className="we-mono">{g.count} 项异常</span>
                             </div>
-                            <p>{g.descriptions.join('；')}</p>
+                            <div className="we-finding-body">{g.descriptions.join('；')}</div>
                           </div>
                         ))
                         : dossier.anomalySummary.byType.map((g) => (
-                          <div key={g.typeLabel} className="ins-anom">
-                            <div className="ah">
-                              <b>{g.typeLabel}</b>
-                              <code className="ins-num">{g.deviceCount} 台</code>
+                          <div key={g.typeLabel} className="we-finding-card">
+                            <div className="we-finding-head">
+                              <span>{g.typeLabel}</span>
+                              <span className="we-mono">{g.deviceCount} 台</span>
                             </div>
-                            <p>
+                            <div className="we-finding-body">
                               {g.sampleDevices.join('、')}
-                              {g.deviceCount > g.sampleDevices.length ? ` 等 ${g.deviceCount} 台设备` : ''}
-                              （共 {g.itemCount} 项）
-                            </p>
+                              {g.deviceCount > g.sampleDevices.length ? ` 等 ${g.deviceCount} 台设备` : ''}（共 {g.itemCount} 项）
+                            </div>
                           </div>
                         ))}
                       {dossier.anomalySummary.restItems > 0 && (
-                        <button
-                          type="button"
-                          className="ins-anom-more"
-                          onClick={() => openTask(selected)}
-                        >
-                          其余 {dossier.anomalySummary.restItems} 项异常 → 在巡检结果中查看全部
+                        <button type="button" className="we-text-link" onClick={() => openTask(selected)}>
+                          其余 {dossier.anomalySummary.restItems} 项异常 → 进入结果页查看全部
                         </button>
                       )}
                     </div>
                   ) : (
-                    <div className="ins-anom-empty">
-                      {selected.statusKind === 'completed'
-                        ? '已评估检查项未发现异常；请结合覆盖范围与原始证据复核。'
-                        : selected.note}
-                    </div>
+                    <p className="we-d-note">
+                      {selected.failedDevices > 0
+                        ? `本次有 ${selected.failedDevices} 台设备未能完成采集，尚未产出检查项结论；打开巡检结果可查看失败原因与原始回包。`
+                        : selected.statusKind === 'completed'
+                          ? '已评估检查项未发现异常；执行完成不等于设备健康，请结合覆盖范围与原始证据判断。'
+                          : selected.note}
+                    </p>
                   )}
                 </div>
               </div>
 
-              {/* 固定吸底操作区 */}
-              <div className="ins-dft">
-                <div className="ins-acts">
-                  {dossier.canExportReport && (
-                    <button
-                      type="button"
-                      className="ins-btn"
-                      disabled={exportingId === selected.id}
-                      onClick={() => void exportWordReport(selected)}
-                    >
-                      {exportingId === selected.id ? '导出中…' : '导出 Word 报告'}
-                    </button>
-                  )}
+              <div className="we-dossier-foot">
+                {dossier.canExportReport ? (
                   <button
                     type="button"
-                    className="ins-btn is-pri"
-                    onClick={() => openTask(selected)}
+                    className="we-btn we-btn-ghost"
+                    disabled={exportingId === selected.id}
+                    onClick={() => void exportWordReport(selected)}
                   >
-                    {selected.statusKind === 'completed' || selected.statusKind === 'abnormal'
-                      ? '打开巡检结果 →'
-                      : selected.statusKind === 'active'
-                        ? '查看执行进度 →'
-                        : '继续处理 →'}
+                    {exportingId === selected.id ? '导出中…' : '导出报告'}
                   </button>
-                </div>
-                {dossier.canExportReport && (
-                  <button
-                    type="button"
-                    className="ins-ft-link"
-                    onClick={() => openTask(selected)}
-                  >
-                    核对原始回包与覆盖证据 →
-                  </button>
-                )}
+                ) : <span />}
+                <button
+                  type="button"
+                  className="we-btn we-btn-dossier-primary"
+                  onClick={() => openTask(selected)}
+                >
+                  {selected.statusKind === 'completed' || selected.statusKind === 'abnormal'
+                    ? '进入详情 →'
+                    : selected.statusKind === 'active'
+                      ? '追踪采集进度 →'
+                      : '继续处理 →'}
+                </button>
               </div>
             </>
           ) : (
-            <div className="ins-empty-box" style={{ margin: 'auto' }}>
-              <h3>{embedded ? '暂无选中的任务' : '选择一条巡检任务'}</h3>
-              <p>点击左侧任意任务查看覆盖范围、设备结论与异常摘要。</p>
+            <div className="we-empty-state" style={{ margin: 'auto' }}>
+              <h3>{embedded ? '暂无选中任务' : '选择一条巡检任务'}</h3>
+              <p>点击左侧任意任务，在此查看覆盖范围、设备结论与异常摘要。</p>
             </div>
           )}
         </aside>

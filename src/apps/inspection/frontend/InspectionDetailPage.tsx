@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, Typography } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
+import { Button, Typography, message } from 'antd'
+import { ArrowLeftOutlined, CheckOutlined, CopyOutlined } from '@ant-design/icons'
+import { copyTextToClipboard, shortTaskCode } from './editorialUtils'
 
 interface PageContext {
   host: HTMLDivElement | null
@@ -68,6 +69,17 @@ export default function InspectionDetailPage({ open, title, extra, subtitle, eye
     }
   }, [open, host, id, register])
   const visible = !context || context.active === id
+  const [copiedSub, setCopiedSub] = useState(false)
+  const isLongIdSubtitle = typeof subtitle === 'string' && /^(patrol-batch-|offline-|patrol-current-offline-|[0-9a-f]{8}-)/i.test(subtitle.trim())
+  const handleCopySub = async () => {
+    if (typeof subtitle !== 'string') return
+    const ok = await copyTextToClipboard(subtitle)
+    if (ok) {
+      setCopiedSub(true)
+      message.success('已复制完整任务编号')
+      window.setTimeout(() => setCopiedSub(false), 1600)
+    }
+  }
   useLayoutEffect(() => {
     if (open && visible) heading.current?.focus({ preventScroll: true })
   }, [open, visible])
@@ -77,7 +89,16 @@ export default function InspectionDetailPage({ open, title, extra, subtitle, eye
       <Button className="inspection-detail-back" type="text" icon={<ArrowLeftOutlined aria-hidden="true" />} onClick={onClose}>{backLabel}</Button>
       <div className="inspection-detail-title-row">
         <div><span className="inspection-eyebrow">{eyebrow}</span><h1 id={id} ref={heading} tabIndex={-1}>{title}</h1>
-          {subtitle && <Typography.Text className="inspection-detail-subtitle" type="secondary">{subtitle}</Typography.Text>}
+          {subtitle && (isLongIdSubtitle ? (
+            <span className="we-id-copy-wrap inspection-detail-subtitle" title={subtitle as string}>
+              <span className="we-mono">{shortTaskCode(subtitle as string)}</span>
+              <button type="button" className={`we-copy-btn${copiedSub ? ' is-copied' : ''}`} aria-label="复制完整任务编号" onClick={() => void handleCopySub()}>
+                {copiedSub ? <><CheckOutlined /> 已复制</> : <><CopyOutlined /> 复制</>}
+              </button>
+            </span>
+          ) : (
+            <Typography.Text className="inspection-detail-subtitle" type="secondary">{subtitle}</Typography.Text>
+          ))}
         </div>
         {extra && <div className="inspection-detail-actions">{extra}</div>}
       </div>
