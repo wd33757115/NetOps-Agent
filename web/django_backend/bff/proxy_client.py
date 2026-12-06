@@ -208,8 +208,8 @@ async def proxy_request(
             request_id=request_id,
         )
     except Exception as exc:
-        logger.error(f"[{request_id}] Proxy error: {method} {url} -> {exc}")
-        return bff_error(str(exc), 500, code="internal_error", request_id=request_id)
+        logger.error(f"[{request_id}] Proxy error: {method} {url} -> {type(exc).__name__}: {exc}")
+        return bff_error(str(exc) or type(exc).__name__, 500, code="internal_error", request_id=request_id)
 
 
 async def proxy_to_fastapi(
@@ -333,9 +333,13 @@ async def proxy_binary_to_fastapi(
     )
     response_header_allowlist = (
         "Content-Disposition",
+        "Content-Length",
         "Accept-Ranges",
         "Content-Range",
         "ETag",
+        "X-Content-Type-Options",
+        "Content-Security-Policy",
+        "Cache-Control",
         "X-NetOps-Report-Status",
         "X-NetOps-Report-Facts-Status",
         "X-NetOps-Report-Source-Digest",
@@ -347,5 +351,92 @@ async def proxy_binary_to_fastapi(
     )
     for header_name in response_header_allowlist:
         if value := response.headers.get(header_name):
+            http_resp[header_name] = value
+    return http_resp
+
+
+def proxy_stream_binary_to_fastapi(
+    method: str,
+    fastapi_path: str,
+    request_id: str,
+    params: dict | None = None,
+    timeout: int | None = None,
+    extra_headers: dict | None = None,
+):
+    """流式代理二进制响应（大文件下载/预览，避免 BFF 全量缓冲在内存中）。
+
+    同步生成器同时兼容 Django WSGI/单测客户端与 Daphne ASGI，并在返回 StreamingHttpResponse 前
+    先确认上游状态码与安全响应头。
+    """
+    from django.http import JsonResponse, StreamingHttpResponse
+
+    if not valid_upstream_path(fastapi_path):
+        return bff_error("无效路径", 400, code="invalid_path", request_id=request_id)
+
+    url = _build_url(fastapi_path)
+    headers = _build_headers(request_id, extra_headers)
+    req_timeout = httpx.Timeout(
+        connect=10.0,
+        read=float(timeout or DEFAULT_TIMEOUT),
+        write=30.0,
+        pool=10.0,
+    )
+    client = httpx.Client(timeout=req_timeout)
+    try:
+        req = client.build_request(method, url, headers=headers, params=params)
+        upstream = client.send(req, stream=True)
+    except httpx.TimeoutException:
+        client.close()
+        return bff_error(f"Upstream service timeout after {timeout or DEFAULT_TIMEOUT}s", 504)
+    except httpx.ConnectError as exc:
+        client.close()
+        return bff_error(f"Upstream service unreachable: {str(exc)}", 502)
+    except Exception as exc:
+        client.close()
+        logger.error(f"[{request_id}] Stream binary proxy error: {method} {url} -> {exc}")
+        return bff_error(str(exc), 500)
+
+    if upstream.status_code >= 400:
+        try:
+            body = upstream.read()
+            try:
+                payload = json.loads(body.decode("utf-8"))
+                return JsonResponse(payload, status=upstream.status_code, safe=False)
+            except Exception:
+                return bff_error(
+                    body.decode("utf-8", errors="replace") or "Upstream error",
+                    upstream.status_code,
+                    request_id=request_id,
+                )
+        finally:
+            upstream.close()
+            client.close()
+
+    def _iter_bytes():
+        try:
+            for chunk in upstream.iter_bytes(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+            client.close()
+
+    http_resp = StreamingHttpResponse(
+        _iter_bytes(),
+        status=upstream.status_code,
+        content_type=upstream.headers.get("content-type", "application/octet-stream"),
+    )
+    response_header_allowlist = (
+        "Content-Disposition",
+        "Content-Length",
+        "Accept-Ranges",
+        "Content-Range",
+        "ETag",
+        "X-Content-Type-Options",
+        "Content-Security-Policy",
+        "Cache-Control",
+    )
+    for header_name in response_header_allowlist:
+        if value := upstream.headers.get(header_name):
             http_resp[header_name] = value
     return http_resp

@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from asgiref.sync import async_to_sync
+import asyncio
+from asgiref.sync import SyncToAsync, async_to_sync
 from functools import wraps
 from typing import Callable, TypeVar
 from django.db import connections
@@ -28,14 +29,18 @@ def sync_bff_view(async_view: F) -> F:
     @wraps(async_view)
     def wrapper(*args, **kwargs):
         release_proxy_connections()
+        parent_loop = getattr(SyncToAsync.threadlocal, "main_event_loop", None)
 
         async def _run_and_cleanup():
             try:
                 return await async_view(*args, **kwargs)
             finally:
-                from .proxy_client import close_loop_client
+                # 仅在 async_to_sync 创建临时事件循环（WSGI / 同步单测）时回收客户端；
+                # ASGI（Daphne）下会调度到全局共享主事件循环，关闭客户端会直接中断并发中的其他代理请求。
+                if asyncio.get_running_loop() is not parent_loop:
+                    from .proxy_client import close_loop_client
 
-                await close_loop_client()
+                    await close_loop_client()
 
         return async_to_sync(_run_and_cleanup)()
 
