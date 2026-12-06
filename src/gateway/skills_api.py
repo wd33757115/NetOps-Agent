@@ -5,8 +5,11 @@
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+
+from src.auth.dependencies import get_current_user, require_role
+from src.auth.models import CurrentUser
 
 from src.gateway.schemas import (
     CreateSkillRequest,
@@ -47,14 +50,17 @@ def _ensure_success(result: dict, default_status: int = 400):
 
 
 @router.get("/catalog/stats")
-async def catalog_stats():
+async def catalog_stats(_user: CurrentUser = Depends(get_current_user)):
     from src.skill_system.catalog.service import SkillCatalogService
 
     return SkillCatalogService.get_stats()
 
 
 @router.post("/catalog/reindex")
-async def catalog_reindex(force: bool = False):
+async def catalog_reindex(
+    force: bool = False,
+    _user: CurrentUser = Depends(require_role(["admin"])),
+):
     from src.skill_system import get_skill_system
     from src.skill_system.catalog import sync_and_index
 
@@ -68,7 +74,11 @@ async def catalog_reindex(force: bool = False):
 
 
 @router.patch("/catalog/{skill_name}/rollout")
-async def update_skill_rollout(skill_name: str, request: SkillRolloutUpdateRequest):
+async def update_skill_rollout(
+    skill_name: str,
+    request: SkillRolloutUpdateRequest,
+    _user: CurrentUser = Depends(require_role(["admin"])),
+):
     from src.skill_system.catalog.repository import get_catalog_entry, update_catalog_rollout
 
     if not get_catalog_entry(skill_name):
@@ -88,6 +98,7 @@ async def update_skill_rollout(skill_name: str, request: SkillRolloutUpdateReque
 @router.post("/governance/archive-executions")
 async def archive_skill_executions_api(
     request: ArchiveExecutionsRequest = ArchiveExecutionsRequest(),
+    _user: CurrentUser = Depends(require_role(["admin"])),
 ):
     from src.core.skills.archive import archive_skill_executions
 
@@ -101,23 +112,29 @@ async def archive_skill_executions_api(
 
 
 @router.get("")
-async def list_skills():
+async def list_skills(_user: CurrentUser = Depends(get_current_user)):
     return _manager().list_all_skills()
 
 
 @router.get("/stats")
-async def skill_stats():
+async def skill_stats(_user: CurrentUser = Depends(get_current_user)):
     return _manager().get_stats()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def create_skill(request: CreateSkillRequest):
+async def create_skill(
+    request: CreateSkillRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     data = request.model_dump(exclude_none=True)
     return _ensure_success(_manager().create_skill(data))
 
 
 @router.get("/{skill_name}/content")
-async def get_skill_content(skill_name: str):
+async def get_skill_content(
+    skill_name: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     content = _manager().get_skill_content(skill_name)
     if content is None:
         raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' 不存在")
@@ -125,12 +142,19 @@ async def get_skill_content(skill_name: str):
 
 
 @router.put("/{skill_name}/content")
-async def save_skill_content(skill_name: str, request: SkillContentRequest):
+async def save_skill_content(
+    skill_name: str,
+    request: SkillContentRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     return _ensure_success(_manager().save_skill_content(skill_name, request.content))
 
 
 @router.get("/{skill_name}/files")
-async def list_skill_files(skill_name: str):
+async def list_skill_files(
+    skill_name: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     result = _manager().list_skill_files(skill_name)
     if not result.get("success"):
         raise HTTPException(status_code=404, detail=result.get("message", "Skill 不存在"))
@@ -138,7 +162,11 @@ async def list_skill_files(skill_name: str):
 
 
 @router.post("/{skill_name}/files")
-async def upload_skill_file(skill_name: str, request: SkillFileUploadRequest):
+async def upload_skill_file(
+    skill_name: str,
+    request: SkillFileUploadRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     return _ensure_success(
         _manager().upload_skill_file(
             skill_name,
@@ -150,17 +178,28 @@ async def upload_skill_file(skill_name: str, request: SkillFileUploadRequest):
 
 
 @router.patch("/{skill_name}/toggle")
-async def toggle_skill(skill_name: str, request: SkillToggleRequest):
+async def toggle_skill(
+    skill_name: str,
+    request: SkillToggleRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     return _ensure_success(_manager().toggle_skill(skill_name, request.enabled))
 
 
 @router.post("/{skill_name}/reload")
-async def reload_skill(skill_name: str):
+async def reload_skill(
+    skill_name: str,
+    _user: CurrentUser = Depends(require_role(["admin"])),
+):
     return _ensure_success(_manager().reload_skill(skill_name))
 
 
 @router.post("/{skill_name}/test-run")
-def test_run_skill(skill_name: str, request: SkillTestRunRequest = SkillTestRunRequest()):
+def test_run_skill(
+    skill_name: str,
+    request: SkillTestRunRequest = SkillTestRunRequest(),
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     """同步试跑 Skill（用于向导内测试）。"""
     from src.platform.kernel.registry import migrated_skill_app
     if migrated_skill_app(skill_name):
@@ -176,7 +215,10 @@ def test_run_skill(skill_name: str, request: SkillTestRunRequest = SkillTestRunR
 
 
 @router.get("/{skill_name}/schema")
-async def get_skill_schema(skill_name: str):
+async def get_skill_schema(
+    skill_name: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """返回 Skill I/O schema，供 Workflow Builder 参数配置。"""
     schema = _manager().get_skill_schema(skill_name)
     if schema is None:
@@ -185,17 +227,24 @@ async def get_skill_schema(skill_name: str):
 
 
 @router.post("/reload-all")
-async def reload_all_skills():
+async def reload_all_skills(_user: CurrentUser = Depends(require_role(["admin"]))):
     return _ensure_success(_manager().reload_all())
 
 
 @router.put("/{skill_name}")
-async def update_skill(skill_name: str, request: UpdateSkillRequest):
+async def update_skill(
+    skill_name: str,
+    request: UpdateSkillRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     data = request.model_dump(exclude_none=True)
     data["name"] = skill_name
     return _ensure_success(_manager().update_skill(skill_name, data))
 
 
 @router.delete("/{skill_name}", status_code=status.HTTP_200_OK)
-async def delete_skill(skill_name: str):
+async def delete_skill(
+    skill_name: str,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     return _ensure_success(_manager().delete_skill(skill_name))

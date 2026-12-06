@@ -39,6 +39,7 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
+    # 含 SPA、/api/ 及 /drawio/（由容器内 React Nginx 同源反代至 netops-drawio）
     location / {
         proxy_pass http://netops_frontend;
         proxy_http_version 1.1;

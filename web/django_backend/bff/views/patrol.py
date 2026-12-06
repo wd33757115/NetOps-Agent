@@ -6,6 +6,7 @@ from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from ..decorators import require_jwt, require_role
+from ..path_validation import valid_relative_path
 from ..proxy_client import TASK_TIMEOUT, proxy_binary_to_fastapi, proxy_to_fastapi, proxy_request
 from ..response import bff_error
 from ..sync_async import sync_bff_view
@@ -26,6 +27,8 @@ def _patrol_api_path(path: str) -> str:
 
 
 async def _proxy(request: HttpRequest, path: str = ""):
+    if path and not valid_relative_path(path):
+        return bff_error("无效路径", 400)
     query = request.META.get("QUERY_STRING", "")
     target = _upstream_path(path, query)
     headers = forward_client_headers(request)
@@ -62,6 +65,8 @@ async def proxy_offline_patrol_jobs(request: HttpRequest) -> JsonResponse:
 @require_jwt
 @sync_bff_view
 async def proxy_offline_patrol_job_path(request: HttpRequest, path: str):
+    if not valid_relative_path(path):
+        return bff_error("无效路径", 400)
     return await _proxy(request, path)
 
 
@@ -69,6 +74,8 @@ async def proxy_offline_patrol_job_path(request: HttpRequest, path: str):
 @require_jwt
 @sync_bff_view
 async def proxy_patrol_path(request: HttpRequest, path: str) -> JsonResponse:
+    if not valid_relative_path(path):
+        return bff_error("无效路径", 400)
     clean = path.strip('/')
     if clean.startswith('offline-jobs/'):
         return await _proxy(request, clean.removeprefix('offline-jobs/'))

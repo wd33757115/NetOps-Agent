@@ -28,6 +28,15 @@ def sync_bff_view(async_view: F) -> F:
     @wraps(async_view)
     def wrapper(*args, **kwargs):
         release_proxy_connections()
-        return async_to_sync(async_view)(*args, **kwargs)
+
+        async def _run_and_cleanup():
+            try:
+                return await async_view(*args, **kwargs)
+            finally:
+                from .proxy_client import close_loop_client
+
+                await close_loop_client()
+
+        return async_to_sync(_run_and_cleanup)()
 
     return wrapper  # type: ignore[return-value]

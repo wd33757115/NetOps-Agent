@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from weakref import WeakKeyDictionary
 
 import httpx
 import jwt
@@ -17,6 +18,32 @@ from src.auth.models import CurrentUser
 from src.platform.http_tls import client_tls_context
 
 _connection: ContextVar[httpx.Client | None] = ContextVar("authority_connection", default=None)
+_async_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+
+def _get_async_authority_client() -> httpx.AsyncClient:
+    """Return a loop-scoped AsyncClient with connection pooling for require_app()."""
+    loop = asyncio.get_running_loop()
+    client = _async_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=5,
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
+            verify=client_tls_context(),
+        )
+        _async_clients[loop] = client
+    return client
+
+
+async def close_async_authority_client() -> None:
+    """Close the pooled AsyncClient for the current event loop (called on Gateway shutdown)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _async_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 @asynccontextmanager
@@ -128,15 +155,15 @@ def require_app(app_id: str):
         if not bearer.lower().startswith("bearer "):
             raise HTTPException(401, "请登录后使用应用")
         try:
-            async with httpx.AsyncClient(timeout=5, verify=client_tls_context()) as client:
-                response = await client.post(
-                    f"{authority_url()}/api/platform/apps/{app_id}/authorize/",
-                    headers={
-                        "Authorization": bearer,
-                        "X-Netops-App-Digest": loaded_digest,
-                        "X-Netops-App-Service": "Bearer " + token(),
-                    },
-                )
+            client = _get_async_authority_client()
+            response = await client.post(
+                f"{authority_url()}/api/platform/apps/{app_id}/authorize/",
+                headers={
+                    "Authorization": bearer,
+                    "X-Netops-App-Digest": loaded_digest,
+                    "X-Netops-App-Service": "Bearer " + token(),
+                },
+            )
             user = parse_decision(response)
         except httpx.HTTPError as exc:
             raise HTTPException(503, "应用授权服务暂不可用") from exc

@@ -52,6 +52,9 @@ class ChatProxyConsumer(AsyncWebsocketConsumer):
             session_id = getattr(self, "ws_claims", {}).get("session_id")
             if session_id:
                 upstream_headers["X-Session-Id"] = str(session_id)
+        from src.gateway.bff_security import sign_bff_headers
+
+        upstream_headers = sign_bff_headers(upstream_headers)
 
         try:
             self.upstream = await websockets.connect(

@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.auth.dependencies import get_optional_user, require_role
+from src.auth.dependencies import get_current_user, require_role
 from src.auth.models import CurrentUser
 from src.core.patrol.batch_manifest import PatrolBatchManifestRepository
 from src.core.patrol.leadership_report import (
@@ -318,13 +318,16 @@ def _run_to_response(run, *, include_timeline: bool = True) -> WorkflowRunRespon
 
 
 @router.get("/templates")
-async def list_workflow_templates():
+async def list_workflow_templates(_user: CurrentUser = Depends(get_current_user)):
     load_workflows(force=True)
     return [template_to_summary(t) for t in list_templates()]
 
 
 @router.post("/preview")
-async def preview_workflow_from_dsl(request: WorkflowPreviewRequest):
+async def preview_workflow_from_dsl(
+    request: WorkflowPreviewRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """DSL → 插件 YAML 预览（不落盘）。"""
     opts = request.options.model_copy(update={"persist": False})
     return preview_workflow(request.dsl, options=opts)
@@ -333,17 +336,17 @@ async def preview_workflow_from_dsl(request: WorkflowPreviewRequest):
 @router.post("/generate")
 async def generate_workflow_from_dsl(
     request: WorkflowGenerateRequest,
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_role(["admin", "operator"])),
 ):
     """DSL → 生成插件文件，可选落盘与热加载。"""
     opts = request.options
-    if opts.publish and (not user or not user.is_admin()):
+    if opts.publish and not user.is_admin():
         raise HTTPException(status_code=403, detail="发布 Workflow 需要 admin 权限")
 
     result = generate_and_persist(
         request.dsl,
         options=opts,
-        user_id=user.user_id if user else None,
+        user_id=user.user_id,
     )
     if not result.get("success") and result.get("validation", {}).get("errors"):
         raise HTTPException(
@@ -359,13 +362,19 @@ async def generate_workflow_from_dsl(
 
 
 @router.post("/infer-mappings")
-async def infer_workflow_mappings(request: InferMappingsRequest):
+async def infer_workflow_mappings(
+    request: InferMappingsRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """返回各步骤的智能 inputs 映射建议。"""
     return {"suggestions": build_mapping_suggestions(request.dsl.steps)}
 
 
 @router.post("/dry-run")
-async def dry_run_workflow_api(request: WorkflowDryRunRequest):
+async def dry_run_workflow_api(
+    request: WorkflowDryRunRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """模拟执行 Workflow（不启动 Celery）。"""
     from src.core.workflows.dry_run import dry_run_workflow
 
@@ -377,7 +386,10 @@ async def dry_run_workflow_api(request: WorkflowDryRunRequest):
 
 
 @router.post("/chat-intent/suggest-nl")
-async def suggest_chat_intent_from_nl_api(request: ChatIntentSuggestRequest):
+async def suggest_chat_intent_from_nl_api(
+    request: ChatIntentSuggestRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """自然语言描述 → CHAT.intent 规则草稿。"""
     from src.core.workflows.chat_intent_nl import suggest_chat_intent_from_nl
 
@@ -393,6 +405,7 @@ async def get_workflow_expression_hints(
     step_name: str | None = None,
     skill: str | None = None,
     workflow_name: str | None = None,
+    _user: CurrentUser = Depends(get_current_user),
 ):
     """
     返回指定步骤可用的表达式提示（context / 上游 steps / 建议映射）。
@@ -435,7 +448,10 @@ class ExpressionHintsPreviewRequest(BaseModel):
 
 
 @router.post("/expression-hints/preview")
-async def preview_expression_hints(request: ExpressionHintsPreviewRequest):
+async def preview_expression_hints(
+    request: ExpressionHintsPreviewRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """基于 DSL 预览表达式提示。"""
     from src.core.workflows.expression_hints import build_expression_hints
 
@@ -447,7 +463,7 @@ async def preview_expression_hints(request: ExpressionHintsPreviewRequest):
 
 
 @router.get("/categories")
-async def list_workflow_categories():
+async def list_workflow_categories(_user: CurrentUser = Depends(get_current_user)):
     """列出 workflows/ 下已有分类目录。"""
     load_workflows(force=True)
     categories = sorted(
@@ -462,7 +478,7 @@ async def list_workflow_categories():
 
 
 @router.get("/plugins")
-async def list_workflow_plugins():
+async def list_workflow_plugins(_user: CurrentUser = Depends(get_current_user)):
     """列出插件（文件 + DB 元数据）。"""
     from src.core.workflows.versioning import list_plugins_enriched
 
@@ -470,7 +486,11 @@ async def list_workflow_plugins():
 
 
 @router.get("/plugins/{name}/versions")
-async def list_plugin_versions_api(name: str, limit: int = 50):
+async def list_plugin_versions_api(
+    name: str,
+    limit: int = 50,
+    _user: CurrentUser = Depends(get_current_user),
+):
     from src.core.workflows.metadata_repo import list_plugin_versions, version_to_dict
 
     tpl = get_template(name)
@@ -481,7 +501,13 @@ async def list_plugin_versions_api(name: str, limit: int = 50):
 
 
 @router.get("/plugins/{name}/versions/diff")
-async def diff_plugin_versions_api(name: str, v1: int, v2: int, file_key: str = "WORKFLOW.yaml"):
+async def diff_plugin_versions_api(
+    name: str,
+    v1: int,
+    v2: int,
+    file_key: str = "WORKFLOW.yaml",
+    _user: CurrentUser = Depends(get_current_user),
+):
     from src.core.workflows.versioning import diff_plugin_versions
 
     try:
@@ -491,7 +517,11 @@ async def diff_plugin_versions_api(name: str, v1: int, v2: int, file_key: str = 
 
 
 @router.get("/plugins/{name}/export")
-async def export_workflow_plugin(name: str, format: str = "json"):
+async def export_workflow_plugin(
+    name: str,
+    format: str = "json",
+    _user: CurrentUser = Depends(get_current_user),
+):
     from src.core.workflows.versioning import export_plugin_bundle, export_plugin_zip_bytes
 
     try:
@@ -510,14 +540,14 @@ async def export_workflow_plugin(name: str, format: str = "json"):
 @router.post("/import")
 async def import_workflow_plugin(
     request: ImportWorkflowRequest,
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_role(["admin", "operator"])),
 ):
     from src.core.workflows.versioning import import_plugin_bundle
 
     result = import_plugin_bundle(
         request.bundle,
         overwrite=request.overwrite,
-        user_id=user.user_id if user else None,
+        user_id=user.user_id,
     )
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "导入失败"))
@@ -617,14 +647,21 @@ async def publish_plugin_to_market_api(
 
 
 @router.get("/market/templates")
-async def list_market_templates(category: str | None = None, featured: bool = False):
+async def list_market_templates(
+    category: str | None = None,
+    featured: bool = False,
+    _user: CurrentUser = Depends(get_current_user),
+):
     from src.core.workflows.marketplace import list_market_templates
 
     return list_market_templates(category=category, featured_only=featured)
 
 
 @router.get("/market/templates/{template_id}")
-async def get_market_template_detail(template_id: str):
+async def get_market_template_detail(
+    template_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     from src.core.workflows.marketplace import get_market_template, increment_market_use
 
     detail = get_market_template(template_id)
@@ -635,7 +672,10 @@ async def get_market_template_detail(template_id: str):
 
 
 @router.get("/templates/{name}")
-async def get_workflow_template(name: str):
+async def get_workflow_template(
+    name: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     detail = get_plugin_detail(name)
     if not detail:
         raise HTTPException(status_code=404, detail=f"Workflow 模板 '{name}' 不存在")
@@ -643,7 +683,10 @@ async def get_workflow_template(name: str):
 
 
 @router.get("/templates/{name}/dsl")
-async def get_workflow_template_dsl(name: str):
+async def get_workflow_template_dsl(
+    name: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     """将已有插件 YAML 反解析为 WorkflowDSL，供 Wizard 编辑。"""
     from src.core.workflows.generator import dsl_from_plugin_files
     from src.core.workflows.registry import get_template
@@ -664,7 +707,7 @@ async def get_workflow_template_dsl(name: str):
 
 
 @router.post("/reload")
-async def reload_workflows():
+async def reload_workflows(_user: CurrentUser = Depends(require_role(["admin"]))):
     from src.core.workflows.reload_bus import broadcast_workflow_reload
 
     stats = broadcast_workflow_reload(source="api")
@@ -677,7 +720,10 @@ async def reload_workflows():
 
 
 @router.post("/validate")
-async def validate_workflow(request: ValidateWorkflowRequest):
+async def validate_workflow(
+    request: ValidateWorkflowRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     if request.chat_intent_yaml:
         return validate_plugin_files(
             {"WORKFLOW.yaml": request.workflow_yaml, "CHAT.intent.yaml": request.chat_intent_yaml}
@@ -686,7 +732,10 @@ async def validate_workflow(request: ValidateWorkflowRequest):
 
 
 @router.post("/templates", status_code=201)
-async def create_workflow_plugin(request: SaveWorkflowPluginRequest):
+async def create_workflow_plugin(
+    request: SaveWorkflowPluginRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     result = save_plugin(request.name, category=request.category, files=request.files)
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "保存失败"))
@@ -694,7 +743,11 @@ async def create_workflow_plugin(request: SaveWorkflowPluginRequest):
 
 
 @router.put("/templates/{name}")
-async def update_workflow_plugin(name: str, request: SaveWorkflowPluginRequest):
+async def update_workflow_plugin(
+    name: str,
+    request: SaveWorkflowPluginRequest,
+    _user: CurrentUser = Depends(require_role(["admin", "operator"])),
+):
     tpl = get_template(name)
     if not tpl:
         raise HTTPException(status_code=404, detail=f"Workflow 模板 '{name}' 不存在")
@@ -706,7 +759,10 @@ async def update_workflow_plugin(name: str, request: SaveWorkflowPluginRequest):
 
 
 @router.post("/chat-intent/preview")
-async def preview_chat_intent_match(request: ChatIntentPreviewRequest):
+async def preview_chat_intent_match(
+    request: ChatIntentPreviewRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
     return preview_chat_intent(
         request.query,
         workflow_name=request.workflow_name,
@@ -724,6 +780,7 @@ async def list_runs(
     status: str | None = None,
     device_id: str | None = None,
     patrol_batch_id: str | None = None,
+    _user: CurrentUser = Depends(get_current_user),
 ):
     runs = list_workflow_runs(
         limit=limit,
@@ -816,7 +873,7 @@ def _device_inventory_csv(devices: list[dict[str, Any]]) -> bytes:
 @router.post("/runs/test")
 async def test_run_workflow(
     request: WorkflowTestRunRequest,
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_role(["admin"])),
 ):
     tpl = get_template(request.template_name)
     if not tpl:
@@ -831,7 +888,7 @@ async def test_run_workflow(
                 "missing_context": missing,
             },
         )
-    user_id = request.user_id or (user.user_id if user else None)
+    user_id = request.user_id or user.user_id
     try:
         run_id = WorkflowEngine.start(
             request.template_name,
@@ -856,7 +913,7 @@ async def test_run_workflow(
 async def retry_workflow_run(
     run_id: str,
     request: WorkflowRetryRequest = WorkflowRetryRequest(),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(require_role(["admin", "operator"])),
 ):
     run = get_workflow_run(run_id)
     if not run:
@@ -881,7 +938,10 @@ async def retry_workflow_run(
 
 
 @router.get("/{run_id}/timeline")
-async def get_workflow_timeline_api(run_id: str):
+async def get_workflow_timeline_api(
+    run_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     run = get_workflow_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Workflow 不存在")
@@ -894,7 +954,10 @@ async def get_workflow_timeline_api(run_id: str):
 
 
 @router.get("/{run_id}/events/stream")
-async def stream_workflow_run_events(run_id: str):
+async def stream_workflow_run_events(
+    run_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     run = get_workflow_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Workflow 不存在")
@@ -915,7 +978,10 @@ async def stream_workflow_run_events(run_id: str):
 
 
 @router.get("/{run_id}", response_model=WorkflowRunResponse)
-async def get_workflow(run_id: str):
+async def get_workflow(
+    run_id: str,
+    _user: CurrentUser = Depends(get_current_user),
+):
     run = get_workflow_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Workflow 不存在")

@@ -9,6 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 COMPOSE_BASE="$PROJECT_ROOT/deployment/docker-compose.yml"
 COMPOSE_AI="$PROJECT_ROOT/deployment/docker-compose.ai.yml"
+COMPOSE_PROD="$PROJECT_ROOT/deployment/docker-compose.prod.yml"
 ENV_FILE="${ENV_FILE:-$PROJECT_ROOT/.env}"
 
 KEEP_MIDDLEWARE=0
@@ -43,10 +44,14 @@ COMPOSE_ARGS=()
 if [[ -f "$ENV_FILE" ]]; then
     COMPOSE_ARGS+=(--env-file "$ENV_FILE")
 fi
-COMPOSE_ARGS+=(-f "$COMPOSE_BASE" -f "$COMPOSE_AI" --profile core --profile ai)
+COMPOSE_ARGS+=(-f "$COMPOSE_BASE" -f "$COMPOSE_AI")
+if [[ -f "$COMPOSE_PROD" ]]; then
+    COMPOSE_ARGS+=(-f "$COMPOSE_PROD")
+fi
+COMPOSE_ARGS+=(--profile core --profile ai)
 
 if [[ "$KEEP_MIDDLEWARE" == "1" ]]; then
-    docker compose "${COMPOSE_ARGS[@]}" stop react django fastapi celery-patrol celery-control celery-beat celery-ai
+    docker compose "${COMPOSE_ARGS[@]}" stop react drawio django fastapi celery-patrol celery-control celery-beat celery-ai
     echo "[完成] 应用容器已停止（PostgreSQL / Redis / RabbitMQ / MinIO 保持运行）"
     exit 0
 fi

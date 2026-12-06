@@ -1,32 +1,26 @@
 """Fixed-upstream proxy for package APIs, including binary bodies and SSE."""
 
-from urllib.parse import unquote
+import time
 
 import httpx
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.http import HttpResponse, StreamingHttpResponse
+from src.gateway.bff_security import sign_bff_headers
 
 from ..app_access import decision
 from ..decorators import _authenticate_request
+from ..path_validation import valid_relative_path
 from ..response import bff_error
 from ..proxy_client import _get_client
 from ..sync_async import release_proxy_connections
 from ._helpers import forward_client_headers
 
+STREAM_AUTH_RECHECK_INTERVAL = 5.0
+
 
 def valid_path(path):
-    # Reject nested encodings too; proxy only relative package paths.
-    for _ in range(4):
-        decoded = unquote(path)
-        if decoded == path:
-            break
-        path = decoded
-    return (
-        not any(p in (".", "..") for p in path.split("/"))
-        and not any(c in path for c in ("\\", "?", "#", "%", "\x00"))
-        and not path.startswith("/")
-    )
+    return valid_relative_path(path)
 
 
 async def forward(request, app_id, path):
@@ -43,6 +37,7 @@ async def forward(request, app_id, path):
             "X-Request-ID": getattr(request, "bff_request_id", ""),
         }
     )
+    headers = sign_bff_headers(headers)
     if len(request.body) > 20 * 1024 * 1024:
         return bff_error("上传内容过大", 413)
     # Reuse the BFF pool; response streams own a connection, not the client.
@@ -85,10 +80,14 @@ async def forward(request, app_id, path):
     if "text/event-stream" in content_type and response.status_code < 400:
 
         async def chunks():
+            last_checked = time.monotonic()
             try:
                 async for chunk in response.aiter_bytes():
-                    if await sync_to_async(_stream_decision)(request.user, app_id) != 200:
-                        return
+                    now = time.monotonic()
+                    if now - last_checked >= STREAM_AUTH_RECHECK_INTERVAL:
+                        last_checked = now
+                        if await sync_to_async(_stream_decision)(request.user, app_id) != 200:
+                            return
                     yield chunk
             finally:
                 await response.aclose()

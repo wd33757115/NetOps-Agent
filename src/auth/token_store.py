@@ -85,6 +85,10 @@ def _token_ttl_seconds(payload: dict, default: int = 3600) -> int:
     return max(int(exp) - int(time.time()), 1)
 
 
+def _revocation_fail_closed() -> bool:
+    return bool(getattr(get_settings(), "AUTH_REVOCATION_FAIL_CLOSED", False))
+
+
 def blacklist_token(token_str: str, token_type: str = "access") -> bool:
     """将 token 的 jti 写入黑名单，TTL 与 token 剩余有效期一致。"""
     client = get_redis()
@@ -98,15 +102,21 @@ def blacklist_token(token_str: str, token_type: str = "access") -> bool:
             algorithms=[settings.JWT_ALGORITHM],
             options={"verify_exp": False},
         )
-        jti = payload.get("jti")
-        if not jti:
-            return False
+    except jwt.InvalidTokenError as exc:
+        logger.warning("blacklist_token invalid jwt: %s", exc)
+        return False
+
+    jti = payload.get("jti")
+    if not jti:
+        return False
+    try:
         client.setex(_blacklist_key(str(jti)), _token_ttl_seconds(payload), token_type)
         session_id = payload.get("session_id")
         if session_id and token_type == "refresh":
             revoke_session(str(session_id))
         return True
     except Exception as exc:
+        invalidate_redis_client(exc)
         logger.warning("blacklist_token failed: %s", exc)
         return False
 
@@ -119,6 +129,7 @@ def revoke_session(session_id: str, ttl_seconds: int = 7 * 86400) -> bool:
         client.setex(_session_revoked_key(session_id), ttl_seconds, "1")
         return True
     except Exception as exc:
+        invalidate_redis_client(exc)
         logger.warning("revoke_session failed: %s", exc)
         return False
 
@@ -128,11 +139,12 @@ def is_token_blacklisted(jti: Optional[str]) -> bool:
         return False
     client = get_redis()
     if not client:
-        return False
+        return _revocation_fail_closed()
     try:
         return bool(client.exists(_blacklist_key(str(jti))))
-    except Exception:
-        return False
+    except Exception as exc:
+        invalidate_redis_client(exc)
+        return _revocation_fail_closed()
 
 
 def is_session_revoked(session_id: Optional[str]) -> bool:
@@ -140,11 +152,12 @@ def is_session_revoked(session_id: Optional[str]) -> bool:
         return False
     client = get_redis()
     if not client:
-        return False
+        return _revocation_fail_closed()
     try:
         return bool(client.exists(_session_revoked_key(str(session_id))))
-    except Exception:
-        return False
+    except Exception as exc:
+        invalidate_redis_client(exc)
+        return _revocation_fail_closed()
 
 
 def is_auth_token_revoked(jti: Optional[str], session_id: Optional[str]) -> bool:
@@ -168,7 +181,8 @@ def check_login_blocked(ip: str, username: str) -> tuple[bool, int]:
                 ttl = client.ttl(key)
                 return True, max(ttl, 1)
         return False, 0
-    except Exception:
+    except Exception as exc:
+        invalidate_redis_client(exc)
         return False, 0
 
 
@@ -184,6 +198,7 @@ def record_login_failure(ip: str, username: str) -> None:
             pipe.expire(key, LOGIN_FAIL_WINDOW_SEC)
         pipe.execute()
     except Exception as exc:
+        invalidate_redis_client(exc)
         logger.warning("record_login_failure failed: %s", exc)
 
 
@@ -194,5 +209,5 @@ def clear_login_failures(ip: str, username: str) -> None:
     try:
         ip_key, user_key = _login_fail_keys(ip, username)
         client.delete(ip_key, user_key)
-    except Exception:
-        pass
+    except Exception as exc:
+        invalidate_redis_client(exc)

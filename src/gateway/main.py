@@ -53,13 +53,13 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from src.auth.dependencies import get_optional_user
+from src.auth.dependencies import get_current_user, get_optional_user
 from src.auth.models import CurrentUser
 from src.gateway.audit_service import write_audit_log
 from src.gateway.bff_security import is_enforce_bff_origin_enabled
 
 
-from src.platform.authorization.client import require_app
+from src.platform.authorization.client import close_async_authority_client, require_app
 
 
 from src.gateway.artifacts_api import router as artifacts_router
@@ -231,6 +231,11 @@ async def lifespan(app: FastAPI):
         log.info("redis_pool_closed")
 
     try:
+        await close_async_authority_client()
+    except Exception:
+        pass
+
+    try:
         from src.infrastructure.db.postgres import engine
 
         engine.dispose()
@@ -272,12 +277,13 @@ app.include_router(maintenance_router)
 register_exception_handlers(app)
 
 # =============================================================================
-# CORS 中间件（生产环境请限制 origins）
+# CORS 中间件（从 CORS_ALLOWED_ORIGINS 读取白名单）
 # =============================================================================
+_cors_origins = settings.cors_allowed_origins_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -435,25 +441,18 @@ async def websocket_chat_endpoint(websocket: WebSocket):
 
 
 @app.post("/api/v1/itsm/webhook", tags=["ITSM"])
-async def itsm_webhook_endpoint(event: ITSMEventRequest, background_tasks: BackgroundTasks):
-    """
-    ITSM Webhook 接收入口（通用事件）
-
-    - 事件持久化
-    - 后台异步调用 Agent
-    - 返回 Ack
-    """
-    task_id = str(uuid.uuid4())
-
-    response = {
-        "task_id": task_id,
-        "event_id": event.event_id,
-        "status": "accepted",
-        "message": "ITSM 事件已接收，后台处理中...",
-        "query_endpoint": f"/api/v1/tasks/{task_id}",
-    }
-
-    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=response)
+async def itsm_webhook_endpoint(
+    event: ITSMEventRequest,
+    _user: CurrentUser = Depends(get_current_user),
+):
+    """通用 ITSM Webhook 占位入口已停用，避免 202 静默丢弃事件。"""
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=(
+            "通用入口 /api/v1/itsm/webhook 已停用（原占位接口不会派发任务）。"
+            "请改用插件化路由 /api/itsm/webhook/<route_key>/（如 /api/itsm/webhook/firewall-policy/）。"
+        ),
+    )
 
 
 @app.post("/api/v1/itsm/webhook/callback", tags=["ITSM"])

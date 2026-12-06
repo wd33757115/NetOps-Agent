@@ -113,13 +113,15 @@ class Settings(BaseSettings):
     FASTAPI_HOST: str = "0.0.0.0"
     FASTAPI_PORT: int = 8000
 
-    ITSM_WEBHOOK_SECRET: str = "itsm-secret-2026"
+    ITSM_WEBHOOK_SECRET: str = ""
     ITSM_CALLBACK_URL: str | None = None
 
     ENFORCE_BFF_ORIGIN: bool | None = None
+    CORS_ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    AUTH_REVOCATION_FAIL_CLOSED: bool = False
 
     PROJECT_NAME: str = "NetOps-MultiAgent"
-    DEBUG: bool = True
+    DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "console"  # console | json
 
@@ -214,6 +216,11 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     NETOPS_APP_INTERNAL_SECRET: str = ""
     NETOPS_AUTHORITY_URL: str = "http://127.0.0.1:8001"
+
+    @property
+    def cors_allowed_origins_list(self) -> list[str]:
+        origins = [item.strip() for item in self.CORS_ALLOWED_ORIGINS.split(",") if item.strip()]
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @property
     def postgres_url(self) -> str:

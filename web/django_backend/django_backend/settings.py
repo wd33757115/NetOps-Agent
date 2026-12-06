@@ -225,6 +225,10 @@ BFF_RATE_LIMIT_CHAT = int(os.getenv('BFF_RATE_LIMIT_CHAT', '30'))
 BFF_RATE_LIMIT_DEFAULT = int(os.getenv('BFF_RATE_LIMIT_DEFAULT', '600'))
 BFF_RATE_LIMIT_WINDOW = int(os.getenv('BFF_RATE_LIMIT_WINDOW', '60'))
 BFF_RATE_LIMIT_IN_DEBUG = os.getenv('BFF_RATE_LIMIT_IN_DEBUG', '').lower() in ('true', '1', 'yes')
+# 可信反向代理网段（逗号分隔 CIDR）与层数；仅当 REMOTE_ADDR 命中可信代理时解析 X-Forwarded-For 右侧真实 IP
+_bff_trusted_proxies = os.getenv('BFF_TRUSTED_PROXIES', '').strip()
+BFF_TRUSTED_PROXIES = [p.strip() for p in _bff_trusted_proxies.split(',') if p.strip()] if _bff_trusted_proxies else None
+BFF_TRUSTED_PROXY_COUNT = int(os.getenv('BFF_TRUSTED_PROXY_COUNT', '0'))
 
 
 # Channels（WebSocket 代理）

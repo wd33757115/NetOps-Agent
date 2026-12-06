@@ -1,22 +1,27 @@
 # SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 import logging
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 from django.conf import settings
 from django.http import JsonResponse
+from src.gateway.bff_security import sign_bff_headers
 from src.platform.http_tls import client_tls_context
 
+from .path_validation import valid_upstream_path
 from .response import bff_error, bff_success
 
 logger = logging.getLogger("bff.proxy")
 
 FASTAPI_BASE_URL = getattr(settings, "FASTAPI_BASE_URL", "http://localhost:8000")
 
-_client: httpx.AsyncClient | None = None
+_loop_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+_fallback_client: httpx.AsyncClient | None = None
 
 DEFAULT_TIMEOUT = 30
 # Must exceed assistant TURN_SECONDS (300s) + queue/finalization headroom so BFF never cancels live diagnoses.
@@ -25,15 +30,39 @@ HEALTH_TIMEOUT = 30
 TASK_TIMEOUT = 30
 
 
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(DEFAULT_TIMEOUT),
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
+        verify=client_tls_context(),
+    )
+
+
 def _get_client() -> httpx.AsyncClient:
-    global _client
-    if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(
-            timeout=httpx.Timeout(DEFAULT_TIMEOUT),
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
-            verify=client_tls_context(),
-        )
-    return _client
+    """Return an AsyncClient bound to the current running event loop."""
+    global _fallback_client
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        if _fallback_client is None or _fallback_client.is_closed:
+            _fallback_client = _new_client()
+        return _fallback_client
+    client = _loop_clients.get(loop)
+    if client is None or client.is_closed:
+        client = _new_client()
+        _loop_clients[loop] = client
+    return client
+
+
+async def close_loop_client() -> None:
+    """Close and detach the AsyncClient bound to the current event loop (for ephemeral loops)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _loop_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 def _build_url(path: str) -> str:
@@ -57,14 +86,13 @@ def build_fastapi_ws_url(path: str, query_string: bytes = b"") -> str:
 
 
 def _build_headers(request_id: str, extra: dict | None = None) -> dict:
-    headers = {
-        "X-Request-ID": request_id,
-        "X-Forwarded-From": "django-bff",
-        "X-Internal-Request": "true",
-    }
+    headers: dict[str, str] = {}
     if extra:
         headers.update(extra)
-    return headers
+    headers["X-Request-ID"] = request_id
+    headers["X-Forwarded-From"] = "django-bff"
+    headers["X-Internal-Request"] = "true"
+    return sign_bff_headers(headers)
 
 
 def _parse_upstream_error_body(body: Any) -> tuple[str, str | None, str | None, dict | None]:
@@ -139,6 +167,8 @@ async def proxy_request(
     json_response: bool = True,
     files: dict | None = None,
 ) -> JsonResponse:
+    if not valid_upstream_path(path):
+        return bff_error("无效路径", 400, code="invalid_path", request_id=request_id)
     client = _get_client()
     url = _build_url(path)
     headers = _build_headers(request_id, extra_headers)
@@ -213,7 +243,9 @@ async def proxy_stream_to_fastapi(
     """流式代理 FastAPI SSE（text/event-stream）。"""
     from django.http import StreamingHttpResponse
 
-    client = _get_client()
+    if not valid_upstream_path(fastapi_path):
+        return bff_error("无效路径", 400, code="invalid_path", request_id=request_id)
+
     url = _build_url(fastapi_path)
     headers = _build_headers(request_id, extra_headers)
     req_kwargs: dict[str, Any] = {"headers": headers}
@@ -223,6 +255,7 @@ async def proxy_stream_to_fastapi(
         req_kwargs["json"] = data
 
     async def stream_upstream():
+        client = _get_client()
         try:
             async with client.stream(method, url, **req_kwargs) as response:
                 if response.status_code >= 400:
@@ -265,6 +298,9 @@ async def proxy_binary_to_fastapi(
 ):
     """代理二进制响应（文件下载/预览）。"""
     from django.http import HttpResponse
+
+    if not valid_upstream_path(fastapi_path):
+        return bff_error("无效路径", 400, code="invalid_path", request_id=request_id)
 
     client = _get_client()
     url = _build_url(fastapi_path)

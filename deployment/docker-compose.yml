@@ -297,6 +297,22 @@ services:
     networks:
       - netops-network
 
+  drawio:
+    profiles: ["core"]
+    # Self-hosted draw.io for topology-draw same-origin /drawio/ iframe embedding.
+    image: jgraph/drawio:24.7.17
+    container_name: netops-drawio
+    expose:
+      - "8080"
+    volumes:
+      - ./drawio/plugins/huawei.js:/usr/local/tomcat/webapps/draw/plugins/hw.js:ro
+      - ./drawio/plugins/postconfig.js:/usr/local/tomcat/webapps/draw/js/PostConfig.js:ro
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    networks:
+      - netops-network
+
   react:
     profiles: ["core"]
     build:

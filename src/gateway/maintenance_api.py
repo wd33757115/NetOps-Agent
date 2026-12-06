@@ -21,12 +21,14 @@ class DatabaseResetRequest(BaseModel):
     include_configuration: bool = False
 
 
-@router.get("/database-reset/preview/")
+@router.get("/database-reset/preview")
+@router.get("/database-reset/preview/", include_in_schema=False)
 def preview_database_reset():
     return reset_business_data(dry_run=True).to_dict()
 
 
-@router.post("/database-reset/")
+@router.post("/database-reset")
+@router.post("/database-reset/", include_in_schema=False)
 def run_database_reset(payload: DatabaseResetRequest):
     try:
         return reset_business_data(

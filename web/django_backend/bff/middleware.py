@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import ipaddress
 import logging
 import time
 import uuid
 from collections import defaultdict
+from functools import lru_cache
 
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.http import HttpRequest, JsonResponse
 
@@ -15,12 +17,90 @@ from .response import bff_error
 
 logger = logging.getLogger("bff.middleware")
 
+_DEFAULT_TRUSTED_PROXY_CIDRS = (
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+)
+_LOCAL_WINDOW_MAX_BUCKETS = 10_000
+
+
+@lru_cache(maxsize=16)
+def _parse_proxy_networks(cidrs: tuple[str, ...]) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in cidrs:
+        text = item.strip()
+        if not text:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(text, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid trusted proxy CIDR: %r", text)
+    return tuple(nets)
+
+
+def _trusted_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    configured = getattr(settings, "BFF_TRUSTED_PROXIES", None)
+    if configured is None:
+        return _parse_proxy_networks(_DEFAULT_TRUSTED_PROXY_CIDRS)
+    if isinstance(configured, str):
+        cidrs = tuple(p.strip() for p in configured.split(",") if p.strip())
+    else:
+        cidrs = tuple(str(p).strip() for p in configured if str(p).strip())
+    return _parse_proxy_networks(cidrs)
+
+
+def _is_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
+def _valid_ip(value: str) -> str | None:
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        ipaddress.ip_address(text)
+        return text
+    except ValueError:
+        return None
+
 
 def get_client_ip(request: HttpRequest) -> str:
+    remote_addr = (request.META.get("REMOTE_ADDR") or "").strip()
+    trusted_nets = _trusted_proxy_networks()
+
+    # Only trust proxy-injected forwarding headers when the immediate peer is a trusted proxy.
+    if not remote_addr or not _is_in_networks(remote_addr, trusted_nets):
+        return remote_addr or "unknown"
+
     xff = request.META.get("HTTP_X_FORWARDED_FOR")
     if xff:
-        return xff.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR", "unknown")
+        hops = [ip for part in xff.split(",") if (ip := _valid_ip(part))]
+        if hops:
+            proxy_count = int(getattr(settings, "BFF_TRUSTED_PROXY_COUNT", 0) or 0)
+            if proxy_count > 0:
+                idx = max(0, len(hops) - proxy_count)
+                return hops[idx]
+            # Walk right-to-left to strip trusted reverse proxies and prevent left-side header spoofing.
+            for ip in reversed(hops):
+                if not _is_in_networks(ip, trusted_nets):
+                    return ip
+            # All hops are private/trusted (e.g. LAN client behind reverse proxy): prefer rightmost hop.
+            for ip in reversed(hops):
+                if not ipaddress.ip_address(ip).is_loopback:
+                    return ip
+            return hops[-1]
+
+    real_ip = _valid_ip(request.META.get("HTTP_X_REAL_IP", ""))
+    if real_ip:
+        return real_ip
+    return remote_addr or "unknown"
 
 
 def _resolve_response(response):
@@ -86,6 +166,7 @@ class BFFRateLimitMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
         self._window: dict[str, list[float]] = defaultdict(list)
+        self._last_gc_at = time.monotonic()
         self._limit_chat = getattr(settings, "BFF_RATE_LIMIT_CHAT", 30)
         self._limit_default = getattr(settings, "BFF_RATE_LIMIT_DEFAULT", 600)
         self._window_seconds = getattr(settings, "BFF_RATE_LIMIT_WINDOW", 60)
@@ -111,7 +192,8 @@ class BFFRateLimitMiddleware:
             return self._limit_chat
         return self._limit_default if identity.startswith("user:") else min(60, self._limit_default)
 
-    def _redis_rate_limit(self, ip: str, path: str) -> tuple[bool, int]:
+    def _redis_rate_limit(self, ip: str, path: str) -> tuple[bool, bool, int]:
+        """Return (used_redis, limited, retry_after_seconds)."""
         try:
             import sys
             from pathlib import Path
@@ -119,33 +201,66 @@ class BFFRateLimitMiddleware:
             root = Path(__file__).resolve().parents[3]
             if str(root) not in sys.path:
                 sys.path.insert(0, str(root))
-            from src.auth.token_store import get_redis
+            from src.auth.token_store import get_redis, invalidate_redis_client
 
             client = get_redis()
             if not client:
-                return False, 0
+                return False, False, 0
             limit = self._limit(ip, path)
             bucket = int(time.time()) // self._window_seconds
             key = f"ratelimit:bff:{ip}:{bucket}:{ 'chat' if '/chat/' in path else 'default'}"
-            count = client.incr(key)
-            if count == 1:
-                client.expire(key, self._window_seconds + 1)
-            if count > limit:
-                return True, client.ttl(key) or self._window_seconds
-            return False, 0
+            try:
+                count = client.incr(key)
+                if count == 1:
+                    client.expire(key, self._window_seconds + 1)
+                if count > limit:
+                    ttl = client.ttl(key)
+                    return True, True, ttl if isinstance(ttl, int) and ttl > 0 else self._window_seconds
+                return True, False, 0
+            except Exception as exc:
+                invalidate_redis_client(exc)
+                return False, False, 0
         except Exception:
-            return False, 0
+            return False, False, 0
 
-    def _clean_window(self, ip: str) -> None:
-        now = time.monotonic()
+    def _gc_local_windows(self, now: float) -> None:
+        if now - self._last_gc_at < self._window_seconds and len(self._window) < _LOCAL_WINDOW_MAX_BUCKETS:
+            return
+        self._last_gc_at = now
         cutoff = now - self._window_seconds
-        self._window[ip] = [t for t in self._window[ip] if t > cutoff]
+        expired_keys = []
+        for bucket, timestamps in list(self._window.items()):
+            kept = [t for t in timestamps if t > cutoff]
+            if kept:
+                self._window[bucket] = kept
+            else:
+                expired_keys.append(bucket)
+        for bucket in expired_keys:
+            self._window.pop(bucket, None)
+        if len(self._window) > _LOCAL_WINDOW_MAX_BUCKETS:
+            overflow = len(self._window) - _LOCAL_WINDOW_MAX_BUCKETS
+            for bucket in list(self._window.keys())[:overflow]:
+                self._window.pop(bucket, None)
 
-    def _is_rate_limited(self, ip: str, path: str) -> bool:
+    def _clean_window(self, bucket: str, now: float) -> list[float]:
+        cutoff = now - self._window_seconds
+        timestamps = self._window.get(bucket)
+        if not timestamps:
+            self._window.pop(bucket, None)
+            return []
+        kept = [t for t in timestamps if t > cutoff]
+        if kept:
+            self._window[bucket] = kept
+        else:
+            self._window.pop(bucket, None)
+        return kept
+
+    def _is_rate_limited(self, ip: str, path: str, now: float | None = None) -> bool:
+        current = time.monotonic() if now is None else now
         bucket = f"{ip}:{'chat' if '/chat/' in path else 'default'}"
-        self._clean_window(bucket)
+        kept = self._clean_window(bucket, current)
         limit = self._limit(ip, path)
-        return len(self._window[bucket]) >= limit
+        return len(kept) >= limit
 
     def _check_rate_limit(self, request: HttpRequest):
         # Each external App request already consumes the user-facing budget.
@@ -168,21 +283,26 @@ class BFFRateLimitMiddleware:
         if settings.DEBUG and not getattr(settings, "BFF_RATE_LIMIT_IN_DEBUG", False):
             return None
         ip = self._identity(request)
-        limited, retry_after = self._redis_rate_limit(ip, request.path)
-        if limited:
-            return bff_error(
-                "Rate limit exceeded. Please try again later.",
-                429,
-                data={"retry_after_seconds": retry_after or self._window_seconds},
-            )
-        if self._is_rate_limited(ip, request.path):
+        used_redis, limited, retry_after = self._redis_rate_limit(ip, request.path)
+        if used_redis:
+            if limited:
+                return bff_error(
+                    "Rate limit exceeded. Please try again later.",
+                    429,
+                    data={"retry_after_seconds": retry_after or self._window_seconds},
+                )
+            return None
+
+        now = time.monotonic()
+        self._gc_local_windows(now)
+        if self._is_rate_limited(ip, request.path, now=now):
             return bff_error(
                 "Rate limit exceeded. Please try again later.",
                 429,
                 data={"retry_after_seconds": self._window_seconds},
             )
         bucket = f"{ip}:{'chat' if '/chat/' in request.path else 'default'}"
-        self._window[bucket].append(time.monotonic())
+        self._window[bucket].append(now)
         return None
 
     def __call__(self, request: HttpRequest):
@@ -195,7 +315,7 @@ class BFFRateLimitMiddleware:
         return response
 
     async def __acall__(self, request: HttpRequest):
-        limited = self._check_rate_limit(request)
+        limited = await sync_to_async(self._check_rate_limit, thread_sensitive=False)(request)
         if limited is not None:
             return limited
         return await self.get_response(request)
