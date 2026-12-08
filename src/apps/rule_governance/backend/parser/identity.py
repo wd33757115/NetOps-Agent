@@ -44,8 +44,6 @@ class DeviceIdentityResolver:
     @staticmethod
     def _normalize_model(model: str) -> str:
         value = model.strip().strip(",")
-        if re.fullmatch(r"C(?:9364C|93180YC-FX)", value, re.IGNORECASE):
-            value = f"N9K-{value.upper()}"
         return value.upper()
 
     def family_for(self, vendor: str, model: str) -> str | None:
@@ -57,13 +55,6 @@ class DeviceIdentityResolver:
             return "VRP"
         if vendor.lower() == "h3c" and re.match(r"^(S|MSR)", upper):
             return "Comware7"
-        if vendor.lower() == "cisco":
-            if upper.startswith("N9K-"):
-                return "NXOS9K"
-            if upper.startswith("WS-C2960"):
-                return "IOS-C2960"
-            if upper.startswith("ISR"):
-                return "IOS-XE-ISR"
         return None
 
     def resolve(

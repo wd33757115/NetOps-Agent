@@ -32,7 +32,7 @@ inputs:
 - name: device_type
   type: string
   required: false
-  description: 设备类型，如 Cisco IOS、Huawei VRP
+  description: 设备类型，如 Huawei VRP、H3C Comware
 outputs:
 - name: diff_result
   type: text
@@ -87,7 +87,7 @@ fallback_to_rag: true
 
 - **config1**（必填）：变更前或基准配置文件内容
 - **config2**（必填）：变更后或当前配置文件内容
-- **device_type**（可选）：设备类型，用于针对性分析（如 Cisco IOS、Huawei VRP）
+- **device_type**（可选）：设备类型，用于针对性分析（如 Huawei VRP、H3C Comware）
 
 ## 输出格式
 

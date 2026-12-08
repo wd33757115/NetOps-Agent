@@ -57,8 +57,8 @@ interface DynamicGroupDrawerProps {
 }
 
 const FIELD_DEFINITIONS: Array<{ value: string; label: string; placeholder: string }> = [
-  { value: 'vendor', label: '厂商', placeholder: '例如 Huawei、Cisco、H3C' },
-  { value: 'platform', label: '平台', placeholder: '例如 vrp、ios、nxos、comware' },
+  { value: 'vendor', label: '厂商', placeholder: '例如 Huawei、H3C' },
+  { value: 'platform', label: '平台', placeholder: '例如 vrp、comware' },
   { value: 'device_type', label: '设备类型', placeholder: '例如 router、switch、firewall' },
   { value: 'model', label: '型号', placeholder: '选择或输入设备型号' },
   { value: 'family', label: '设备族', placeholder: '选择或输入设备族' },

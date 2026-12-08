@@ -37,7 +37,7 @@ inputs:
   - name: model
     type: string
     required: false
-    description: 设备型号，如'Cisco IOS'
+    description: 设备型号，如'Huawei VRP'
   - name: ticket_id
     type: string
     required: false
@@ -104,7 +104,7 @@ fallback_to_rag: true
 - **device_name**：设备名称（精确匹配）
 - **ip_address**：设备IP地址
 - **group_name**：分组名称（如'生产环境'、'测试环境'）
-- **model**：设备型号（如'Cisco IOS'、'Huawei'）
+- **model**：设备型号（如'Huawei VRP'、'H3C Comware'）
 
 ### 可选参数
 - **ticket_id**：工单号（可选），用于关联任务

@@ -69,9 +69,9 @@ export function inferDeviceRole(node: {
     return 'candidate'
   }
   const text = `${node.model_family || ''} ${node.name || ''}`.toUpperCase()
-  if (/(?:^|[\s._-])(USG\w*|FW\w*|ASA\w*|SRX\w*|FGT\w*|FORTIGATE|FIREWALL|PALO|NGFW)(?=$|[\s._-])/.test(text)) return 'firewall'
-  if (/(?:^|[\s._-])(AR\d+\w*|NE\d+\w*|ISR\w*|ASR\w*|CSR\w*|MX\d+\w*|CCR\w*|ROUTER|RTR|BR\d+\w*|GW\w*|PE\d*|CR\d*|RR\d*|P\d*)(?=$|[\s._-])/.test(text)) return 'router'
-  if (/(?:^|[\s._-])(CE\d+\w*|S\d{3,4}\w*|NEXUS|N9K\w*|N7K\w*|CATALYST|C9\d+\w*|CORE\w*|DIST\w*|ACC\w*|LEAF\w*|SPINE\w*|SW\w*)(?=$|[\s._-])/.test(text)) return 'switch'
+  if (/(?:^|[\s._-])(USG\w*|FW\w*|SRX\w*|FGT\w*|FORTIGATE|FIREWALL|PALO|NGFW)(?=$|[\s._-])/.test(text)) return 'firewall'
+  if (/(?:^|[\s._-])(AR\d+\w*|NE\d+\w*|MX\d+\w*|CCR\w*|ROUTER|RTR|BR\d+\w*|GW\w*|PE\d*|CR\d*|RR\d*|P\d*)(?=$|[\s._-])/.test(text)) return 'router'
+  if (/(?:^|[\s._-])(CE\d+\w*|S\d{3,4}\w*|CORE\w*|DIST\w*|ACC\w*|LEAF\w*|SPINE\w*|SW\w*)(?=$|[\s._-])/.test(text)) return 'switch'
   return 'switch'
 }
 

@@ -1955,16 +1955,16 @@ const CheckItemCatalogWorkspace: React.FC<CheckItemCatalogWorkspaceProps> = ({
           <Typography.Title level={5}>设备兼容范围</Typography.Title>
           <div className="check-item-catalog-form-grid">
             <Form.Item label="厂商" name="vendors">
-              <Select aria-label="厂商" mode="tags" tokenSeparators={[',']} placeholder="Cisco、H3C、Huawei" />
+              <Select aria-label="厂商" mode="tags" tokenSeparators={[',']} placeholder="Huawei、H3C" />
             </Form.Item>
             <Form.Item label="设备族" name="families">
-              <Select aria-label="设备族" mode="tags" tokenSeparators={[',']} placeholder="NXOS、Comware7、VRP" />
+              <Select aria-label="设备族" mode="tags" tokenSeparators={[',']} placeholder="VRP、Comware7" />
             </Form.Item>
             <Form.Item label="平台" name="platforms">
               <Select aria-label="平台" mode="tags" tokenSeparators={[',']} placeholder="可选平台标识" />
             </Form.Item>
             <Form.Item label="型号正则" name="model_patterns">
-              <Select aria-label="型号正则" mode="tags" tokenSeparators={[',']} placeholder="例如 ^N9K- 或 ^S6850" />
+              <Select aria-label="型号正则" mode="tags" tokenSeparators={[',']} placeholder="例如 ^CE68 或 ^S6850" />
             </Form.Item>
             <Form.Item className="check-item-catalog-form-wide" label="系统版本正则" name="os_version_patterns">
               <Select aria-label="系统版本正则" mode="tags" tokenSeparators={[',']} placeholder="可选，例如 ^7\\." />

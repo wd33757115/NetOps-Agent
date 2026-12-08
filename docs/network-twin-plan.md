@@ -144,7 +144,7 @@ ACL、NAT、策略路由的路径计算已经有了：ACL 和策略路由读标�
 3. **路径计算**：目前路由、接口、地址、ARP、LLDP、ACL、策略路由已从标准记录或树取，NAT 和二层还读事实。
    - 二层转发（`l2_forwarding.py`）改为读查询表，让路径能回答：网关子接口的 VLAN 在下联聚合上放不放行；聚合成员有几个在工作；终端的 MAC 学在哪个端口。
    - NAT（`model/nat.py`）改为读 NAT 查询表。按区域的 NAT 策略在每一跳上：入接口确定源区域，查路由确定出接口和目的区域，再匹配规则。目的 NAT、源 NAT 与路由的先后，要在实验网用命中次数实测，写成家族数据。回程按去程的转换还原（现有做法）。
-   - 原来走 CLI 事实的设备（思科、H3C 的 CLI 采集）行为不能变：用现有夹具测试守住，改前改后同一份样本的路径结论一致。
+   - 原来走 CLI 事实的设备（如 H3C 等 CLI 采集）行为不能变：用现有夹具测试守住，改前改后同一份样本的路径结论一致。
 4. **设备识别与采集**：按数据模型逐表尝试 IETF YANG → OpenConfig YANG → 厂商私有 YANG → SSH/CLI；使用 `<hello>` 模块清单约束读取，并保留失败原因。采集入口先尝试 NETCONF：RFC 8348 硬件信息优先，其次 OpenConfig platform，之后才按已宣告的厂商 YANG 识别。LLDP 在宣告 `openconfig-lldp` 时先读 OpenConfig 0.2.x 映射；查询不可用再读设备厂商映射。查询成功但邻居列表为空，视为有效空观测。AR/USG 未宣告 `openconfig-lldp`，直接读华为私有 LLDP，再投影到 OpenConfig 1.2.0 内部结构；这不代表 AR/USG 原生支持 OpenConfig。对拓扑发现，接口、路由、LLDP 邻居/管理地址是核心表；其他标准表的不完整应保留为缺口，但不能阻断已成功的 LLDP 扩散。在线单种子验证已从 AR `.11` 按邻居管理地址扩散到 USG `.12`（深度 1）和 CE `.13`（深度 2）。CE `.13` 的 OpenConfig LLDP 读取已成功；原始 LLDP 证据在 GE1/0/1、GE1/0/2 均见到 USG6306F，并通告管理地址 `192.168.79.12`，所以 USG 至少在这两条上联发送 LLDP。当前 CE 因非核心标准表问题仍回退 CLI，任务以 `parse_incomplete` 暂停；采集回退范围已收窄为拓扑核心表，待再部署验证。
 5. 提升 `topology`、`netconf-api` 的 `app.yaml` 版本号，按记忆里的"App package upgrade procedure"部署，在平台上对实验网做发现。
 

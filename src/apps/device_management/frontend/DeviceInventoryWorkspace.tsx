@@ -119,7 +119,7 @@ const formatDateTime = (value?: string | null) => {
     return value;
   }
 };
-const importExample = ['device_name,management_ip,vendor,model,family,platform,device_type,os_version,serial_number,site,role,status,credential_ref,command_profile,groups,attributes_json', 'SW1,10.0.0.1,Cisco,WS-C2960XR-24TS-I,IOS-C2960,ios,access_switch,15.2(7)E10,FOC1234,xian,access,active,env:NETOPS_PASSWORD,browser-test-patrol,"core,xian","{""collector_options"": {""read_timeout"": 60}}"'].join('\n');
+const importExample = ['device_name,management_ip,vendor,model,family,platform,device_type,os_version,serial_number,site,role,status,credential_ref,command_profile,groups,attributes_json', 'SW1,10.0.0.1,Huawei,CE6800,VRP,vrp,access_switch,V300R023C00,2102351234,xian,access,active,env:NETOPS_PASSWORD,browser-test-patrol,"core,xian","{""collector_options"": {""read_timeout"": 60}}"'].join('\n');
 export interface DeviceOperationsWorkspaceProps {
   mode?: 'devices' | 'patrol';
 }
@@ -1204,7 +1204,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
               whitespace: true,
               message: '厂商不能为空'
             }]}>
-                <Input placeholder="Huawei, H3C, Cisco" />
+                <Input placeholder="Huawei, H3C" />
               </Form.Item>
             </Col>
             <Col xs={12} md={8}>
@@ -1217,7 +1217,7 @@ const DeviceOperationsWorkspace: React.FC<DeviceOperationsWorkspaceProps> = () =
               </Form.Item>
             </Col>
             <Col xs={12} md={8}><Form.Item name="family" label="设备族"><Input /></Form.Item></Col>
-            <Col xs={12} md={8}><Form.Item name="platform" label="平台"><Input placeholder="ios, nxos, comware" /></Form.Item></Col>
+            <Col xs={12} md={8}><Form.Item name="platform" label="平台"><Input placeholder="vrp, comware" /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="device_type" label="设备类型"><Input placeholder="router, access_switch, firewall" /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="os_version" label="OS 版本"><Input /></Form.Item></Col>
             <Col xs={12} md={8}><Form.Item name="serial_number" label="序列号"><Input /></Form.Item></Col>

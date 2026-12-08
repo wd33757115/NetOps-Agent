@@ -117,7 +117,7 @@ check_items:
     require_rule_evaluation: false
   status: active
 - id: system.cpu_usage
-  version: 14
+  version: 15
   name: CPU 使用率
   category: system
   description: Evaluate system, slot or processor CPU utilization.
@@ -315,7 +315,7 @@ check_items:
       observation_type: system.cpu_usage.cpu_idle_percent
       event_on_change: false
       change_tracking: false
-    reference_revision: cisco-samples-2026-09-23
+    reference_revision: standard-contract-2026-09-23
     record_semantics:
       reference_notes: 保留已有5s/1m/5m 字段及设备阈值策略。NX-OS show system resources 未给五分钟使用率时，不用瞬时值冒充。
       missing_values: 缺失与不支持不得补零；仅必填缺失导致不完整；可选字段无数据保留缺失。
@@ -480,7 +480,7 @@ check_items:
     first_observation: unable_to_determine
   status: active
 - id: system.memory_usage
-  version: 13
+  version: 14
   name: 内存使用率
   category: system
   description: Evaluate system or slot memory capacity and utilization.
@@ -736,7 +736,7 @@ check_items:
       observation_type: system.memory_usage.memory_status
       event_on_change: false
       change_tracking: false
-    reference_revision: cisco-samples-2026-09-23
+    reference_revision: standard-contract-2026-09-23
     record_semantics:
       reference_notes: 保留既有 KB 和百分比值。容量计算得到的比例是派生指标，不能伪造设备明确输出的五分钟平均值；同一 slot 多池应在适配器验收时分开实体。
       missing_values: 缺失与不支持不得补零；仅必填缺失导致不完整；可选字段无数据保留缺失。
@@ -954,7 +954,7 @@ check_items:
     first_observation: unable_to_determine
   status: active
 - id: interface.optical_power
-  version: 16
+  version: 17
   name: Interface optical power
   category: interface
   description: Evaluate transceiver presence and measured receive/transmit optical power.
@@ -1581,7 +1581,7 @@ check_items:
       observation_type: interface.optical_power.bias_current_low_warning_ma
       event_on_change: false
       change_tracking: false
-    reference_revision: cisco-samples-2026-09-23
+    reference_revision: standard-contract-2026-09-23
     value_contract: same-name/v1
     record_semantics:
       reference_notes: LANE 对应 channel。保留现有 RX/TX 高低阈值和严格要求：在位但缺少光功率仍为数据不完整；不更改已有健康策略。
@@ -2197,7 +2197,7 @@ check_items:
     first_observation: unable_to_determine
   status: active
 - id: environment.power
-  version: 6
+  version: 7
   name: 电源状态
   category: environment
   description: Evaluate power-supply presence and operating state.
@@ -2355,7 +2355,7 @@ check_items:
       observation_type: environment.power.output_state
       event_on_change: false
       change_tracking: false
-    reference_revision: cisco-samples-2026-09-23
+    reference_revision: standard-contract-2026-09-23
     record_semantics:
       reference_notes: 每个电源一行。POWER_SUPPLY_OUTPUT 对应 output_watts；禁止把设备 Total Power 汇总值复制到每个电源。
       missing_values: 缺失与不支持不得补零；仅必填缺失导致不完整；可选字段无数据保留缺失。
@@ -2659,7 +2659,7 @@ check_items:
     require_rule_evaluation: false
   status: active
 - id: environment.temperature
-  version: 5
+  version: 6
   name: Temperature sensor health
   category: environment
   description: Evaluate current sensor temperature against device-reported thresholds.
@@ -2771,7 +2771,7 @@ check_items:
       observation_type: environment.temperature.temperature_low_alarm_celsius
       event_on_change: false
       change_tracking: false
-    reference_revision: cisco-samples-2026-09-23
+    reference_revision: standard-contract-2026-09-23
     value_contract: same-name/v1
     record_semantics:
       reference_notes: MODULE/SENSOR 对应 slot/sensor；CURRENT_VALUE、MINOR_THRESHOLD、MAJOR_THRESHOLD 对应现有温度、warning 和 alarm。未知单位不自动当摄氏度。

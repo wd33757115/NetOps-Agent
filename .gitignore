@@ -229,9 +229,6 @@ src/skills/shared/textfsm-templates/*
 !src/skills/shared/textfsm-templates/.gitkeep
 !src/skills/shared/textfsm-templates/Cisco/
 src/skills/shared/textfsm-templates/Cisco/*
-!src/skills/shared/textfsm-templates/Cisco/IOS-C2960/
-src/skills/shared/textfsm-templates/Cisco/IOS-C2960/*
-!src/skills/shared/textfsm-templates/Cisco/IOS-C2960/show_interface_transceiver_detail__1.0.0.textfsm
 # System base check-item templates (topology discovery) ship with rule governance.
 !src/skills/shared/textfsm-templates/Cisco/IOS/
 src/skills/shared/textfsm-templates/Cisco/IOS/*

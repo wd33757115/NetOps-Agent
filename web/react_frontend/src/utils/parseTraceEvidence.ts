@@ -187,9 +187,9 @@ const PROTO_NAMES: Record<number, string> = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47
 function inferRole(name: string, model: string | null, hasSecPolicy: boolean): DeviceRole {
   if (hasSecPolicy) return 'firewall'
   const text = `${name} ${model || ''}`.toLowerCase()
-  if (/(usg|fw|firewall|asa|forti|palo|secpath|hillstone|ngfw)/i.test(text)) return 'firewall'
-  if (/(^ar[-_\d]|router|ne\d|isr|asr|csr|mx\d|cr\d)/i.test(text)) return 'router'
-  if (/(^ce[-_\d]|^s\d|switch|sw|nexus|n9k|c9\d|leaf|spine|tor|agg|acc)/i.test(text)) return 'switch'
+  if (/(usg|fw|firewall|forti|palo|secpath|hillstone|ngfw)/i.test(text)) return 'firewall'
+  if (/(^ar[-_\d]|router|ne\d|mx\d|cr\d)/i.test(text)) return 'router'
+  if (/(^ce[-_\d]|^s\d|switch|sw|leaf|spine|tor|agg|acc)/i.test(text)) return 'switch'
   return 'generic'
 }
 

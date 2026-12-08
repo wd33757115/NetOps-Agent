@@ -1128,7 +1128,7 @@ export default function StandardMappings({
         <div className="nc-field">
           <Typography.Text strong>映射包标识</Typography.Text>
           <Input
-            placeholder="例如 cisco_iosxe、juniper_junos"
+            placeholder="例如 huawei_yunshan、h3c_comware7"
             value={newId}
             onChange={e => setNewId(e.target.value)}
           />
