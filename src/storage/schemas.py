@@ -11,6 +11,11 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 Visibility = Literal["private", "shared"]
+TeamRole = Literal["owner", "member", "viewer"]
+ConflictPolicy = Literal["fail", "rename"]
+SortBy = Literal["name", "updated_at", "size_bytes"]
+SortOrder = Literal["asc", "desc"]
+SearchScope = Literal["folder", "all"]
 
 
 class TeamCreateRequest(BaseModel):
@@ -19,12 +24,12 @@ class TeamCreateRequest(BaseModel):
 
 
 class TeamMemberAddRequest(BaseModel):
-    user_id: str
-    role: str = Field(default="member", description="owner | member | viewer")
+    user_id: str = Field(..., min_length=1, max_length=64)
+    role: TeamRole = Field(default="member", description="owner | member | viewer")
 
 
 class TeamMemberUpdateRequest(BaseModel):
-    role: str = Field(..., description="owner | member | viewer")
+    role: TeamRole = Field(..., description="owner | member | viewer")
 
 
 class FolderCreateRequest(BaseModel):
@@ -65,11 +70,22 @@ class FileResponse(BaseModel):
     updated_at: datetime | None
 
 
+class QuotaResponse(BaseModel):
+    used_bytes: int
+    limit_bytes: int
+    max_file_bytes: int
+
+
 class StorageListResponse(BaseModel):
     folder: FolderResponse | None
     folders: list[FolderResponse]
     files: list[FileResponse]
     breadcrumb: list[FolderResponse]
+    total_folders: int = 0
+    total_files: int = 0
+    page: int = 1
+    page_size: int | None = None
+    quota: QuotaResponse | None = None
 
 
 class UploadInitRequest(BaseModel):
@@ -79,10 +95,15 @@ class UploadInitRequest(BaseModel):
     team_id: str | None = None
     content_type: str = "application/octet-stream"
     size_bytes: int = Field(default=0, ge=0)
+    conflict_policy: ConflictPolicy = Field(
+        default="fail",
+        description="fail: 同目录同名报 409; rename: 自动追加序号后缀",
+    )
 
 
 class UploadInitResponse(BaseModel):
     file_id: str
+    name: str = ""
     object_key: str
     # A path on the workbench address (/object-storage/...); PUT the file there.
     upload_url: str

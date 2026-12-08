@@ -7,10 +7,11 @@ from pathlib import Path
 BASE_DIR = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-import io
 import hashlib
+import io
 import logging
-from pathlib import Path
+import threading
+import time
 from typing import BinaryIO, Optional
 
 from src.common.config import get_settings
@@ -20,75 +21,113 @@ logger = logging.getLogger(__name__)
 try:
     from minio import Minio
     from minio.error import S3Error
+
     MINIO_AVAILABLE = True
 except ImportError:
     MINIO_AVAILABLE = False
 
+    class S3Error(Exception):  # type: ignore[no-redef]
+        pass
+
+
 settings = get_settings()
+
+_RECONNECT_COOLDOWN_SECONDS = 5.0
 
 
 class MinIOStorage:
-    """MinIO S3 兼容文件存储客户端"""
+    """MinIO S3 兼容文件存储客户端（支持启动后懒重连自愈与流式读取）。"""
 
     _instance: Optional["MinIOStorage"] = None
+    _init_lock = threading.Lock()
     _client = None
-    _bucket_name = None
+    _bucket_name: str | None = None
+    _last_init_attempt: float = 0.0
 
     def __new__(cls):
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialize()
+            with cls._init_lock:
+                if cls._instance is None:
+                    inst = super().__new__(cls)
+                    inst._client = None
+                    inst._bucket_name = None
+                    inst._last_init_attempt = 0.0
+                    inst._initialize()
+                    cls._instance = inst
         return cls._instance
 
-    def _initialize(self):
+    def _initialize(self) -> None:
+        if not MINIO_AVAILABLE:
+            self._client = None
+            return
+        self._last_init_attempt = time.monotonic()
         try:
-            self._client = Minio(
+            client = Minio(
                 settings.MINIO_ENDPOINT,
                 access_key=settings.MINIO_ACCESS_KEY,
                 secret_key=settings.MINIO_SECRET_KEY,
-                secure=settings.MINIO_SECURE
+                secure=settings.MINIO_SECURE,
             )
-            self._bucket_name = settings.MINIO_BUCKET_NAME
+            bucket_name = settings.MINIO_BUCKET_NAME
 
-            if not self._client.bucket_exists(self._bucket_name):
-                self._client.make_bucket(self._bucket_name)
-                logger.info("MinIO: 创建 Bucket '%s'", self._bucket_name)
+            if not client.bucket_exists(bucket_name):
+                client.make_bucket(bucket_name)
+                logger.info("MinIO: 创建 Bucket '%s'", bucket_name)
 
+            self._client = client
+            self._bucket_name = bucket_name
             logger.info("MinIO 存储客户端初始化成功")
         except Exception as e:
-            logger.warning("MinIO 初始化失败(可稍后启动): %s", e)
+            logger.warning("MinIO 初始化失败(将按需重连): %s", e)
             self._client = None
 
+    def _ensure_client(self):
+        """若启动时 MinIO 尚未就绪，按退避间隔懒重连自愈。"""
+        if self._client is not None:
+            return self._client
+        now = time.monotonic()
+        if now - self._last_init_attempt < _RECONNECT_COOLDOWN_SECONDS:
+            return None
+        with self._init_lock:
+            if self._client is not None:
+                return self._client
+            if time.monotonic() - self._last_init_attempt < _RECONNECT_COOLDOWN_SECONDS:
+                return None
+            self._initialize()
+            return self._client
+
     def is_ready(self) -> bool:
-        return self._client is not None
+        return self._ensure_client() is not None
 
     def upload_file(
         self,
         object_name: str,
         file_data: bytes | BinaryIO,
-        content_type: str = "application/octet-stream"
+        content_type: str = "application/octet-stream",
     ) -> bool:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return False
 
         try:
             if isinstance(file_data, bytes):
-                file_data = io.BytesIO(file_data)
-                file_len = len(file_data.getvalue())
+                stream: BinaryIO = io.BytesIO(file_data)
+                file_len = len(file_data)
             else:
                 file_data.seek(0, 2)
                 file_len = file_data.tell()
                 file_data.seek(0)
+                stream = file_data
 
-            self._client.put_object(
+            client.put_object(
                 bucket_name=self._bucket_name,
                 object_name=object_name,
-                data=file_data,
+                data=stream,
                 length=file_len,
-                content_type=content_type
+                content_type=content_type,
             )
             return True
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 上传失败: %s", e)
             return False
 
@@ -106,34 +145,48 @@ class MinIOStorage:
 
     def get_internal_presigned_url(self, object_name: str, expires: int = 3600 * 24) -> str | None:
         """MinIO 原生预签名（仅内网/调试）。"""
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return None
 
         try:
             from datetime import timedelta
-            url = self._client.presigned_get_object(
+
+            url = client.presigned_get_object(
                 bucket_name=self._bucket_name,
                 object_name=object_name,
                 expires=timedelta(seconds=expires),
             )
             return str(url)
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 生成预签名URL失败: %s", e)
             return None
 
-    def download_file(self, object_name: str) -> bytes | None:
-        if not self._client:
+    def open_object_stream(self, object_name: str):
+        """以流模式打开对象；调用方必须在 finally 中执行 close() 和 release_conn()。"""
+        client = self._ensure_client()
+        if not client:
             return None
-
         try:
-            response = self._client.get_object(self._bucket_name, object_name)
-            try:
-                return response.read()
-            finally:
-                response.close()
-                response.release_conn()
+            return client.get_object(self._bucket_name, object_name)
         except S3Error:
             return None
+        except Exception as e:
+            logger.warning("MinIO 打开对象流失败 (%s): %s", object_name, e)
+            return None
+
+    def download_file(self, object_name: str) -> bytes | None:
+        response = self.open_object_stream(object_name)
+        if response is None:
+            return None
+        try:
+            return response.read()
+        except Exception as e:
+            logger.warning("MinIO 读取对象失败 (%s): %s", object_name, e)
+            return None
+        finally:
+            response.close()
+            response.release_conn()
 
     def sha256_object(
         self,
@@ -142,109 +195,118 @@ class MinIOStorage:
         chunk_size: int = 1024 * 1024,
     ) -> dict[str, int | str] | None:
         """Stream an object once and return its byte size and SHA-256."""
-
-        if not self._client:
-            return None
         if chunk_size < 1:
             raise ValueError("chunk_size must be positive")
-        try:
-            response = self._client.get_object(
-                self._bucket_name,
-                object_name,
-            )
-            digest = hashlib.sha256()
-            size = 0
-            try:
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                    size += len(chunk)
-            finally:
-                response.close()
-                response.release_conn()
-            return {
-                "sha256": digest.hexdigest(),
-                "size": size,
-            }
-        except S3Error:
+        response = self.open_object_stream(object_name)
+        if response is None:
             return None
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            while True:
+                chunk = response.read(chunk_size)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                size += len(chunk)
+            return {"sha256": digest.hexdigest(), "size": size}
+        except Exception as e:
+            logger.warning("MinIO 计算 SHA-256 失败 (%s): %s", object_name, e)
+            return None
+        finally:
+            response.close()
+            response.release_conn()
 
     def download_to_file(self, object_name: str, destination: str | Path) -> bool:
         """Stream an object to disk without holding a large patrol archive in memory."""
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return False
         try:
             path = Path(destination)
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._client.fget_object(self._bucket_name, object_name, str(path))
+            client.fget_object(self._bucket_name, object_name, str(path))
             return True
-        except S3Error as exc:
+        except Exception as exc:
             logger.warning("MinIO download failed: %s", exc)
             return False
 
     def presigned_put_url(self, object_name: str, expires: int = 3600) -> str | None:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return None
         try:
             from datetime import timedelta
-            url = self._client.presigned_put_object(
+
+            url = client.presigned_put_object(
                 bucket_name=self._bucket_name,
                 object_name=object_name,
                 expires=timedelta(seconds=expires),
             )
             return str(url)
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 生成上传预签名URL失败: %s", e)
             return None
 
     def presigned_download_url(
-        self, object_name: str, expires: int = 300, filename: str | None = None
+        self,
+        object_name: str,
+        expires: int = 300,
+        filename: str | None = None,
+        *,
+        disposition: str = "attachment",
+        content_type: str | None = None,
     ) -> str | None:
-        """Short-lived GET for files too large to pass through an API response (e.g. 1 GB)."""
-        if not self._client:
+        """Short-lived GET for files too large to pass through an API response."""
+        client = self._ensure_client()
+        if not client:
             return None
         try:
             from datetime import timedelta
             from urllib.parse import quote
 
-            headers = None
+            headers: dict[str, str] = {}
             if filename:
-                disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
-                headers = {"response-content-disposition": disposition}
-            url = self._client.presigned_get_object(
+                safe_disp = "inline" if disposition == "inline" else "attachment"
+                headers["response-content-disposition"] = (
+                    f"{safe_disp}; filename*=UTF-8''{quote(filename)}"
+                )
+            if content_type:
+                headers["response-content-type"] = content_type
+            url = client.presigned_get_object(
                 bucket_name=self._bucket_name,
                 object_name=object_name,
                 expires=timedelta(seconds=expires),
-                response_headers=headers,
+                response_headers=headers or None,
             )
             return str(url)
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 生成下载预签名URL失败: %s", e)
             return None
 
     def delete_object(self, object_name: str) -> bool:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return False
         try:
-            self._client.remove_object(self._bucket_name, object_name)
+            client.remove_object(self._bucket_name, object_name)
             return True
-        except S3Error as e:
-            logger.warning("MinIO 删除对象失败: %s", e)
+        except Exception as e:
+            logger.warning("MinIO 删除对象失败 (%s): %s", object_name, e)
             return False
 
     def list_object_keys(self, prefix: str, *, recursive: bool = True) -> list[str]:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return []
         try:
-            objects = self._client.list_objects(
+            objects = client.list_objects(
                 self._bucket_name,
                 prefix=prefix.rstrip("/") + "/" if prefix else "",
                 recursive=recursive,
             )
             return [obj.object_name for obj in objects if obj.object_name]
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 列举对象失败: %s", e)
             return []
 
@@ -257,10 +319,11 @@ class MinIOStorage:
         return deleted
 
     def stat_object(self, object_name: str) -> dict | None:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return None
         try:
-            stat = self._client.stat_object(self._bucket_name, object_name)
+            stat = client.stat_object(self._bucket_name, object_name)
             return {
                 "size": stat.size,
                 "etag": stat.etag,
@@ -268,19 +331,24 @@ class MinIOStorage:
             }
         except S3Error:
             return None
+        except Exception as e:
+            logger.warning("MinIO stat_object 失败 (%s): %s", object_name, e)
+            return None
 
     def copy_object(self, source_key: str, dest_key: str) -> bool:
-        if not self._client:
+        client = self._ensure_client()
+        if not client:
             return False
         try:
             from minio.commonconfig import CopySource
-            self._client.copy_object(
+
+            client.copy_object(
                 self._bucket_name,
                 dest_key,
                 CopySource(self._bucket_name, source_key),
             )
             return True
-        except S3Error as e:
+        except Exception as e:
             logger.warning("MinIO 复制对象失败: %s -> %s: %s", source_key, dest_key, e)
             return False
 

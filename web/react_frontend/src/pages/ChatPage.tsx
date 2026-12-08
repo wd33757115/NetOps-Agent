@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { Alert, message } from 'antd'
 import GrokShellLayout from '../components/Layout/GrokShellLayout'
 import ChatMessage from '../components/ChatMessage'
+import ChatNextSteps from '../components/ChatNextSteps'
 import EvidenceLinks from '../components/EvidenceLinks'
 import InputArea, { type ChatAttachment } from '../components/InputArea'
 import TraceProgress, { isRunning, pendingProgress, type AgentProgress } from '../components/TraceProgress'
@@ -9,7 +10,12 @@ import { useChatStore, type Message } from '../store/useChatStore'
 import { streamChatMessage } from '../services/chatStream'
 import { api } from '../config/api'
 
-const SUGGESTIONS = ['查找资料中关于 BGP EVPN 的配置要求', '结合已有巡检记录分析异常', '交换机端口 Down 了如何排查？']
+const SUGGESTIONS = [
+  '追踪 10.1.10.10 到 10.1.20.10 的转发路径并检查拦截点',
+  '对比 AR-1 和 USG-1 相对巡检基线的最新配置与状态变更',
+  '并行登录 AR-1 (192.168.79.11) 和 USG-1 (192.168.79.12) 核查 OSPF 邻居与接口状态',
+  '查找产品文档中关于 OSPF 邻居卡在 ExStart 的排查步骤',
+]
 interface History {
   messages: (Message & { progress?: AgentProgress })[]
   latest_turn: { id: string; status: string; result_message_id?: string; progress?: AgentProgress } | null
@@ -20,6 +26,7 @@ export default function ChatPage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [sending, setSending] = useState('')
   const [draft, setDraft] = useState<{ id: number; text: string } | null>(null)
+  const [openCitation, setOpenCitation] = useState<{ msgId: string; citationId: string; seq: number } | null>(null)
   const streamRef = useRef<{ conversation: string; controller: AbortController } | null>(null)
   const generations = useRef<Record<string, number>>({})
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -93,12 +100,32 @@ export default function ChatPage() {
       references: attachments.map(file => ({ kind: 'attachment', ...file })) })
     let terminalStatus = 'running'
     try {
+      let latestProgress: AgentProgress | undefined
       const result = await streamChatMessage({ query, thread_id: id, attachments: attachments.map(file => file.file_id), docsets }, {
-        signal: controller.signal, onProgress: value => { terminalStatus = value.status; updateProgress(id, value) },
+        signal: controller.signal,
+        onProgress: value => {
+          terminalStatus = value.status
+          latestProgress = value
+          updateProgress(id, value)
+        },
       })
-      // Keep the answer even if a subsequent history refresh fails; bind to its original conversation.
+      // 流式结束立即将本轮 progress 绑定到新助手消息并清空底部临时 progress，避免 1 秒位置跳动
       useChatStore.setState(state => ({ conversations: state.conversations.map(c => c.id === id
-        ? { ...c, messages: [...c.messages, { id: `assistant-${Date.now()}`, role: 'assistant', content: result.response, references: result.references }] } : c) }))
+        ? {
+            ...c,
+            messages: [
+              ...c.messages,
+              {
+                id: `assistant-${Date.now()}`,
+                role: 'assistant',
+                content: result.response,
+                references: result.references,
+                progress: latestProgress,
+              },
+            ],
+          }
+        : c) }))
+      updateProgress(id, undefined)
     } catch (error) {
       if (!controller.signal.aborted && terminalStatus !== 'cancelled') setErrors(prev => ({ ...prev, [id]: error instanceof Error ? error.message : '问答未完成，请刷新查看本轮状态。' }))
       setProgressByConversation(prev => {
@@ -132,15 +159,39 @@ export default function ChatPage() {
       <div className="grok-suggestions">{SUGGESTIONS.map(text => <button key={text} type="button" className="grok-suggestion" onClick={() => void handleSend(text)}>{text}</button>)}</div>
     </div>}
     {currentMessages.map(msg => <React.Fragment key={msg.id}>
-      {msg.progress && <TraceProgress progress={msg.progress} />}
-      <ChatMessage role={msg.role} content={msg.content} agentType={msg.agentType} downloadUrl={msg.downloadUrl}
-        attachments={msg.role === 'user' ? msg.references?.filter(item => item?.kind === 'attachment') : undefined} />
-      {msg.role === 'assistant' && (
-        <EvidenceLinks
-          conversationId={selected}
-          references={msg.references}
-          onFollowUp={text => setDraft({ id: Date.now(), text })}
+      {msg.progress && (
+        <TraceProgress
+          progress={msg.progress}
+          references={msg.role === 'assistant' ? msg.references : undefined}
+          onCitationClick={msg.role === 'assistant'
+            ? citationId => setOpenCitation(prev => ({ msgId: msg.id, citationId, seq: (prev?.seq || 0) + 1 }))
+            : undefined}
         />
+      )}
+      <ChatMessage
+        role={msg.role}
+        content={msg.content}
+        agentType={msg.agentType}
+        downloadUrl={msg.downloadUrl}
+        attachments={msg.role === 'user' ? msg.references?.filter(item => item?.kind === 'attachment') : undefined}
+        references={msg.role === 'assistant' ? msg.references : undefined}
+        onCitationClick={msg.role === 'assistant'
+          ? citationId => setOpenCitation(prev => ({ msgId: msg.id, citationId, seq: (prev?.seq || 0) + 1 }))
+          : undefined}
+      />
+      {msg.role === 'assistant' && (
+        <>
+          <ChatNextSteps
+            content={msg.content}
+            onSelect={text => setDraft({ id: Date.now(), text })}
+          />
+          <EvidenceLinks
+            conversationId={selected}
+            references={msg.references}
+            onFollowUp={text => setDraft({ id: Date.now(), text })}
+            openRequest={openCitation?.msgId === msg.id ? { citationId: openCitation.citationId, seq: openCitation.seq } : null}
+          />
+        </>
       )}
     </React.Fragment>)}
     {progress && <TraceProgress progress={progress} onCancel={() => void stop()} />}

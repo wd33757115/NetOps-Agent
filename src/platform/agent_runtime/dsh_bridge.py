@@ -278,8 +278,37 @@ class Bridge:
                 and isinstance(data["value"].get("todos"), list)
             ):
                 self.events.put_nowait(("todos", {"items": data["value"]["todos"]}))
+            if (
+                data["name"] == "mcp__netops__update_hypotheses"
+                and data["ok"]
+                and not data.get("is_subagent")
+            ):
+                board = getattr(self.catalog, "hypotheses", None)
+                if isinstance(board, dict) and isinstance(board.get("items"), list):
+                    self.events.put_nowait(("hypotheses", board))
             success = data["ok"]
             summary = tool_trace.summary(data["name"], data.get("summary"), success)
+            if data["name"] == "mcp__netops__update_hypotheses" and success:
+                board = getattr(self.catalog, "hypotheses", None)
+                if isinstance(board, dict) and isinstance(board.get("items"), list):
+                    items = board["items"]
+                    c_conf = sum(1 for i in items if i.get("status") == "confirmed")
+                    c_like = sum(1 for i in items if i.get("status") == "likely")
+                    c_test = sum(1 for i in items if i.get("status") == "testing")
+                    c_elim = sum(1 for i in items if i.get("status") == "eliminated")
+                    c_pend = sum(1 for i in items if i.get("status") == "pending")
+                    parts = [
+                        p
+                        for p in (
+                            f"{c_conf} 已证实" if c_conf else "",
+                            f"{c_like} 高概率候选" if c_like else "",
+                            f"{c_test} 验证中" if c_test else "",
+                            f"{c_elim} 已排除" if c_elim else "",
+                            f"{c_pend} 待验证" if c_pend else "",
+                        )
+                        if p
+                    ]
+                    summary = f"假设树（{len(items)} 项）：" + (" · ".join(parts) if parts else "已更新")
             if data["name"] == SUBMIT_ANSWER and self.answer_feedback:
                 success = success and self.answer_feedback["accepted"]
                 summary = self.answer_feedback["message"]

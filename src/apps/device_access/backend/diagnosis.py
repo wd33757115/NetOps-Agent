@@ -3,9 +3,11 @@
 The caller (the assistant's diagnostic workspace) decides which devices a turn may
 reach; this module only logs in and runs commands through the platform session, so
 every command is classified (L1/L2 run, L3/L4 never) and every step is audited.
-Each full output stays for this turn (live_outputs): the result carries an excerpt,
-and compare_rows finds the rows or configuration sections the model asks for.
+Each full output stays for this turn (live_outputs): the result carries a bounded
+excerpt, and large outputs are staged to live/ for read/grep or compare_rows.
 """
+
+import re
 
 from sqlalchemy import select
 
@@ -18,14 +20,22 @@ from . import live_outputs, saved, service
 from .models import SavedSession, now
 from .sessions import write_audit
 
-# Five excerpts must fit the assistant's 24000-byte evidence snapshot, CJK included.
+# Dynamic total excerpt pool keeps up to 8 commands comfortably inside the 24000-byte evidence cap.
+MAX_COMMANDS_PER_RUN = 8
 EXCERPT_BYTES = 3000
+TOTAL_EXCERPT_BYTES = 15000
+MIN_EXCERPT_BYTES = 1200
+
 NOT_RUN = {
     "L3": "需要人工审批，本轮不执行",
     "L4": "不允许的命令（配置或危险操作），不执行",
 }
 EXCERPT_NOTE = (
     "输出较长，这里是开头部分；完整输出已保留到本轮，可用 device_access__compare_rows 按关键词查"
+)
+INCOMPLETE_NOTE = (
+    "设备输出超过单条 2MB 采集上限或发生超时而被截断，以下仅保留已采到的前半段；"
+    "切勿据此推断缺失条目不存在，建议改用带前缀/协议/接口过滤的精确命令重查。"
 )
 # How each platform writes a bounded probe with a source address.
 PROBE_EXAMPLE = {
@@ -34,12 +44,8 @@ PROBE_EXAMPLE = {
     "ios": "ping 目标地址 source 源地址 repeat 3（选项写在目标地址之后）",
     "nxos": "ping 目标地址 source 源地址 count 3（选项写在目标地址之后）",
 }
-# What a show command starts with on each platform; a model once sent ten Comware
-# "display" commands to IOS devices before reading their platform.
 PLATFORM_NAMES = {"comware": "H3C Comware", "vrp": "Huawei VRP", "ios": "Cisco IOS", "nxos": "Cisco NX-OS"}
 SHOW_VERBS = {"comware": "display", "vrp": "display", "ios": "show", "nxos": "show"}
-# Refusals the model can correct are said plainly; "approval" was once reported
-# for a ping whose option was merely out of place, and the model gave up on it.
 REASONS = {
     "unsupported_probe_option": (
         "ping/tracert 选项不支持或位置不对，改写后可直接执行；写法：{example}"
@@ -58,6 +64,61 @@ REASONS = {
     "unsafe_pipe": "不允许的管道用法，去掉后重试",
     "control_operator_or_redirection": "不允许的控制符或重定向",
 }
+
+# 大表裸命令护栏：防止在大型现网设备上无过滤条件全量刷取万级路由表/BGP表/防火墙会话表
+_BARE_ROUTE_RE = re.compile(
+    r"^(?:display\s+ip\s+routing-table(?:\s+vpn-instance\s+\S+)?(?:\s+verbose)?|"
+    r"show\s+ip\s+route(?:\s+vrf\s+\S+)?)$",
+    re.IGNORECASE,
+)
+_BARE_BGP_RE = re.compile(
+    r"^(?:display\s+bgp(?:\s+vpnv4\s+all|\s+vpn-instance\s+\S+)?\s+routing-table|"
+    r"show\s+(?:ip\s+)?bgp(?:\s+vpnv4\s+all|\s+vrf\s+\S+)?)$",
+    re.IGNORECASE,
+)
+_BARE_FW_SESSION_RE = re.compile(
+    r"^(?:display\s+firewall\s+session\s+table(?:\s+verbose)?|"
+    r"display\s+session\s+table(?:\s+ipv4)?(?:\s+verbose)?|"
+    r"show\s+conn(?:\s+detail)?)$",
+    re.IGNORECASE,
+)
+
+
+def large_table_guard_reason(text: str, platform: str | None) -> str | None:
+    """拦截无过滤条件的大表全量命令，并给出资深网工式的精确替代查法。"""
+    normalized = " ".join((text or "").strip().split())
+    if not normalized or "|" in normalized:
+        return None
+    is_cisco = platform in {"ios", "nxos"}
+    if _BARE_ROUTE_RE.match(normalized):
+        alt = (
+            "show ip route summary / show ip route <目标IP>"
+            if is_cisco
+            else "display ip routing-table statistics / display ip routing-table <目标IP> / display ip routing-table protocol ospf"
+        )
+        return (
+            f"为保护大型现网设备，默认拦截无过滤的整张路由表查询；请先用 topology__device_tables(table='routes', q='...') "
+            f"查本地结构化表，或改用精确命令：{alt}（若确认是小规模实验设备确需拉全表，可传 allow_large=true）"
+        )
+    if _BARE_BGP_RE.match(normalized):
+        alt = (
+            "show ip bgp summary / show ip bgp <目标前缀>"
+            if is_cisco
+            else "display bgp peer / display bgp routing-table <目标前缀>"
+        )
+        return (
+            f"为保护大型现网设备，默认拦截无过滤的 BGP 全表查询；请改用 {alt}（确需拉全表可传 allow_large=true）"
+        )
+    if _BARE_FW_SESSION_RE.match(normalized):
+        alt = (
+            "show conn address <源/目IP>"
+            if is_cisco
+            else "display firewall session table source inside <源IP> destination inside <目的IP>"
+        )
+        return (
+            f"为保护防火墙性能，默认拦截无过滤条件的会话全表查询；请务必带源/目的过滤：{alt}（确需拉全表可传 allow_large=true）"
+        )
+    return None
 
 
 def why_not_run(platform, text, level):
@@ -90,11 +151,36 @@ def login_for(owner, host):
     return port, username, password, device_name
 
 
-def run(owner, host, platform, commands, purpose, turn_id):
-    """Log in once, run up to five commands, close. Never retries a failed login."""
+def run(owner, host, platform, commands, purpose, turn_id, *, allow_large: bool = False):
+    """Log in once, run up to eight commands with large-table guard, close."""
     ref = f"diagnosis:{turn_id}:{host}"
     view = {"host": host, "platform": platform, "observed_at": now().isoformat(), "commands": []}
     planned = list(commands)
+
+    # 先检查大表裸命令护栏；若整批全被护栏拦截则完全无需 SSH 建连
+    guarded_reasons: dict[int, str] = {}
+    if not allow_large:
+        for idx, text in enumerate(planned):
+            reason = large_table_guard_reason(text, platform)
+            if reason:
+                guarded_reasons[idx] = reason
+
+    if len(guarded_reasons) == len(planned):
+        view["login"] = "skipped"
+        for idx, text in enumerate(planned):
+            view["commands"].append(
+                {
+                    "command": text,
+                    "status": "not_executed",
+                    "reason": guarded_reasons[idx],
+                }
+            )
+        return view
+
+    # 根据实际待执行命令条数动态分配单条摘要字节上限，确保整包证据稳稳低于 24KB
+    runnable_count = max(1, len(planned) - len(guarded_reasons))
+    per_cmd_excerpt = min(EXCERPT_BYTES, max(MIN_EXCERPT_BYTES, TOTAL_EXCERPT_BYTES // runnable_count))
+
     guard = service._guard(owner, "账号不能执行诊断登录")
     try:
         guard()
@@ -107,7 +193,12 @@ def run(owner, host, platform, commands, purpose, turn_id):
             ref,
             platform=platform,
             purpose=purpose,
-            budget=SessionBudget(total_seconds=70, idle_seconds=30, max_commands=5, max_probes=5),
+            budget=SessionBudget(
+                total_seconds=90,
+                idle_seconds=30,
+                max_commands=MAX_COMMANDS_PER_RUN,
+                max_probes=5,
+            ),
             audit=write_audit,
             should_continue=guard,
         )
@@ -120,9 +211,18 @@ def run(owner, host, platform, commands, purpose, turn_id):
         return view
     view["login"] = "succeeded"
     try:
-        for text in planned:
+        for idx, text in enumerate(planned):
+            if idx in guarded_reasons:
+                view["commands"].append(
+                    {
+                        "command": text,
+                        "status": "not_executed",
+                        "reason": guarded_reasons[idx],
+                    }
+                )
+                continue
             try:
-                result = handle.run(text, read_timeout=20)
+                result = handle.run(text, read_timeout=25)
             except DeviceAccessError as exc:
                 view["commands"].append(
                     {"command": text, "status": "failed", "failure_code": exc.failure_code}
@@ -141,16 +241,20 @@ def run(owner, host, platform, commands, purpose, turn_id):
                     reason=why_not_run(platform, text, result.policy_level),
                 )
             else:
-                truncated = len(result.output.encode()) > EXCERPT_BYTES
+                raw_bytes = result.output.encode()
+                truncated = len(raw_bytes) > per_cmd_excerpt or not result.output_complete
                 item.update(
-                    output=result.output.encode()[:EXCERPT_BYTES].decode(errors="ignore"),
+                    output=raw_bytes[:per_cmd_excerpt].decode(errors="ignore"),
                     output_truncated=truncated,
                     output_complete=result.output_complete,
                     failure_code=result.failure_code,
                 )
-                if result.output_complete and result.failure_code is None:
+                # 即使超 2MB 上限截断也保留已采到的内容供 live/ 落盘与 grep，不再白白丢弃
+                if result.output and result.failure_code is None:
                     live_outputs.keep(turn_id, host, text, result.output, result.finished_at)
-                    if truncated:
+                    if not result.output_complete:
+                        item["note"] = INCOMPLETE_NOTE
+                    elif truncated:
                         item["note"] = EXCERPT_NOTE
             view["commands"].append(item)
             if result.execution_status == "failed":

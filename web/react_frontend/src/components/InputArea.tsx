@@ -9,6 +9,7 @@ import { api } from '../config/api'
 import { useIsMobile } from '../hooks/useBreakpoint'
 import ModelSettings from './ModelSettings'
 import DocsetPicker from './DocsetPicker'
+import DeviceQuickPicker, { type SavedDeviceItem } from './DeviceQuickPicker'
 import AttachmentIcon from './AttachmentIcon'
 
 const { TextArea } = Input
@@ -19,7 +20,14 @@ interface Pending { key: string; name: string; size: number; status: 'uploading'
 
 const MAX_FILES = 5
 const MAX_BYTES = 10 * 1024 * 1024
-const ACCEPT = '.txt,.log,.cfg,.conf,.cli,.csv,.md,.json,.yaml,.yml,.xml,.ini,.xlsx,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif'
+const MAX_PCAP_BYTES = 50 * 1024 * 1024
+const PCAP_SUFFIXES = new Set(['pcap', 'pcapng', 'cap'])
+const ACCEPT = '.txt,.log,.cfg,.conf,.cli,.csv,.md,.json,.yaml,.yml,.xml,.ini,.xlsx,.docx,.pdf,.zip,.pcap,.pcapng,.cap,.png,.jpg,.jpeg,.webp,.gif'
+
+const maxBytesForFile = (name: string) => {
+  const ext = name.split('.').pop()?.toLowerCase() || ''
+  return PCAP_SUFFIXES.has(ext) ? MAX_PCAP_BYTES : MAX_BYTES
+}
 
 export const formatSize = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -71,8 +79,9 @@ const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUp
   const upload = async (file: File) => {
     const key = `${file.name}-${file.size}-${Date.now()}-${Math.random()}`
     setFiles(list => [...list, { key, name: file.name, size: file.size, status: 'uploading' }])
-    if (!file.size || file.size > MAX_BYTES) {
-      update(key, { status: 'failed', error: '文件应大于 0 字节且不超过 10 MB' })
+    const limit = maxBytesForFile(file.name)
+    if (!file.size || file.size > limit) {
+      update(key, { status: 'failed', error: `文件应大于 0 字节且不超过 ${Math.round(limit / (1024 * 1024))} MB` })
       return
     }
     try {
@@ -91,6 +100,16 @@ const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUp
     const room = MAX_FILES - files.length
     if (chosen.length > room) message.warning(`一条消息最多附带 ${MAX_FILES} 个文件`)
     chosen.slice(0, Math.max(room, 0)).forEach(file => void upload(file))
+  }
+
+  const handlePickDevice = (device: SavedDeviceItem) => {
+    const snippet = `${device.name} (${device.host})`
+    setText(prev => {
+      const trimmedEnd = prev.trimEnd()
+      if (!trimmedEnd) return `${snippet} `
+      return `${trimmedEnd} ${snippet} `
+    })
+    window.requestAnimationFrame(() => field.current?.focus({ cursor: 'end' }))
   }
 
   return (
@@ -135,6 +154,7 @@ const InputArea: React.FC<InputAreaProps> = ({ onSend, loading, compact, allowUp
           className="grok-input-field"
         />
 
+        <DeviceQuickPicker onPick={handlePickDevice} disabled={loading} />
         <DocsetPicker value={docsets} onChange={setDocsets} disabled={loading} />
         <ModelSettings conversationId={currentConversationId} disabled={loading} />
 

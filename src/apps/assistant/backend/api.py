@@ -9,7 +9,7 @@ from src.apps.materials.backend import docsets, figure_reading, import_service, 
 from src.platform import files
 from src.platform.authorization.client import authorize_worker, require_app
 
-from . import attachments, evidence, history, model_settings, tool_outputs, turns
+from . import attachments, audit_logs, evidence, history, model_settings, tool_outputs, turns
 
 router = APIRouter()
 user = require_app("assistant")
@@ -125,11 +125,12 @@ def choose_model(conversation_id: str, body: model_settings.Choice, actor=Depend
 async def attach(request: Request, filename: str = Query(min_length=1, max_length=255),
                  actor=Depends(user)):
     """Store one file for a question in the user's netdisk (问答附件); returns its file id."""
+    limit = attachments.max_bytes_for(filename)
     data = bytearray()
     async for chunk in request.stream():
         data.extend(chunk)
-        if len(data) > attachments.MAX_BYTES:
-            raise HTTPException(413, "文件不可超过 10 MB")
+        if len(data) > limit:
+            raise HTTPException(413, f"文件不可超过 {limit // (1024 * 1024)} MB")
     return await run_in_threadpool(attachments.upload, actor, filename, bytes(data))
 
 
@@ -164,6 +165,62 @@ def step_output(run_id: str, step_id: str, actor=Depends(user)):
 @router.get("/turns/{run_id}/thinking")
 def thinking(run_id: str, actor=Depends(user)):
     return turns.thinking(actor.user_id, run_id)
+
+
+def _require_admin(actor):
+    if not getattr(actor, "is_admin", lambda: False)():
+        raise HTTPException(403, "仅平台管理员可查看 AI 会话日志")
+    return actor
+
+
+@router.get("/admin/logs")
+def admin_logs(
+    user_id: str | None = Query(default=None, max_length=64),
+    date_from: str | None = Query(default=None, max_length=16),
+    date_to: str | None = Query(default=None, max_length=16),
+    status: str | None = Query(default=None, max_length=32),
+    model: str | None = Query(default=None, max_length=64),
+    search: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    actor=Depends(user),
+):
+    _require_admin(actor)
+    return audit_logs.list_logs(
+        user_id=user_id,
+        date_from=date_from,
+        date_to=date_to,
+        status=status,
+        model=model,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/admin/logs/{run_id}")
+def admin_log_detail(run_id: str, actor=Depends(user)):
+    _require_admin(actor)
+    return audit_logs.get_log_detail(run_id)
+
+
+@router.get("/admin/logs/{run_id}/export")
+def admin_log_export(run_id: str, actor=Depends(user)):
+    import json as _json
+
+    _require_admin(actor)
+    payload = audit_logs.get_log_detail(run_id)
+    safe_id = "".join(c for c in run_id if c.isalnum() or c in "-_")[:48] or "run"
+    data = _json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        data,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="ai-log-{safe_id}.json"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def cited(user_id, conversation_id, citation_id):

@@ -1,0 +1,479 @@
+/* AI 会话日志审计页（融入 SystemLayout，兼顾 Warm Editorial 克制账簿排版与等宽数字） */
+
+.ailog-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4 列账簿式 KPI 概览带 */
+.ailog-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid #e1e7ef;
+  border-bottom: 1px solid #e1e7ef;
+  background: #fafbfd;
+  margin-bottom: 20px;
+}
+
+.ailog-kpi-cell {
+  padding: 16px 20px;
+  position: relative;
+}
+
+.ailog-kpi-cell + .ailog-kpi-cell::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 18%;
+  bottom: 18%;
+  width: 1px;
+  background: #e4eaf2;
+}
+
+.ailog-kpi-label {
+  font-size: 12px;
+  color: #5e6e83;
+  margin-bottom: 6px;
+}
+
+.ailog-kpi-value {
+  font-size: 24px;
+  font-weight: 600;
+  color: #1f2b3d;
+  line-height: 1.2;
+  letter-spacing: -0.3px;
+}
+
+.ailog-kpi-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #6b7c93;
+}
+
+/* 筛选条微调 */
+.ailog-filters-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.ailog-filters-wrap .ant-picker-range {
+  min-width: 248px;
+}
+
+.ailog-filters-wrap .ailog-search {
+  flex: 1 1 220px;
+  max-width: 340px;
+}
+
+/* 柔和语义状态胶囊 */
+.ailog-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.ailog-pill-ok {
+  background: #edf6ef;
+  border-color: #c5e1cb;
+  color: #2c663d;
+}
+
+.ailog-pill-bad {
+  background: #fdf0ee;
+  border-color: #f0c9c2;
+  color: #b54534;
+}
+
+.ailog-pill-warn {
+  background: #fbf4e6;
+  border-color: #ead7b3;
+  color: #96661c;
+}
+
+.ailog-pill-running {
+  background: #edf4fc;
+  border-color: #c4dcf7;
+  color: #1667cb;
+}
+
+.ailog-pill-muted {
+  background: #f2f4f8;
+  border-color: #dce3ed;
+  color: #52627b;
+}
+
+.ailog-row-clickable {
+  cursor: pointer;
+}
+
+.ailog-title-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ailog-title-main {
+  font-weight: 500;
+  color: #1f2b3d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.ailog-title-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #6b7c93;
+}
+
+.ailog-user-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ailog-user-name {
+  font-weight: 500;
+  color: #253248;
+}
+
+.ailog-user-id {
+  font-size: 11px;
+  color: #7c8ca1;
+}
+
+.ailog-error-hint {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #b54534;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ailog-metrics-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: #344359;
+}
+
+.ailog-metrics-sub {
+  font-size: 11px;
+  color: #728298;
+}
+
+/* 抽屉内顶部摘要与耗时瀑布条 */
+.ailog-drawer-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ailog-drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ailog-drawer-title-text {
+  font-size: 17px;
+  font-weight: 600;
+  color: #1f2b3d;
+}
+
+.ailog-fact-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.ailog-fact-card {
+  background: #f8fafd;
+  border: 1px solid #e4eaf2;
+  border-radius: 10px;
+  padding: 11px 14px;
+}
+
+.ailog-fact-label {
+  font-size: 11px;
+  color: #6b7c93;
+  margin-bottom: 4px;
+}
+
+.ailog-fact-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1f2b3d;
+}
+
+.ailog-fact-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #728298;
+}
+
+/* 阶段耗时瀑布分布 */
+.ailog-timing-box {
+  border: 1px solid #e4eaf2;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  background: #fff;
+}
+
+.ailog-timing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #52627b;
+}
+
+.ailog-timing-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #eef2f7;
+  gap: 1px;
+}
+
+.ailog-timing-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 9px;
+  font-size: 12px;
+  color: #4c5d73;
+}
+
+.ailog-timing-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+/* Tab 1: 执行轨迹时间线 */
+.ailog-qa-box {
+  border: 1px solid #e4eaf2;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: #fafbfd;
+}
+
+.ailog-qa-box.is-answer {
+  background: #f6fbf7;
+  border-color: #d2e7d7;
+}
+
+.ailog-qa-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #52627b;
+  margin-bottom: 6px;
+}
+
+.ailog-qa-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #1f2b3d;
+}
+
+.ailog-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ailog-step-card {
+  border: 1px solid #e4eaf2;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.ailog-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  background: #f6f8fb;
+  border-bottom: 1px solid #eaeff6;
+  font-size: 12px;
+  color: #4c5d73;
+}
+
+.ailog-step-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ailog-reasoning-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #5e6e83;
+  user-select: none;
+}
+
+.ailog-reasoning-pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  color: #475569;
+  background: #f8fafd;
+  border: 1px solid #e4eaf2;
+  border-radius: 8px;
+}
+
+.ailog-said {
+  font-size: 13px;
+  color: #253248;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ailog-call-item {
+  border: 1px solid #e6ebf2;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fcfdff;
+}
+
+.ailog-call-item.is-error {
+  border-color: #f0c9c2;
+  background: #fffafa;
+}
+
+.ailog-call-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.ailog-call-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: #1f2b3d;
+}
+
+.ailog-code-block {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  background: #f5f7fb;
+  border: 1px solid #e4eaf2;
+  border-radius: 6px;
+  color: #2c3a4f;
+}
+
+/* Tab 2: 模型请求 Diff */
+.ailog-diff-box {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid #e4eaf2;
+  border-radius: 6px;
+  background: #fafbfd;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ailog-diff-add {
+  color: #26613a;
+  background: #edf7f0;
+  padding: 0 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ailog-diff-del {
+  color: #a83929;
+  background: #fdf0ee;
+  padding: 0 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ailog-msg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ailog-msg-card {
+  border: 1px solid #e4eaf2;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: #fff;
+}
+
+.ailog-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .ailog-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ailog-fact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .ailog-kpi-strip,
+  .ailog-fact-grid {
+    grid-template-columns: 1fr;
+  }
+}

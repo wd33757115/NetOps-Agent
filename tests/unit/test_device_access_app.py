@@ -233,7 +233,7 @@ def test_diagnosis_logs_in_with_the_hosts_session_else_the_default(world):
     ]
     ref, platform, purpose, budget = world.opened[0]
     assert (ref, platform, purpose) == ("diagnosis:turn-1:10.0.0.2", "comware", "核对版本")
-    assert budget.max_commands == 5 and budget.total_seconds <= 75
+    assert budget.max_commands == 8 and budget.total_seconds <= 95
     assert all(handle.closed for handle in world.handles)
     assert [option["device_name"] for option in world.options] == ["R1", "10.0.0.3"]
 
@@ -267,6 +267,7 @@ def test_diagnosis_runs_read_only_commands_and_never_sends_the_rest(world):
         ],
         "核对路由",
         "turn-1",
+        allow_large=True,
     )
     assert view["login"] == "succeeded"
     status = {c["command"]: (c.get("policy_level"), c["status"]) for c in view["commands"]}
@@ -489,7 +490,7 @@ def test_the_model_never_sees_server_owned_run_fields(workspace, monkeypatch):
         registry, "available_tools", lambda **kwargs: [definition] if kwargs.get("names") else []
     )
     monkeypatch.setattr(workspace.module.DocumentWorkspace, "definitions", lambda self: [])
-    [offered] = workspace.space.definitions()
+    [offered] = [t for t in workspace.space.definitions() if t["name"] != "update_hypotheses"]
     assert not {"platform", "turn_id"} & set(offered["input_schema"]["properties"])
     assert not {"platform", "turn_id"} & set(offered["input_schema"]["required"])
 
@@ -513,7 +514,7 @@ def test_comparison_requires_authorized_baseline_provider_and_hides_internal_fie
                                if inspection_available else [])
 
     monkeypatch.setattr(registry, "available_tools", available)
-    offered = workspace.space.definitions()
+    offered = [t for t in workspace.space.definitions() if t["name"] != "update_hypotheses"]
     assert len(offered) == int(inspection_available)
     if offered:
         assert offered[0]["name"] == "device_access__compare_baseline"

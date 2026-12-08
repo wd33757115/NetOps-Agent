@@ -1,0 +1,387 @@
+/* 冷静极简风：离线 PCAP 抓包分析与双端对齐卡片 */
+
+.pcp-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+
+.pcp-placeholder {
+  padding: 10px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12.5px;
+}
+
+.pcp-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.pcp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.pcp-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pcp-icon {
+  color: #475569;
+  font-size: 14px;
+}
+
+.pcp-title {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.pcp-file-tag {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.pcp-arrow {
+  color: #94a3b8;
+  font-size: 12px;
+  margin: 0 2px;
+}
+
+.pcp-pill {
+  font-size: 11.5px;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pcp-pill.is-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.pcp-raw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pcp-raw-btn:hover {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.pcp-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pcp-latency-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pcp-latency-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.pcp-latency-item.is-warn {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+
+.pcp-latency-label {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.pcp-latency-val {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.pcp-ok-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f0fdf4;
+  color: #15803d;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pcp-anomaly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pcp-anomaly-row {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.pcp-anomaly-row.is-fault {
+  border-color: #fecaca;
+  background: #fffafa;
+}
+
+.pcp-anomaly-row.is-warn {
+  border-color: #fde68a;
+  background: #fffdf5;
+}
+
+.pcp-anomaly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pcp-anomaly-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.pcp-anomaly-row.is-fault .pcp-anomaly-title {
+  color: #991b1b;
+}
+
+.pcp-anomaly-row.is-warn .pcp-anomaly-title {
+  color: #92400e;
+}
+
+.pcp-count-pill {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.pcp-count-pill.is-fault { background: #fee2e2; color: #b91c1c; }
+.pcp-count-pill.is-warn { background: #fef3c7; color: #92400e; }
+
+.pcp-anomaly-detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.pcp-frames-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.pcp-strip-label {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.pcp-frame-chip {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.pcp-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.pcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.pcp-table th,
+.pcp-table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+}
+
+.pcp-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.pcp-table th {
+  background: #f8fafc;
+  color: #64748b;
+  font-weight: 600;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pcp-table .is-num {
+  text-align: right;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pcp-table .is-mono {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.pcp-flow-ep {
+  white-space: nowrap;
+}
+
+.pcp-flow-ep code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11.5px;
+  color: #0f172a;
+}
+
+.pcp-state-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pcp-state-tag.is-fault { background: #fee2e2; color: #b91c1c; }
+.pcp-state-tag.is-warn { background: #fef3c7; color: #92400e; }
+.pcp-state-tag.is-ok { background: #dcfce7; color: #15803d; }
+.pcp-state-tag.is-muted { background: #f1f5f9; color: #64748b; }
+
+.pcp-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 8px;
+}
+
+.pcp-metric-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.pcp-metric-box.is-fault {
+  border-color: #fecaca;
+  background: #fffafa;
+}
+
+.pcp-metric-box.is-warn {
+  border-color: #fde68a;
+  background: #fffdf5;
+}
+
+.pcp-metric-label {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.pcp-metric-val {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  color: #0f172a;
+}
+
+.pcp-metric-box.is-fault .pcp-metric-val {
+  color: #b91c1c;
+}
+
+.pcp-metric-sub {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pcp-alert-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pcp-alert-strip.is-fault {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.pcp-facts {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.55;
+}

@@ -66,6 +66,7 @@ from src.gateway.artifacts_api import router as artifacts_router
 from src.gateway.official_documents_api import router as official_documents_router
 from src.gateway.bff_security import (
     is_bff_bypass_path,
+    is_local_health_probe,
     is_trusted_bff_request,
     reject_envelope,
 )
@@ -302,6 +303,10 @@ async def bff_origin_check(request: Request, call_next):
 
     # The deployment probe is not a browser request: it carries its own deployment credential.
     if request.url.path == "/_internal/app-packages":
+        return await call_next(request)
+
+    # Local container/host health probes hit http://127.0.0.1:8000/health directly.
+    if is_local_health_probe(request.url.path, request.client.host if request.client else None):
         return await call_next(request)
 
     if not is_trusted_bff_request(request.headers):

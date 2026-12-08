@@ -54,7 +54,7 @@ echo "============================================================"
 COMPOSE_ARGS=()
 [[ -f "$ENV_FILE" ]] && COMPOSE_ARGS+=(--env-file "$ENV_FILE")
 COMPOSE_ARGS+=(-f "$COMPOSE_BASE")
-EXPECTED_CONTAINERS=(netops-postgres netops-redis netops-rabbitmq netops-minio netops-celery-patrol netops-celery-control netops-celery-beat netops-fastapi netops-django netops-react)
+EXPECTED_CONTAINERS=(netops-postgres netops-redis netops-rabbitmq netops-minio netops-celery-patrol netops-celery-control netops-celery-beat netops-fastapi netops-django netops-drawio netops-react)
 if [[ "$WITH_AI" == "1" ]]; then
     COMPOSE_ARGS+=(-f "$COMPOSE_AI")
     EXPECTED_CONTAINERS+=(netops-celery-ai)

@@ -15,6 +15,7 @@ LABELS = {
     "subagent": "委派子代理排查",
     "subagent_fork": "分叉子代理深入排查",
     "mcp__netops__submit_answer": "核对答案引用",
+    "mcp__netops__update_hypotheses": "更新诊断假设树",
     "mcp__netops__open_docset": "展开产品文档集",
     "mcp__netops__view_figure": "识读手册插图",
     "mcp__netops__inspection__read_batch": "查询巡检记录",
@@ -28,10 +29,18 @@ LABELS = {
     "mcp__netops__rule_governance__read_generation": "查询规则治理记录",
     "mcp__netops__topology__locate": "定位网络终端",
     "mcp__netops__topology__trace_path": "计算网络路径",
+    "mcp__netops__topology__device_tables": "查询设备结构化表",
+    "mcp__netops__topology__compare_snapshots": "对比拓扑快照变更",
+    "mcp__netops__topology__vpn_services": "查询 VPN 服务视图",
     "mcp__netops__device_access__run": "执行设备诊断命令",
+    "mcp__netops__device_access__delta_sample": "时间差分采样取证",
+    "mcp__netops__device_access__list_sessions": "列出已保存 SSH 会话",
     "mcp__netops__assistant__run_skill": "执行 Skill",
     "mcp__netops__assistant__start_workflow": "启动 Workflow",
     "mcp__netops__assistant__read_workflow_run": "查询 Workflow 运行",
+    "mcp__netops__assistant__pcap_summary": "抓包全局体检",
+    "mcp__netops__assistant__pcap_inspect": "抓包帧级钻取",
+    "mcp__netops__assistant__pcap_compare": "双端抓包对齐对比",
 }
 STATUS = {
     "running": "正在准备资料与工具",
@@ -141,6 +150,31 @@ def advance(row, event):
                 if content and status in {"pending", "in_progress", "completed"}:
                     cleaned.append({"content": content, "status": status})
             data["todos"] = cleaned
+    elif event.kind == "hypotheses":
+        raw_items = event.data.get("items")
+        if isinstance(raw_items, list):
+            cleaned = []
+            for item in raw_items[:8]:
+                if not isinstance(item, dict):
+                    continue
+                hid = str(item.get("id") or "").strip()[:8]
+                title = str(item.get("title") or "").strip()[:120]
+                status = item.get("status")
+                if hid and title and status in {"pending", "testing", "confirmed", "likely", "eliminated"}:
+                    entry = {"id": hid, "title": title, "status": status}
+                    if item.get("target"):
+                        entry["target"] = str(item["target"]).strip()[:80]
+                    if item.get("reason"):
+                        entry["reason"] = str(item["reason"]).strip()[:240]
+                    if isinstance(item.get("evidence_ids"), list):
+                        ev = [str(e).strip()[:80] for e in item["evidence_ids"][:4] if isinstance(e, str) and e.strip()]
+                        if ev:
+                            entry["evidence_ids"] = ev
+                    cleaned.append(entry)
+            data["hypotheses"] = {
+                "strategy": str(event.data.get("strategy") or "").strip()[:200],
+                "items": cleaned,
+            }
     elif event.kind == "tool_started":
         call_id = str(event.data.get("call_id", ""))[:128]
         if (

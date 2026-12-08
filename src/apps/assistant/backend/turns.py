@@ -278,17 +278,16 @@ def respond_interaction(actor_id, run_id, interaction_id, body: InteractionRespo
 
 
 def earlier_evidence(rows):
-    """Business evidence earlier answers in this conversation showed, by ID.
+    """Business & live-output evidence earlier answers in this conversation showed, by ID.
 
-    A follow-up may cite it; such citations once voided whole answers. The source
-    Apps are still rechecked when it is cited.
+    A follow-up may cite it without re-running SSH; source Apps are still rechecked.
     """
     return {
         reference["id"]: reference
         for row in rows
         if row["role"] == "assistant"
         for reference in row["references"]
-        if reference.get("kind") == "business" and reference.get("excerpt")
+        if reference.get("kind") in {"business", "live_output"} and reference.get("excerpt")
     }
 
 
@@ -473,8 +472,8 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
         tools.earlier_evidence = earlier_evidence(rows)
         tools.earlier_docsets = earlier_docsets(rows)
         messages = []
-        remaining = 16000
-        for row in reversed(rows[-10:]):
+        remaining = 32000
+        for row in reversed(rows[-14:]):
             if len(row["content"]) > remaining:
                 break
             remaining -= len(row["content"])
@@ -494,7 +493,10 @@ async def _execute(actor_id, run, body, *, agent_runtime=None, on_event=None):
             raise PermissionError("Turn no longer active")
         async for event in executor.start(context, messages, tools):
             count += 1
-            if event.kind in {"run_started", "status", "tool_started", "tool_finished", "todos", "interaction", "metrics"}:
+            if event.kind in {
+                "run_started", "status", "tool_started", "tool_finished",
+                "todos", "hypotheses", "interaction", "metrics",
+            }:
                 data = await asyncio.to_thread(record_progress, actor_id, run["id"], event)
                 if on_event is not None and data:
                     on_event(AgentEvent(run["id"], "progress", data))

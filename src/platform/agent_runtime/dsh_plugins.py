@@ -11,6 +11,7 @@ TODO_TOOL = "todo_write"
 ASK_USER_TOOL = "ask_user_question"
 SUBAGENT_TOOLS = frozenset({"subagent", "subagent_fork"})
 SUBMIT_ANSWER = "mcp__netops__submit_answer"
+HYPOTHESES_TOOL = "mcp__netops__update_hypotheses"
 
 
 def skill_rows(skills_dir):
@@ -140,6 +141,7 @@ def patch_file(
     )
     subagent_deny = [
         SUBMIT_ANSWER,
+        HYPOTHESES_TOOL,
         "subagent",
         "subagent_fork",
         *([TODO_TOOL] if enable_todo else []),
@@ -270,6 +272,7 @@ def patch_file(
                     "config": {
                         "thresholds": [3, 5, 8],
                         "exclude": [
+                            HYPOTHESES_TOOL,
                             *([TODO_TOOL] if enable_todo else []),
                             *([ASK_USER_TOOL] if enable_interaction else []),
                         ],

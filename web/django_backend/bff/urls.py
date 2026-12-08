@@ -269,6 +269,12 @@ urlpatterns = [
     ),
     path("devices/<path:path>/", devices.proxy_device_path, name="bff_device_path"),
     path("storage/health/", storage.proxy_storage_health, name="bff_storage_health"),
+    path("storage/quota/", storage.proxy_storage_quota, name="bff_storage_quota"),
+    path(
+        "storage/maintenance/cleanup-pending/",
+        storage.proxy_storage_cleanup_pending,
+        name="bff_storage_cleanup_pending",
+    ),
     path("storage/teams/", storage.proxy_storage_teams, name="bff_storage_teams"),
     path("storage/teams/<str:team_id>/", storage.proxy_storage_team_detail, name="bff_storage_team_detail"),
     path("storage/teams/<str:team_id>/members/", storage.proxy_storage_team_members, name="bff_storage_team_members"),

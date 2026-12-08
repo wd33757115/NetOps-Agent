@@ -32,12 +32,30 @@ BUSINESS_FIELDS = {
     "src",
     "dst",
     "host",
+    "address",
+    "table",
+    "q",
+    "before_snapshot_id",
+    "allow_large",
+    "interval_seconds",
+    "trigger_command",
     "commands",
     "skill",
     "workflow",
     "docset_id",
     "page",
     "figure",
+    "file_id",
+    "source_file_id",
+    "target_file_id",
+    "focus_ip",
+    "focus_port",
+    "stream_id",
+    "protocol",
+    "ip",
+    "port",
+    "anomaly_only",
+    "display_filter",
 }
 
 
@@ -55,12 +73,17 @@ def operation(root, name, arguments):
     short = name.removeprefix("mcp__netops__")
     if short == "submit_answer":
         return "submit_answer(status=" + json.dumps(arguments.get("status", "")) + ")"
+    if short == "update_hypotheses":
+        strategy = clean(arguments.get("strategy", ""), 120) if arguments.get("strategy") else ""
+        items = arguments.get("items") if isinstance(arguments.get("items"), list) else []
+        payload = {"count": len(items), **({"strategy": strategy} if strategy else {})}
+        return "update_hypotheses(" + json.dumps(payload, ensure_ascii=False, separators=(", ", ": ")) + ")"
     fields = FIELDS.get(name, sorted(BUSINESS_FIELDS))
     safe = {}
     for key in fields:
         value = arguments.get(key)
         if key == "commands" and isinstance(value, list):
-            safe[key] = [clean(item) for item in value[:5] if isinstance(item, str)]
+            safe[key] = [clean(item) for item in value[:8] if isinstance(item, str)]
             continue
         if value is None or not isinstance(value, (str, int, bool, float)):
             continue

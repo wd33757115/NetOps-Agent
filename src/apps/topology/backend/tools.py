@@ -121,6 +121,36 @@ class Evidence(BaseModel):
     )
 
 
+class DeviceTables(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(min_length=1, max_length=64, description="设备管理 IP 地址")
+    table: str = Field(
+        default="summary",
+        max_length=32,
+        description=(
+            "表名：先传 summary 看各表条目计数，再按需查 routes / interfaces / ip / arp / mac / "
+            "lldp / vlan / acl_rules / acl_bindings / nat_rules / nat_bindings / security_zones / "
+            "security_policies / pbr_bindings / pbr_rules"
+        ),
+    )
+    q: str | None = Field(
+        default=None,
+        max_length=128,
+        description="关键词过滤（如前缀 10.1.20.、接口名、协议、规则名）；大表必传以精准筛选",
+    )
+    offset: int = Field(default=0, ge=0, description="分页偏移量")
+    limit: int = Field(default=30, ge=1, le=80, description="单次返回条数（1-80）")
+
+
+class CompareSnapshots(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    before_snapshot_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="历史对比快照 ID；留空时自动将最新快照与上一次历史快照对比",
+    )
+
+
 TOOLS = [
     Tool(
         "locate",
@@ -176,6 +206,34 @@ TOOLS = [
         lambda user, body: service.services_current(user.user_id),
         evidence=True,
         label="查询 VPN 服务视图",
+    ),
+    Tool(
+        "device_tables",
+        "查询活跃拓扑最新快照中某台设备的结构化表（路由/接口/ARP/MAC/VLAN/LLDP/ACL/NAT/安全策略等），"
+        "支持按关键词 q 过滤与分页，适合大型网络上万条路由/ARP 表的快速离线检索而不必上设备刷整表。"
+        "建议先传 table='summary' 查看各表规模，再用 q 精确过滤；只读快照，不登录设备。",
+        DeviceTables,
+        lambda user, body: service.device_tables_current(
+            user.user_id,
+            body.address,
+            table=body.table,
+            q=body.q,
+            offset=body.offset,
+            limit=body.limit,
+        ),
+        evidence=True,
+        label="查询设备结构化表",
+    ),
+    Tool(
+        "compare_snapshots",
+        "对比活跃拓扑最新快照与历史快照（默认前一次）之间的全网节点、链路及每台设备路由/接口/策略变化，"
+        "用于快速定位“上次拓扑采集至今网络变了什么”；只读快照，不登录设备。",
+        CompareSnapshots,
+        lambda user, body: service.compare_latest(
+            user.user_id, before_snapshot_id=body.before_snapshot_id
+        ),
+        evidence=True,
+        label="对比拓扑快照变更",
     ),
     Tool(
         "read_run",

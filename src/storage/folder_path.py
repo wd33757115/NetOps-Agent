@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
-"""网盘路径解析与安全规范化（object_key / 目录链）。"""
+"""网盘路径解析、名称校验与不可变对象键生成。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from src.infrastructure.db.models import StorageFolder
 
 ROOT_NAME = "根目录"
+IMMUTABLE_KEY_PREFIX = "netdisk/"
 _RESERVED_SEGMENTS = frozenset({".", ".."})
 _SAFE_SEGMENT = re.compile(r"[^a-zA-Z0-9_\-\u4e00-\u9fff.]+")
 
@@ -28,8 +29,24 @@ class FolderNamespace:
     root_id: str
 
 
+def validate_display_name(name: str, *, field: str = "名称", max_length: int = 255) -> str:
+    """校验逻辑展示名称（目录名/文件名）：保留合法字符，禁止路径穿越与控制字符。"""
+    raw = (name or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail=f"{field}不能为空")
+    if len(raw) > max_length:
+        raise HTTPException(status_code=400, detail=f"{field}长度不能超过 {max_length} 个字符")
+    if "/" in raw or "\\" in raw:
+        raise HTTPException(status_code=400, detail=f"{field}不能包含路径分隔符")
+    if raw in _RESERVED_SEGMENTS:
+        raise HTTPException(status_code=400, detail=f"{field}非法")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise HTTPException(status_code=400, detail=f"{field}包含非法控制字符")
+    return raw
+
+
 def sanitize_name_segment(name: str, *, field: str = "名称") -> str:
-    """单段路径名消毒：禁止路径分隔符与 `..` 穿越。"""
+    """历史路径段消毒（仅用于兼容旧路径格式对象键）。"""
     raw = (name or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail=f"{field}不能为空")
@@ -45,7 +62,7 @@ def sanitize_name_segment(name: str, *, field: str = "名称") -> str:
 
 
 def sanitize_filename(filename: str) -> str:
-    """上传/存储文件名消毒（禁止路径分隔符与 `..` 穿越）。"""
+    """历史文件名消毒（仅用于兼容旧路径格式对象键）。"""
     raw = (filename or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="文件名不能为空")
@@ -60,6 +77,33 @@ def sanitize_filename(filename: str) -> str:
         raise HTTPException(status_code=400, detail="文件名非法")
 
     return sanitize_name_segment(parts[0], field="文件名")
+
+
+def build_immutable_object_key(namespace: FolderNamespace, file_id: str) -> str:
+    """生成与逻辑目录/文件名解耦的不可变对象键（Google Drive 风格）。"""
+    clean_id = sanitize_name_segment(file_id, field="文件 ID")
+    if namespace.visibility == "shared":
+        if not namespace.team_id:
+            raise HTTPException(status_code=500, detail="团队目录缺少 team_id")
+        return f"netdisk/shared/{namespace.team_id}/{clean_id}"
+    if not namespace.owner_id:
+        raise HTTPException(status_code=500, detail="个人目录缺少 owner_id")
+    return f"netdisk/private/{namespace.owner_id}/{clean_id}"
+
+
+def build_namespace_prefix(namespace: FolderNamespace) -> str:
+    """返回不可变对象键对应的命名空间前缀。"""
+    if namespace.visibility == "shared":
+        if not namespace.team_id:
+            raise HTTPException(status_code=500, detail="团队目录缺少 team_id")
+        return f"netdisk/shared/{namespace.team_id}"
+    if not namespace.owner_id:
+        raise HTTPException(status_code=500, detail="个人目录缺少 owner_id")
+    return f"netdisk/private/{namespace.owner_id}"
+
+
+def is_immutable_object_key(object_key: str) -> bool:
+    return (object_key or "").startswith(IMMUTABLE_KEY_PREFIX)
 
 
 def _get_folder_row(session: Session, folder_id: str) -> StorageFolder:
@@ -121,15 +165,16 @@ def resolve_folder_chain(session: Session, folder: StorageFolder) -> tuple[list[
 
 
 def build_relative_path(chain: list[StorageFolder]) -> str:
+    """按 parent_id 判断根节点，避免子目录名为「根目录」时被跳过。"""
     parts: list[str] = []
     for node in chain:
-        if node.name != ROOT_NAME:
+        if node.parent_id is not None:
             parts.append(sanitize_name_segment(node.name, field="文件夹名称"))
     return "/".join(parts)
 
 
 def build_object_prefix(session: Session, folder: StorageFolder) -> str:
-    """根据目录链根命名空间生成 MinIO 前缀（与当前操作用户无关）。"""
+    """历史路径前缀生成（兼容旧文件定位）。"""
     chain, ns = resolve_folder_chain(session, folder)
     rel = build_relative_path(chain)
     if ns.visibility == "shared":
@@ -140,6 +185,7 @@ def build_object_prefix(session: Session, folder: StorageFolder) -> str:
 
 
 def build_object_key(session: Session, folder: StorageFolder, filename: str) -> str:
+    """历史路径对象键生成（兼容旧文件定位）。"""
     prefix = build_object_prefix(session, folder)
     safe_name = sanitize_filename(filename)
     return f"{prefix}/{safe_name}"

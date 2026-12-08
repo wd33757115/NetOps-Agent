@@ -53,8 +53,28 @@ export function isInvalidFolderMoveTarget(
   return subtree?.has(targetId) ?? false
 }
 
+export function makeStorageRowKey(kind: 'file' | 'folder', id: string): string {
+  return `${kind}:${id}`
+}
+
 export function parseStorageRowKey(key: string): { kind: 'file' | 'folder'; id: string } | null {
+  if (key.startsWith('file:')) return { kind: 'file', id: key.slice(5) }
+  if (key.startsWith('folder:')) return { kind: 'folder', id: key.slice(7) }
+  // 兼容旧格式 key
   if (key.startsWith('file-')) return { kind: 'file', id: key.slice(5) }
   if (key.startsWith('folder-')) return { kind: 'folder', id: key.slice(7) }
   return null
+}
+
+export function formatStorageSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let idx = 0
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024
+    idx += 1
+  }
+  return `${value.toFixed(1)} ${units[idx]}`
 }

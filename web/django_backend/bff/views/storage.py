@@ -5,16 +5,18 @@ import logging
 
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
 
 from ..decorators import require_jwt
-from ..proxy_client import proxy_binary_to_fastapi, proxy_to_fastapi
-from ..sync_async import sync_bff_view
+from ..proxy_client import proxy_stream_binary_to_fastapi, proxy_to_fastapi
+from ..sync_async import release_proxy_connections, sync_bff_view
 from ..views._helpers import forward_client_headers, parse_json_body
 
 logger = logging.getLogger("bff.views.storage")
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_health(request: HttpRequest) -> JsonResponse:
@@ -27,6 +29,37 @@ async def proxy_storage_health(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
+@require_jwt
+@sync_bff_view
+async def proxy_storage_quota(request: HttpRequest) -> JsonResponse:
+    return await proxy_to_fastapi(
+        method="GET",
+        fastapi_path="/api/v1/storage/quota",
+        request_id=request.bff_request_id,
+        extra_headers=forward_client_headers(request),
+    )
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_jwt
+@sync_bff_view
+async def proxy_storage_cleanup_pending(request: HttpRequest) -> JsonResponse:
+    qs = request.META.get("QUERY_STRING", "")
+    path = "/api/v1/storage/maintenance/cleanup-pending"
+    if qs:
+        path = f"{path}?{qs}"
+    return await proxy_to_fastapi(
+        method="POST",
+        fastapi_path=path,
+        request_id=request.bff_request_id,
+        extra_headers=forward_client_headers(request),
+    )
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_teams(request: HttpRequest) -> JsonResponse:
@@ -49,6 +82,7 @@ async def proxy_storage_teams(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["DELETE"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_team_detail(request: HttpRequest, team_id: str) -> JsonResponse:
@@ -61,6 +95,7 @@ async def proxy_storage_team_detail(request: HttpRequest, team_id: str) -> JsonR
 
 
 @csrf_exempt
+@require_http_methods(["GET", "POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_team_members(request: HttpRequest, team_id: str) -> JsonResponse:
@@ -83,6 +118,7 @@ async def proxy_storage_team_members(request: HttpRequest, team_id: str) -> Json
 
 
 @csrf_exempt
+@require_http_methods(["PATCH", "DELETE"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_team_member_detail(
@@ -107,6 +143,7 @@ async def proxy_storage_team_member_detail(
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_folders(request: HttpRequest) -> JsonResponse:
@@ -121,6 +158,7 @@ async def proxy_storage_folders(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["PATCH", "DELETE"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_folder_detail(request: HttpRequest, folder_id: str) -> JsonResponse:
@@ -143,6 +181,7 @@ async def proxy_storage_folder_detail(request: HttpRequest, folder_id: str) -> J
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_folder_move(request: HttpRequest, folder_id: str) -> JsonResponse:
@@ -157,6 +196,7 @@ async def proxy_storage_folder_move(request: HttpRequest, folder_id: str) -> Jso
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_folder_tree(request: HttpRequest) -> JsonResponse:
@@ -173,6 +213,7 @@ async def proxy_storage_folder_tree(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_list(request: HttpRequest) -> JsonResponse:
@@ -189,6 +230,7 @@ async def proxy_storage_list(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_upload_init(request: HttpRequest) -> JsonResponse:
@@ -203,6 +245,7 @@ async def proxy_storage_upload_init(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_upload_complete(request: HttpRequest) -> JsonResponse:
@@ -217,23 +260,25 @@ async def proxy_storage_upload_complete(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
 @require_jwt
-@sync_bff_view
-async def proxy_storage_file_content(request: HttpRequest, file_id: str) -> JsonResponse:
+def proxy_storage_file_content(request: HttpRequest, file_id: str):
+    release_proxy_connections()
     qs = request.META.get("QUERY_STRING", "")
     path = f"/api/v1/storage/files/{file_id}/content"
     if qs:
         path = f"{path}?{qs}"
-    return await proxy_binary_to_fastapi(
+    return proxy_stream_binary_to_fastapi(
         method="GET",
         fastapi_path=path,
         request_id=request.bff_request_id,
         extra_headers=forward_client_headers(request),
-        timeout=120,
+        timeout=300,
     )
 
 
 @csrf_exempt
+@require_http_methods(["GET"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_file_download(request: HttpRequest, file_id: str) -> JsonResponse:
@@ -246,6 +291,7 @@ async def proxy_storage_file_download(request: HttpRequest, file_id: str) -> Jso
 
 
 @csrf_exempt
+@require_http_methods(["PATCH", "DELETE"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_file_detail(request: HttpRequest, file_id: str) -> JsonResponse:
@@ -268,6 +314,7 @@ async def proxy_storage_file_detail(request: HttpRequest, file_id: str) -> JsonR
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_file_copy(request: HttpRequest, file_id: str) -> JsonResponse:
@@ -282,6 +329,7 @@ async def proxy_storage_file_copy(request: HttpRequest, file_id: str) -> JsonRes
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_file_move(request: HttpRequest, file_id: str) -> JsonResponse:
@@ -296,6 +344,7 @@ async def proxy_storage_file_move(request: HttpRequest, file_id: str) -> JsonRes
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_share(request: HttpRequest) -> JsonResponse:
@@ -310,6 +359,7 @@ async def proxy_storage_share(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
 @require_jwt
 @sync_bff_view
 async def proxy_storage_share_folder(request: HttpRequest) -> JsonResponse:

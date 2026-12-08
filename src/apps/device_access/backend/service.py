@@ -37,6 +37,7 @@ def sessions():
 def access(
     ref, host, port, username, password, *, driver_kind="paramiko", platform=None,
     auto_trust=False, accept_changed=True, device_name=None,
+    max_output_bytes=2 * 1024 * 1024,
 ):
     """One device, one login. Host keys come from this App's store."""
     trust = HostKeyStore()
@@ -55,7 +56,7 @@ def access(
     else:
         raise DeviceAccessError("invalid_request", "未知 SSH 驱动")
     profile = ConnectionProfile(
-        ref, username, password, port=port, max_output_bytes=256 * 1024, platform=platform
+        ref, username, password, port=port, max_output_bytes=max_output_bytes, platform=platform
     )
     target = Target(ref, host, management_domain=DOMAIN, display_name=device_name)
     return DeviceAccessService(

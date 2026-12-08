@@ -1,0 +1,248 @@
+.evidence-links-block {
+  margin: 12px 0 24px;
+}
+
+.evidence-links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.evidence-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 300px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.evidence-link-chip:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.evidence-link-chip.is-loading {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.evidence-link-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.evidence-link-kind {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.evidence-link-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.evidence-link-lines {
+  flex-shrink: 0;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-link-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed #cbd5e1;
+  background: transparent;
+  color: #64748b;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.evidence-link-more:hover {
+  border-color: #94a3b8;
+  color: #0f172a;
+  background: #f8fafc;
+}
+
+/* 右侧证据抽屉：按命令分块的清爽终端输出视图 */
+.evidence-drawer-path {
+  font-weight: 600;
+  color: #0f172a;
+  margin-bottom: 4px !important;
+}
+
+.evidence-drawer-desc {
+  font-size: 12.5px;
+  margin-bottom: 14px !important;
+}
+
+.evidence-drawer-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #1e293b;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evidence-cmd-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.evidence-cmd-meta-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12px;
+  color: #475569;
+}
+
+.evidence-cmd-chip {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+}
+
+.evidence-cmd-time {
+  color: #64748b;
+}
+
+.evidence-cmd-count {
+  margin-left: auto;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-cmd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.evidence-cmd-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.evidence-cmd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.evidence-cmd-command {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  word-break: break-all;
+}
+
+.evidence-cmd-status {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.evidence-cmd-status.is-succeeded {
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.evidence-cmd-status.is-failed {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.evidence-cmd-output {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  background: #fcfcfd;
+  color: #1e293b;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre;
+}
+
+.evidence-cmd-foot {
+  padding: 5px 12px;
+  background: #f8fafc;
+  border-top: 1px solid #f1f5f9;
+  font-size: 11.5px;
+  color: #64748b;
+  display: flex;
+  gap: 12px;
+}
+
+.evidence-raw-json {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.evidence-raw-json summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 0;
+}
+
+.evidence-raw-json pre {
+  margin-top: 6px;
+}

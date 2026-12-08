@@ -165,6 +165,8 @@ class DocumentWorkspace:
         # Files attached in this conversation (attachments.load); text ones are readable here.
         self.attachments = []
         self.attachment_files = {}
+        # Binary PCAP captures staged OUTSIDE self.root (never readable by DSH read/grep).
+        self.pcap_files = {}
         # Full redacted outputs from truncated live device commands, readable via read/grep.
         self.live_files = {}
         self._live_bytes = 0
@@ -204,8 +206,35 @@ class DocumentWorkspace:
             path.parent.mkdir(exist_ok=True)
             path.write_text(item["text"], encoding="utf-8", newline="\n")
             self.attachment_files[relative] = item
+        self._stage_pcap_attachments()
         self.prepare_docsets()
         self.check()
+
+    def _stage_pcap_attachments(self):
+        """Write PCAP binary attachments into a server-only directory outside self.root."""
+        if self.root is None:
+            return
+        pcap_dir = self.root.parent / "pcaps"
+        for item in self.attachments:
+            if item.get("type") != "pcap" or item.get("unavailable") or item.get("dropped"):
+                continue
+            raw = item.get("pcap_bytes")
+            file_id = str(item.get("file_id") or "").strip()
+            if not raw or not file_id:
+                continue
+            pcap_dir.mkdir(exist_ok=True)
+            ext = Path(str(item.get("name") or "capture.pcap")).suffix.lower()
+            if ext not in {".pcap", ".pcapng", ".cap"}:
+                ext = ".pcap"
+            safe_stem = digest(file_id)[:24]
+            target = pcap_dir / f"{safe_stem}{ext}"
+            target.write_bytes(raw)
+            self.pcap_files[file_id] = {
+                "file_id": file_id,
+                "name": str(item.get("name") or f"{safe_stem}{ext}"),
+                "size": len(raw),
+                "path": target,
+            }
 
     def prepare_docsets(self):
         self.docset_catalog = docset_store.catalog()

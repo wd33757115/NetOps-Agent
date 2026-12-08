@@ -19,6 +19,20 @@ import {
 } from '@ant-design/icons'
 
 export type StorageIconKind = 'folder' | 'folder-open' | 'file'
+export type StoragePreviewKind = 'text' | 'image' | 'pdf' | 'video' | 'audio' | null
+
+const TEXT_EXTS = new Set(['txt', 'log', 'json', 'md', 'markdown', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'conf', 'csv', 'cli'])
+const SAFE_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico'])
+const VIDEO_EXTS = new Set(['mp4', 'webm'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg'])
+const DANGEROUS_EXTS = new Set(['svg', 'svgz', 'html', 'htm', 'xhtml', 'js', 'mjs'])
+const DANGEROUS_CTS = new Set([
+  'image/svg+xml',
+  'text/html',
+  'application/xhtml+xml',
+  'application/javascript',
+  'text/javascript',
+])
 
 function extOf(name: string): string {
   const idx = name.lastIndexOf('.')
@@ -56,7 +70,7 @@ export function getStorageFileIcon(name: string, contentType?: string | null): R
   if (['md', 'markdown'].includes(ext)) {
     return <FileMarkdownOutlined className="storage-icon storage-icon-text" />
   }
-  if (['txt', 'log', 'json', 'xml', 'yaml', 'yml', 'ini', 'cfg', 'conf'].includes(ext) || ct.startsWith('text/')) {
+  if (TEXT_EXTS.has(ext) || ct.startsWith('text/')) {
     return <FileTextOutlined className="storage-icon storage-icon-text" />
   }
   return <FileOutlined className="storage-icon storage-icon-default" />
@@ -70,12 +84,32 @@ export function getStorageFolderIcon(open = false): React.ReactNode {
   )
 }
 
-export function isPreviewableInBrowser(name: string, contentType?: string | null): boolean {
+/** 统一前后端安全预览判定：禁止 SVG/HTML 内嵌渲染，音视频同时兼容扩展名与 MIME。 */
+export function getPreviewKind(name: string, contentType?: string | null): StoragePreviewKind {
   const ext = extOf(name)
-  const ct = (contentType || '').toLowerCase()
-  if (ct.startsWith('image/') || ct.startsWith('text/') || ct.startsWith('video/') || ct.startsWith('audio/')) {
-    return true
+  const ct = (contentType || '').split(';')[0].trim().toLowerCase()
+
+  if (DANGEROUS_EXTS.has(ext) || DANGEROUS_CTS.has(ct)) {
+    return null
   }
-  if (ct === 'application/pdf') return true
-  return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'pdf', 'txt', 'log', 'json', 'md', 'mp4', 'webm', 'mp3', 'wav'].includes(ext)
+  if (SAFE_IMAGE_EXTS.has(ext) || (ct.startsWith('image/') && ct !== 'image/svg+xml')) {
+    return 'image'
+  }
+  if (ext === 'pdf' || ct === 'application/pdf') {
+    return 'pdf'
+  }
+  if (VIDEO_EXTS.has(ext) || ct.startsWith('video/')) {
+    return 'video'
+  }
+  if (AUDIO_EXTS.has(ext) || ct.startsWith('audio/')) {
+    return 'audio'
+  }
+  if (TEXT_EXTS.has(ext) || ct === 'text/plain' || (ct.startsWith('text/') && ct !== 'text/html')) {
+    return 'text'
+  }
+  return null
+}
+
+export function isPreviewableInBrowser(name: string, contentType?: string | null): boolean {
+  return getPreviewKind(name, contentType) !== null
 }

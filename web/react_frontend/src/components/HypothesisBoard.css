@@ -1,0 +1,290 @@
+/* 冷静极简风：实时动态诊断假设树看板 */
+
+.hyp-board {
+  margin: 0 12px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.hyp-board.is-running {
+  border-color: #cbd5e1;
+}
+
+.hyp-header {
+  background: #f8fafc;
+}
+
+.hyp-header-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: #334155;
+}
+
+.hyp-header-toggle:disabled {
+  cursor: default;
+}
+
+.hyp-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+
+.hyp-strategy {
+  font-size: 11.5px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 1px solid #e2e8f0;
+}
+
+.hyp-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hyp-stat.is-confirmed { color: #15803d; font-weight: 600; }
+.hyp-stat.is-likely { color: #b45309; font-weight: 600; }
+.hyp-stat.is-testing { color: #1d4ed8; font-weight: 500; }
+.hyp-stat.is-eliminated { color: #64748b; }
+.hyp-stat.is-pending { color: #94a3b8; }
+
+.hyp-chevron {
+  flex-shrink: 0;
+  color: #94a3b8;
+  transition: transform 0.15s ease;
+}
+
+.hyp-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.hyp-progress-bar {
+  display: flex;
+  height: 2.5px;
+  width: 100%;
+  background: #f1f5f9;
+}
+
+.hyp-bar-seg {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.hyp-bar-seg.is-confirmed { background: #16a34a; }
+.hyp-bar-seg.is-likely { background: #d97706; }
+.hyp-bar-seg.is-testing { background: #2563eb; }
+.hyp-bar-seg.is-eliminated { background: #cbd5e1; }
+
+.hyp-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hyp-item {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid #f1f5f9;
+  background: #fcfcfd;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.hyp-item.is-confirmed {
+  border-color: #bbf7d0;
+  background: #f7fef9;
+}
+
+.hyp-item.is-likely {
+  border-color: #fde68a;
+  background: #fffdf5;
+}
+
+.hyp-item.is-testing {
+  border-color: #bfdbfe;
+  background: #f8fbff;
+}
+
+.hyp-item.is-eliminated {
+  background: #f8fafc;
+  opacity: 0.78;
+}
+
+.hyp-item-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hyp-item-id {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.hyp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.hyp-status-pill.is-confirmed {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.hyp-status-pill.is-likely {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.hyp-status-pill.is-testing {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.hyp-status-pill.is-eliminated {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.hyp-status-pill.is-pending {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.hyp-icon {
+  flex-shrink: 0;
+}
+
+.hyp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.hyp-dot.is-testing {
+  background: #2563eb;
+  animation: agent-pulse 1.5s ease-in-out infinite;
+}
+
+.hyp-dot.is-pending {
+  border: 1.5px solid #94a3b8;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.hyp-item-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #0f172a;
+  line-height: 1.45;
+}
+
+.hyp-item.is-eliminated .hyp-item-title {
+  color: #64748b;
+}
+
+.hyp-item-target {
+  margin-left: auto;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 0 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.hyp-item-detail {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding-left: 28px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.hyp-item.is-eliminated .hyp-item-detail {
+  color: #64748b;
+}
+
+.hyp-item-reason {
+  min-width: 0;
+  flex: 1;
+}
+
+.hyp-item-evidences {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hyp-ev-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #475569;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.hyp-ev-pill.is-clickable {
+  cursor: pointer;
+}
+
+.hyp-ev-pill.is-clickable:hover {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}

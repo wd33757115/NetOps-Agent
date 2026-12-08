@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -598,6 +599,17 @@ class TeamMember(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_deleted = Column(Boolean, default=False)
 
+    __table_args__ = (
+        Index(
+            "uq_team_member_active",
+            "team_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+            sqlite_where=text("is_deleted = 0"),
+        ),
+    )
+
 
 class StorageFolder(Base):
     """虚拟目录（DB 维护层级，MinIO 用 object_key 前缀映射）。"""
@@ -628,6 +640,9 @@ class StorageFolder(Base):
             postgresql_where=text(
                 "parent_id IS NULL AND visibility = 'private' AND is_deleted = false"
             ),
+            sqlite_where=text(
+                "parent_id IS NULL AND visibility = 'private' AND is_deleted = 0"
+            ),
         ),
         Index(
             "uq_storage_folder_shared_root",
@@ -636,6 +651,17 @@ class StorageFolder(Base):
             postgresql_where=text(
                 "parent_id IS NULL AND visibility = 'shared' AND is_deleted = false"
             ),
+            sqlite_where=text(
+                "parent_id IS NULL AND visibility = 'shared' AND is_deleted = 0"
+            ),
+        ),
+        Index(
+            "uq_storage_folder_parent_name_active",
+            "parent_id",
+            "name",
+            unique=True,
+            postgresql_where=text("parent_id IS NOT NULL AND is_deleted = false"),
+            sqlite_where=text("parent_id IS NOT NULL AND is_deleted = 0"),
         ),
     )
 
@@ -653,7 +679,7 @@ class FileMetadata(Base):
     team_id = Column(String(64), index=True, nullable=True)
     visibility = Column(String(32), default="private", comment="private / shared")
     content_type = Column(String(128), nullable=True)
-    size_bytes = Column(Integer, default=0)
+    size_bytes = Column(BigInteger, default=0)
     etag = Column(String(128), nullable=True)
     status = Column(String(32), default="active", comment="pending / active")
     created_by = Column(String(64), nullable=True)
@@ -664,6 +690,29 @@ class FileMetadata(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
     is_deleted = Column(Boolean, default=False)
+
+    __table_args__ = (
+        Index(
+            "uq_file_metadata_folder_name_active",
+            "folder_id",
+            "name",
+            unique=True,
+            postgresql_where=text(
+                "folder_id IS NOT NULL AND is_deleted = false AND status = 'active'"
+            ),
+            sqlite_where=text(
+                "folder_id IS NOT NULL AND is_deleted = 0 AND status = 'active'"
+            ),
+        ),
+        Index("ix_file_metadata_status_updated", "status", "updated_at"),
+        Index(
+            "ix_file_metadata_owner_vis_active",
+            "owner_id",
+            "visibility",
+            postgresql_where=text("is_deleted = false AND status = 'active'"),
+            sqlite_where=text("is_deleted = 0 AND status = 'active'"),
+        ),
+    )
 
 
 class SkillCatalogRecord(Base):

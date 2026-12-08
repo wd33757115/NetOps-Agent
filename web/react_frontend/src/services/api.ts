@@ -3825,11 +3825,22 @@ export interface StorageFile {
   updated_at?: string
 }
 
+export interface StorageQuota {
+  used_bytes: number
+  limit_bytes: number
+  max_file_bytes: number
+}
+
 export interface StorageListResult {
   folder: StorageFolder | null
   folders: StorageFolder[]
   files: StorageFile[]
   breadcrumb: StorageFolder[]
+  total_folders?: number
+  total_files?: number
+  page?: number
+  page_size?: number | null
+  quota?: StorageQuota | null
 }
 
 export interface StorageTeam {
@@ -3849,12 +3860,17 @@ export interface StorageTeamMember {
 
 export interface UploadInitResult {
   file_id: string
+  name?: string
   object_key: string
   upload_url: string
   expires_in: number
 }
 
 export const storageApi = {
+  quota: async (): Promise<StorageQuota> => {
+    const response = await api.get<StorageQuota>('/storage/quota/')
+    return response.data
+  },
   listTeams: async (): Promise<StorageTeam[]> => {
     const response = await api.get<StorageTeam[]>('/storage/teams/')
     return response.data
@@ -3883,7 +3899,17 @@ export const storageApi = {
     const response = await api.patch(`/storage/teams/${teamId}/members/${userId}/`, { role })
     return response.data
   },
-  list: async (params: { folder_id?: string; visibility?: string; team_id?: string }): Promise<StorageListResult> => {
+  list: async (params: {
+    folder_id?: string
+    visibility?: string
+    team_id?: string
+    q?: string
+    scope?: 'folder' | 'all'
+    sort_by?: 'name' | 'updated_at' | 'size_bytes'
+    sort_order?: 'asc' | 'desc'
+    page?: number
+    page_size?: number
+  }): Promise<StorageListResult> => {
     const response = await api.get<StorageListResult>('/storage/list/', { params })
     return response.data
   },
@@ -3919,6 +3945,7 @@ export const storageApi = {
     team_id?: string | null
     content_type?: string
     size_bytes?: number
+    conflict_policy?: 'fail' | 'rename'
   }): Promise<UploadInitResult> => {
     const response = await api.post<UploadInitResult>('/storage/upload/init/', data)
     return response.data
@@ -3927,16 +3954,23 @@ export const storageApi = {
     const response = await api.post('/storage/upload/complete/', data)
     return response.data
   },
-  download: async (fileId: string): Promise<{ download_url: string; filename: string }> => {
-    const response = await api.get<{ download_url: string; filename: string }>(`/storage/files/${fileId}/download/`)
+  download: async (fileId: string): Promise<{ download_url: string; filename: string; expires_in?: number }> => {
+    const response = await api.get<{ download_url: string; filename: string; expires_in?: number }>(
+      `/storage/files/${fileId}/download/`
+    )
     return response.data
   },
-  /** 经 BFF 代理读取文件内容，避免浏览器直连 MinIO（CORS / HEAD 403） */
-  fetchContent: async (fileId: string, disposition: 'inline' | 'attachment' = 'inline'): Promise<Blob> => {
+  /** 经 BFF 流式代理读取中小文件内容用于安全预览（支持 AbortSignal 取消） */
+  fetchContent: async (
+    fileId: string,
+    disposition: 'inline' | 'attachment' = 'inline',
+    signal?: AbortSignal
+  ): Promise<Blob> => {
     const response = await api.get(`/storage/files/${fileId}/content/`, {
       responseType: 'blob',
       params: { disposition },
       timeout: 300000,
+      signal,
     })
     return response.data as Blob
   },

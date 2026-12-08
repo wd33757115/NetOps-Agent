@@ -1,0 +1,287 @@
+/* 冷静极简风：灰故障时间差分取证卡片 */
+
+.dsc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+
+.dsc-placeholder {
+  padding: 10px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12.5px;
+}
+
+.dsc-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.dsc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.dsc-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dsc-icon {
+  color: #475569;
+  font-size: 14px;
+}
+
+.dsc-title {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.dsc-host {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.dsc-pill {
+  font-size: 11.5px;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsc-raw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dsc-raw-btn:hover {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.dsc-trigger-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 12px;
+  color: #475569;
+}
+
+.dsc-trigger-label {
+  font-weight: 600;
+  color: #334155;
+}
+
+.dsc-trigger-bar code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.dsc-status-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.dsc-status-tag.is-succeeded {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.dsc-status-tag.is-failed,
+.dsc-status-tag.is-denied {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.dsc-status-tag.is-skipped,
+.dsc-status-tag.is-not_executed {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.dsc-cmd-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.dsc-cmd-block {
+  padding: 10px 14px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.dsc-cmd-block:first-child {
+  border-top: 0;
+}
+
+.dsc-cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.dsc-cmd-name {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.dsc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.dsc-status-pill.is-fault { background: #fef2f2; color: #b91c1c; }
+.dsc-status-pill.is-changed { background: #eff6ff; color: #1d4ed8; }
+.dsc-status-pill.is-stable { background: #f0fdf4; color: #15803d; }
+.dsc-status-pill.is-muted { background: #f1f5f9; color: #64748b; }
+
+.dsc-cmd-summary {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.dsc-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  margin-bottom: 6px;
+}
+
+.dsc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.dsc-table th,
+.dsc-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+}
+
+.dsc-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.dsc-table th {
+  background: #f8fafc;
+  color: #64748b;
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.dsc-table .is-num {
+  text-align: right;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dsc-table tr.is-fault-row {
+  background: #fffafa;
+}
+
+.dsc-metric-cell {
+  color: #0f172a;
+  font-weight: 500;
+}
+
+.dsc-delta-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.dsc-delta-badge.is-fault { background: #fee2e2; color: #b91c1c; }
+.dsc-delta-badge.is-up { background: #dbeafe; color: #1d4ed8; }
+.dsc-delta-badge.is-down { background: #f1f5f9; color: #475569; }
+
+.dsc-rate-cell {
+  color: #64748b;
+}
+
+.dsc-stable-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.dsc-stable-label {
+  font-weight: 500;
+}
+
+.dsc-stable-chip {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}

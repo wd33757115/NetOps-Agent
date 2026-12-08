@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { ConfigProvider } from 'antd'
-import { ArrowLeftOutlined, SafetyCertificateOutlined, TeamOutlined, UserOutlined, AppstoreOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, AuditOutlined, SafetyCertificateOutlined, TeamOutlined, UserOutlined, AppstoreOutlined } from '@ant-design/icons'
 import { Link, useLocation } from 'react-router-dom'
 import './system.css'
 import { useAuth } from '../../context/AuthContext'
@@ -36,6 +36,15 @@ export default function SystemLayout({ title, subtitle, toolbar, children }: {
             { path: '/system/groups', title: '用户组', hint: '业务分组与成员维护', icon: TeamOutlined },
             { path: '/system/apps', title: '应用授权', hint: '使用权限与授权来源', icon: AppstoreOutlined },
           ].filter(item => isAdmin || item.path === '/system/apps').map(item => <Link key={item.path} to={item.path} aria-current={pathname === item.path ? 'page' : undefined}><item.icon aria-hidden="true" /><span>{item.title}<small>{item.hint}</small></span></Link>)}</nav>
+          {isAdmin && <>
+            <div className="system-nav-label">AI 与审计</div>
+            <nav aria-label="AI 审计导航">
+              <Link to="/system/ai-logs" aria-current={pathname === '/system/ai-logs' ? 'page' : undefined}>
+                <AuditOutlined aria-hidden="true" />
+                <span>AI 会话日志<small>运行轨迹、模型请求与 Token</small></span>
+              </Link>
+            </nav>
+          </>}
           <div className="system-sidebar-note"><SafetyCertificateOutlined aria-hidden="true" /> {isAdmin ? 'admin · 平台管理员' : 'netops-config · 应用授权管理'}<p>{isAdmin ? '维护账号、用户组与全部系统权限。' : '为用户和用户组授予或撤销应用使用权。'}</p></div>
         </aside>
         <main id="system-main" className="system-main" tabIndex={-1}>

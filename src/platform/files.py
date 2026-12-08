@@ -7,13 +7,16 @@ by itself: chat attachments, Workflow steps and App actions read as their user.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from pathlib import PurePosixPath
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
 REFERENCE = "netdisk:"
 ATTACHMENT_FOLDER = "问答附件"
+_MAX_REDIRECTS = 5
 
 
 def reference(file_id: str) -> str:
@@ -46,7 +49,7 @@ def _folder(session, user, name):
 
 
 def _free_name(session, folder_id, filename):
-    """A name not used in the folder: the netdisk keys objects by folder and name."""
+    """A name not used in the folder."""
     from src.storage.file_service import _duplicate_file_name
 
     path = PurePosixPath(filename)
@@ -57,27 +60,80 @@ def _free_name(session, folder_id, filename):
     return candidate
 
 
+def _assert_safe_public_url(url: str) -> None:
+    """SSRF 防护：拒绝非 http(s) 协议及解析到回环/内网/链路本地/保留网段的地址。"""
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError(f"只支持网盘文件或 http(s) 文件地址：{url[:200]}")
+
+    host = parts.hostname.strip().lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise ValueError("禁止访问本地或内网地址")
+
+    try:
+        addr_infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"无法解析目标域名：{host}") from exc
+
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise ValueError(f"禁止访问内网或保留地址：{host}")
+
+
 def save(user, filename: str, data: bytes, content_type: str, *, folder: str = ATTACHMENT_FOLDER) -> dict:
     """Store bytes in the user's netdisk folder, with the netdisk's own quota and permissions."""
+    from fastapi import HTTPException
     from src.infrastructure.db.postgres import get_db_session
     from src.infrastructure.storage.minio_client import get_minio_storage
     from src.storage import file_service
     from src.storage.schemas import UploadCompleteRequest, UploadInitRequest
 
-    with get_db_session() as session:
-        folder_id = _folder(session, user, folder)
-        name = _free_name(session, folder_id, filename)
-        started = file_service.init_upload(session, user, UploadInitRequest(
-            filename=name, folder_id=folder_id, visibility="private",
-            content_type=content_type, size_bytes=len(data),
-        ))
-        if not get_minio_storage().upload_file(started.object_key, data, content_type=content_type):
-            raise RuntimeError("网盘存储暂不可用，文件没有保存")
-        stored = file_service.complete_upload(session, user, UploadCompleteRequest(
-            file_id=started.file_id, size_bytes=len(data),
-        ))
-        return {"file_id": stored.id, "name": stored.name, "size": stored.size_bytes,
-                "content_type": stored.content_type or content_type}
+    for attempt in range(3):
+        with get_db_session() as session:
+            folder_id = _folder(session, user, folder)
+            started = file_service.init_upload(
+                session,
+                user,
+                UploadInitRequest(
+                    filename=filename,
+                    folder_id=folder_id,
+                    visibility="private",
+                    content_type=content_type,
+                    size_bytes=len(data),
+                    conflict_policy="rename",
+                ),
+            )
+            if not get_minio_storage().upload_file(started.object_key, data, content_type=content_type):
+                raise RuntimeError("网盘存储暂不可用，文件没有保存")
+            try:
+                stored = file_service.complete_upload(
+                    session,
+                    user,
+                    UploadCompleteRequest(file_id=started.file_id, size_bytes=len(data)),
+                )
+            except HTTPException as exc:
+                if exc.status_code == 409 and attempt < 2:
+                    continue
+                raise
+            return {
+                "file_id": stored.id,
+                "name": stored.name,
+                "size": stored.size_bytes,
+                "content_type": stored.content_type or content_type,
+            }
+    raise RuntimeError("保存文件时并发冲突过多，请重试")
 
 
 def describe(user, file_id: str) -> dict:
@@ -95,8 +151,12 @@ def describe(user, file_id: str) -> dict:
         if row is None or row.status != "active":
             raise HTTPException(404, "网盘文件不存在")
         check_file_access(session, user, row, write=False)
-        return {"file_id": row.id, "name": row.name, "size": row.size_bytes,
-                "content_type": row.content_type or "application/octet-stream"}
+        return {
+            "file_id": row.id,
+            "name": row.name,
+            "size": int(row.size_bytes or 0),
+            "content_type": row.content_type or "application/octet-stream",
+        }
 
 
 def read(user, file_id: str) -> tuple[str, str, bytes]:
@@ -115,19 +175,32 @@ def fetch(value: str, user, *, limit: int) -> tuple[str | None, bytes]:
     """
     file_id = file_id_of(value)
     if file_id:
+        meta = describe(user, file_id)
+        if meta["size"] > limit:
+            raise ValueError(f"文件超过 {limit // (1024 * 1024)} MB：{meta['name']}")
         name, _, data = read(user, file_id)
         if len(data) > limit:
             raise ValueError(f"文件超过 {limit // (1024 * 1024)} MB：{name}")
         return name, data
-    parts = urlsplit(value)
-    if parts.scheme not in {"http", "https"} or not parts.netloc:
-        raise ValueError(f"只支持网盘文件或 http(s) 文件地址：{value[:200]}")
-    data = bytearray()
-    with httpx.stream("GET", value, timeout=60, follow_redirects=True) as response:
-        if response.status_code != 200:
-            raise ValueError(f"下载文件失败（HTTP {response.status_code}）：{value[:200]}")
-        for chunk in response.iter_bytes():
-            data.extend(chunk)
-            if len(data) > limit:
-                raise ValueError(f"文件超过 {limit // (1024 * 1024)} MB")
-    return PurePosixPath(unquote(parts.path)).name or None, bytes(data)
+
+    current_url = value
+    for _ in range(_MAX_REDIRECTS + 1):
+        _assert_safe_public_url(current_url)
+        with httpx.stream("GET", current_url, timeout=60, follow_redirects=False) as response:
+            if response.status_code in {301, 302, 303, 307, 308}:
+                location = response.headers.get("location")
+                if not location:
+                    raise ValueError(f"下载文件重定向缺少目标地址：{current_url[:200]}")
+                current_url = urljoin(current_url, location)
+                continue
+            if response.status_code != 200:
+                raise ValueError(f"下载文件失败（HTTP {response.status_code}）：{current_url[:200]}")
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise ValueError(f"文件超过 {limit // (1024 * 1024)} MB")
+            parts = urlsplit(current_url)
+            return PurePosixPath(unquote(parts.path)).name or None, bytes(data)
+
+    raise ValueError("下载文件重定向次数过多")

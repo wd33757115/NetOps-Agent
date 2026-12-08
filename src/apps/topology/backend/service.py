@@ -1458,6 +1458,26 @@ def device_tables(owner, snapshot_id, address, table="summary", q=None, offset=0
     }
 
 
+def device_tables_current(owner, address, table="summary", q=None, offset=0, limit=40):
+    """在当前活跃拓扑的快照中按表名/关键词查询某台设备的结构化表（不登录设备）。"""
+    with sessions() as session:
+        network, snap = _active(session, owner)
+        snap_id = snap.id
+        network_name = network.name
+    result = device_tables(
+        owner,
+        snap_id,
+        str(address).strip(),
+        table=table or "summary",
+        q=q,
+        offset=offset,
+        limit=limit,
+    )
+    result["network"] = network_name
+    result["collected"] = True
+    return result
+
+
 def _summarize_rule(rule_raw) -> str:
     """Human-readable one-line summary of a standard mapping field rule."""
     if isinstance(rule_raw, list):
@@ -1704,6 +1724,61 @@ def compare(owner, before_id, after_id):
         result["after_created_at"] = after_row.created_at.isoformat()
         result["device_changes"] = device_changes
         return result
+
+
+def compare_latest(owner, before_snapshot_id=None):
+    """对比当前活跃拓扑最新快照与前一次（或指定）历史快照之间的全网与设备表变更。"""
+    with sessions() as session:
+        network, current_snap = _active(session, owner)
+        recent = list(
+            session.scalars(
+                select(Snapshot)
+                .where(Snapshot.network_id == network.id)
+                .order_by(Snapshot.created_at.desc(), Snapshot.id.desc())
+                .limit(10)
+            )
+        )
+        history_list = [
+            {"snapshot_id": s.id, "created_at": s.created_at.isoformat(), "run_id": s.run_id}
+            for s in recent
+        ]
+        if before_snapshot_id:
+            target_before = before_snapshot_id
+        else:
+            older = next((s for s in recent if s.id != current_snap.id), None)
+            if older is None:
+                return {
+                    "network": network.name,
+                    "status": "single_snapshot",
+                    "message": "活跃拓扑目前只有 1 个快照，暂无可对比的历史快照",
+                    "current_snapshot_id": current_snap.id,
+                    "snapshots": history_list,
+                }
+            target_before = older.id
+        current_id = current_snap.id
+        network_name = network.name
+
+    diff_result = compare(owner, target_before, current_id)
+    # 裁剪超大差异列表，保证稳稳控制在问答 24KB 证据快照预算内
+    compact_devices = []
+    for entry in diff_result.get("device_changes") or []:
+        compact_entry = {
+            k: v
+            for k, v in entry.items()
+            if not isinstance(v, list)
+        }
+        for key, value in entry.items():
+            if isinstance(value, list):
+                compact_entry[key] = value[:15]
+                if len(value) > 15:
+                    compact_entry[f"{key}_total"] = len(value)
+        compact_devices.append(compact_entry)
+    diff_result["network"] = network_name
+    diff_result["device_changes"] = compact_devices[:20]
+    if len(compact_devices) > 20:
+        diff_result["device_changes_total"] = len(compact_devices)
+    diff_result["available_snapshots"] = history_list[:6]
+    return diff_result
 
 
 def export(owner, snapshot_id):

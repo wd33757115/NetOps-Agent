@@ -1,11 +1,12 @@
 import React from 'react'
 import {
-  FileExcelOutlined, FileImageOutlined, FileOutlined, FilePdfOutlined, FileTextOutlined,
-  FileWordOutlined, FileZipOutlined,
+  DeploymentUnitOutlined, FileExcelOutlined, FileImageOutlined, FileOutlined, FilePdfOutlined,
+  FileTextOutlined, FileWordOutlined, FileZipOutlined,
 } from '@ant-design/icons'
 
 const BY_ENDING: Record<string, React.ComponentType> = {
   xlsx: FileExcelOutlined, docx: FileWordOutlined, pdf: FilePdfOutlined, zip: FileZipOutlined,
+  pcap: DeploymentUnitOutlined, pcapng: DeploymentUnitOutlined, cap: DeploymentUnitOutlined,
   png: FileImageOutlined, jpg: FileImageOutlined, jpeg: FileImageOutlined, webp: FileImageOutlined, gif: FileImageOutlined,
 }
 

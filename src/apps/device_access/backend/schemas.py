@@ -94,12 +94,51 @@ class DiagnosisRun(Schema):
     host: str = Field(description="设备管理地址")
     commands: list[str] = Field(
         min_length=1,
-        max_length=5,
-        description="只读 display/show 或有限 ping/tracert，一次最多 5 条",
+        max_length=8,
+        description="只读 display/show 或有限 ping/tracert，一次最多 8 条",
     )
     purpose: str = Field(min_length=1, max_length=512, description="为什么执行，写入审计")
+    allow_large: bool = Field(
+        default=False,
+        description="默认拦截无过滤条件的大表全量命令（路由全表/BGP全表/防火墙会话全表）；确需在小规模设备拉全表时设为 true",
+    )
     # Filled by the server from the turn's own topology results, never by the model.
     # Empty when nothing identified the device: the command text alone is judged then.
+    platform: str | None = Field(default=None, max_length=32)
+    turn_id: str = Field(min_length=1, max_length=64)
+
+    @field_validator("host")
+    @classmethod
+    def valid_host(cls, value):
+        return _address(value)
+
+    @field_validator("commands")
+    @classmethod
+    def bounded(cls, value):
+        if any(not item.strip() or len(item) > 256 for item in value):
+            raise ValueError("each command is one non-empty line of at most 256 characters")
+        return value
+
+
+class DeltaSample(Schema):
+    host: str = Field(description="设备管理地址")
+    commands: list[str] = Field(
+        min_length=1,
+        max_length=3,
+        description="要做时间差分对比的 L1 只读命令（1–3 条），如 display interface GE0/0/0、display security-policy rule all、display ospf error",
+    )
+    interval_seconds: int = Field(
+        default=5,
+        ge=2,
+        le=20,
+        description="T1 与 T2 两次采样的间隔秒数（2–20 秒，默认 5 秒）",
+    )
+    trigger_command: str | None = Field(
+        default=None,
+        max_length=256,
+        description="可选：在 T1 与 T2 之间执行 1 条受控 L2 主动探测命令（如 ping -c 4 <IP>）验证因果计数增长（留空为纯被动采样，无需审批）",
+    )
+    purpose: str = Field(min_length=1, max_length=512, description="本次时间差分采样的目的，写入审计")
     platform: str | None = Field(default=None, max_length=32)
     turn_id: str = Field(min_length=1, max_length=64)
 

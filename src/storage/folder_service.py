@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 wangdong <wangdong5919@163.com>
 # SPDX-License-Identifier: Apache-2.0
 
-"""虚拟目录服务。"""
+"""虚拟目录服务（逻辑目录树与物理对象解耦，目录改名/移动为纯 DB O(1) 事务）。"""
 
 from __future__ import annotations
 
@@ -14,19 +14,25 @@ from sqlalchemy.orm import Session
 
 from src.auth.models import CurrentUser
 from src.infrastructure.db.models import FileMetadata, StorageFolder
-from src.infrastructure.storage.minio_client import get_minio_storage
 from src.storage.folder_path import (
     ROOT_NAME,
-    build_object_key,
-    build_object_prefix,
     resolve_folder_chain,
     sanitize_name_segment,
+    validate_display_name,
 )
 from src.storage.permissions import check_folder_access, check_team_access
 from src.storage.schemas import FolderCreateRequest, FolderResponse, FolderTreeNode
+from src.storage.tx_hooks import schedule_minio_delete_after_commit
 
 # 向后兼容：其它模块若引用 fs._sanitize_segment
 _sanitize_segment = sanitize_name_segment
+_VALID_VISIBILITIES = frozenset({"private", "shared"})
+
+
+def _validate_visibility(visibility: str) -> str:
+    if visibility not in _VALID_VISIBILITIES:
+        raise HTTPException(status_code=400, detail="visibility 必须为 private 或 shared")
+    return visibility
 
 
 def _folder_to_response(row: StorageFolder) -> FolderResponse:
@@ -42,11 +48,6 @@ def _folder_to_response(row: StorageFolder) -> FolderResponse:
     )
 
 
-def _rebuild_object_key(session: Session, folder: StorageFolder, filename: str, user: CurrentUser) -> str:
-    del user  # object_key 仅由目录命名空间决定
-    return build_object_key(session, folder, filename)
-
-
 def ensure_root_folder(
     session: Session,
     *,
@@ -54,6 +55,7 @@ def ensure_root_folder(
     visibility: str,
     team_id: str | None = None,
 ) -> StorageFolder:
+    _validate_visibility(visibility)
     q = session.query(StorageFolder).filter(
         StorageFolder.is_deleted.is_(False),
         StorageFolder.parent_id.is_(None),
@@ -110,7 +112,8 @@ def get_folder_or_404(session: Session, folder_id: str) -> StorageFolder:
 
 
 def create_folder(session: Session, user: CurrentUser, req: FolderCreateRequest) -> FolderResponse:
-    safe_name = sanitize_name_segment(req.name, field="文件夹名称")
+    _validate_visibility(req.visibility)
+    safe_name = validate_display_name(req.name, field="文件夹名称", max_length=255)
 
     if not req.parent_id:
         parent = ensure_root_folder(
@@ -119,10 +122,10 @@ def create_folder(session: Session, user: CurrentUser, req: FolderCreateRequest)
             visibility=req.visibility,
             team_id=req.team_id,
         )
+        parent_ns = check_folder_access(session, user, parent, write=True)
     else:
         parent = get_folder_or_404(session, req.parent_id)
-        check_folder_access(session, user, parent, write=True)
-        parent_ns = resolve_folder_chain(session, parent)[1]
+        parent_ns = check_folder_access(session, user, parent, write=True)
         if parent_ns.visibility != req.visibility:
             raise HTTPException(status_code=400, detail="子目录可见性需与父目录一致")
         if req.visibility == "shared" and req.team_id and req.team_id != parent_ns.team_id:
@@ -140,7 +143,6 @@ def create_folder(session: Session, user: CurrentUser, req: FolderCreateRequest)
     if dup:
         raise HTTPException(status_code=409, detail="同级目录下已存在同名文件夹")
 
-    _, parent_ns = resolve_folder_chain(session, parent)
     now = datetime.now(timezone.utc)
     folder = StorageFolder(
         id=f"fld-{uuid.uuid4().hex[:16]}",
@@ -156,13 +158,18 @@ def create_folder(session: Session, user: CurrentUser, req: FolderCreateRequest)
         is_deleted=False,
     )
     session.add(folder)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="同级目录下已存在同名文件夹")
     return _folder_to_response(folder)
 
 
 def _collect_subtree_folder_ids(session: Session, root_id: str) -> list[str]:
     ids = [root_id]
     queue = [root_id]
+    visited = {root_id}
     while queue:
         parent_id = queue.pop(0)
         children = (
@@ -171,6 +178,9 @@ def _collect_subtree_folder_ids(session: Session, root_id: str) -> list[str]:
             .all()
         )
         for (child_id,) in children:
+            if child_id in visited:
+                continue
+            visited.add(child_id)
             ids.append(child_id)
             queue.append(child_id)
     return ids
@@ -187,50 +197,6 @@ def _is_descendant(session: Session, ancestor_id: str, candidate_id: str) -> boo
     return False
 
 
-def _relocate_files_in_folders(session: Session, user: CurrentUser, folder_ids: list[str]) -> None:
-    from src.storage.object_resolver import resolve_object_key
-
-    storage = get_minio_storage()
-    files = (
-        session.query(FileMetadata)
-        .filter(
-            FileMetadata.folder_id.in_(folder_ids),
-            FileMetadata.is_deleted.is_(False),
-            FileMetadata.status.in_(("active", "pending")),
-        )
-        .all()
-    )
-    for row in files:
-        folder = get_folder_or_404(session, row.folder_id)
-        new_key = _rebuild_object_key(session, folder, row.name, user)
-        if row.object_key != new_key:
-            if row.status == "active":
-                source_key = resolve_object_key(session, row, repair=True)
-                if source_key != new_key:
-                    if not storage.copy_object(source_key, new_key):
-                        raise HTTPException(status_code=500, detail=f"移动文件 {row.name} 失败")
-                    storage.delete_object(source_key)
-            row.object_key = new_key
-        row.updated_at = datetime.now(timezone.utc)
-
-
-def _purge_minio_prefixes(session: Session, folder_ids: list[str]) -> None:
-    """删除子树内各目录前缀下的残留对象（含 pending 上传孤儿）。"""
-    storage = get_minio_storage()
-    if not storage.is_ready():
-        return
-    seen_prefixes: set[str] = set()
-    for fid in folder_ids:
-        folder = session.query(StorageFolder).filter(StorageFolder.id == fid).first()
-        if not folder:
-            continue
-        prefix = build_object_prefix(session, folder)
-        if prefix in seen_prefixes:
-            continue
-        seen_prefixes.add(prefix)
-        storage.delete_objects_by_prefix(prefix)
-
-
 def delete_folder(session: Session, user: CurrentUser, folder_id: str) -> None:
     folder = get_folder_or_404(session, folder_id)
     if folder.parent_id is None:
@@ -238,7 +204,6 @@ def delete_folder(session: Session, user: CurrentUser, folder_id: str) -> None:
     check_folder_access(session, user, folder, write=True)
 
     folder_ids = _collect_subtree_folder_ids(session, folder_id)
-    storage = get_minio_storage()
     files = (
         session.query(FileMetadata)
         .filter(
@@ -248,9 +213,10 @@ def delete_folder(session: Session, user: CurrentUser, folder_id: str) -> None:
         .all()
     )
     now = datetime.now(timezone.utc)
+    keys_to_delete: list[str] = []
     for row in files:
-        if row.status == "active":
-            storage.delete_object(row.object_key)
+        if row.object_key:
+            keys_to_delete.append(row.object_key)
         row.is_deleted = True
         row.updated_at = now
 
@@ -259,16 +225,22 @@ def delete_folder(session: Session, user: CurrentUser, folder_id: str) -> None:
         fld.is_deleted = True
         fld.updated_at = now
 
-    _purge_minio_prefixes(session, folder_ids)
+    session.flush()
+    # 先确保 DB 事务提交成功后再删除 MinIO 物理对象，避免 DB 回滚但对象已丢
+    schedule_minio_delete_after_commit(session, keys_to_delete)
 
 
 def rename_folder(session: Session, user: CurrentUser, folder_id: str, new_name: str) -> FolderResponse:
+    """逻辑目录重命名：纯 DB 原子操作，不搬迁 MinIO 物理对象。"""
     folder = get_folder_or_404(session, folder_id)
     if folder.parent_id is None:
         raise HTTPException(status_code=400, detail="不能重命名根目录")
     check_folder_access(session, user, folder, write=True)
 
-    name = sanitize_name_segment(new_name, field="文件夹名称")
+    name = validate_display_name(new_name, field="文件夹名称", max_length=255)
+    if folder.name == name:
+        return _folder_to_response(folder)
+
     dup = (
         session.query(StorageFolder)
         .filter(
@@ -284,13 +256,16 @@ def rename_folder(session: Session, user: CurrentUser, folder_id: str, new_name:
 
     folder.name = name
     folder.updated_at = datetime.now(timezone.utc)
-    folder_ids = _collect_subtree_folder_ids(session, folder_id)
-    _relocate_files_in_folders(session, user, folder_ids)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="同级目录下已存在同名文件夹")
     return _folder_to_response(folder)
 
 
 def move_folder(session: Session, user: CurrentUser, folder_id: str, target_folder_id: str) -> FolderResponse:
+    """逻辑目录移动：纯 DB 原子操作，不搬迁 MinIO 物理对象。"""
     folder = get_folder_or_404(session, folder_id)
     if folder.parent_id is None:
         raise HTTPException(status_code=400, detail="不能移动根目录")
@@ -300,13 +275,17 @@ def move_folder(session: Session, user: CurrentUser, folder_id: str, target_fold
     if _is_descendant(session, folder.id, target.id):
         raise HTTPException(status_code=400, detail="不能移动到子目录")
 
-    check_folder_access(session, user, folder, write=True)
+    folder_ns = check_folder_access(session, user, folder, write=True)
     target_ns = check_folder_access(session, user, target, write=True)
-    folder_ns = resolve_folder_chain(session, folder)[1]
     if folder_ns.visibility != target_ns.visibility:
         raise HTTPException(status_code=400, detail="只能在相同空间内移动")
     if folder_ns.visibility == "shared" and folder_ns.team_id != target_ns.team_id:
         raise HTTPException(status_code=400, detail="团队目录不一致")
+    if folder_ns.visibility == "private" and folder_ns.owner_id != target_ns.owner_id:
+        raise HTTPException(status_code=400, detail="个人空间归属不一致")
+
+    if folder.parent_id == target.id:
+        return _folder_to_response(folder)
 
     dup = (
         session.query(StorageFolder)
@@ -323,9 +302,11 @@ def move_folder(session: Session, user: CurrentUser, folder_id: str, target_fold
 
     folder.parent_id = target.id
     folder.updated_at = datetime.now(timezone.utc)
-    folder_ids = _collect_subtree_folder_ids(session, folder_id)
-    _relocate_files_in_folders(session, user, folder_ids)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="目标目录下已存在同名文件夹")
     return _folder_to_response(folder)
 
 
@@ -336,23 +317,42 @@ def list_children(
     folder_id: str | None,
     visibility: str,
     team_id: str | None,
-) -> tuple[StorageFolder | None, list[StorageFolder]]:
+    q: str | None = None,
+    scope: str = "folder",
+    sort_by: str = "name",
+    sort_order: str = "asc",
+) -> tuple[StorageFolder, list[StorageFolder]]:
+    _validate_visibility(visibility)
     if folder_id:
         current = get_folder_or_404(session, folder_id)
-        check_folder_access(session, user, current, write=False)
+        ns = check_folder_access(session, user, current, write=False)
     else:
         current = ensure_root_folder(session, user=user, visibility=visibility, team_id=team_id)
+        ns = check_folder_access(session, user, current, write=False)
 
-    children = (
-        session.query(StorageFolder)
-        .filter(
-            StorageFolder.parent_id == current.id,
-            StorageFolder.is_deleted.is_(False),
-        )
-        .order_by(StorageFolder.name.asc())
-        .all()
-    )
-    return current, children
+    keyword = (q or "").strip()
+    query = session.query(StorageFolder).filter(StorageFolder.is_deleted.is_(False))
+    if keyword and scope == "all":
+        query = query.filter(StorageFolder.parent_id.isnot(None))
+        if ns.visibility == "private":
+            query = query.filter(
+                StorageFolder.visibility == "private",
+                StorageFolder.owner_id == ns.owner_id,
+            )
+        else:
+            query = query.filter(
+                StorageFolder.visibility == "shared",
+                StorageFolder.team_id == ns.team_id,
+            )
+    else:
+        query = query.filter(StorageFolder.parent_id == current.id)
+
+    if keyword:
+        query = query.filter(StorageFolder.name.ilike(f"%{keyword}%"))
+
+    order_col = StorageFolder.updated_at if sort_by == "updated_at" else StorageFolder.name
+    query = query.order_by(order_col.desc() if sort_order == "desc" else order_col.asc())
+    return current, query.all()
 
 
 def build_breadcrumb(session: Session, folder: StorageFolder | None) -> list[FolderResponse]:

@@ -137,6 +137,11 @@ def is_trusted_bff_request(
     return hmac.compare_digest(sig, expected)
 
 
+def is_local_health_probe(path: str, client_host: str | None) -> bool:
+    """容器/宿主机本机环回对 /health 的就绪与存活探测无需经由 BFF 签名转发。"""
+    return path == "/health" and (client_host or "").strip() in {"127.0.0.1", "::1"}
+
+
 def is_bff_bypass_path(path: str) -> bool:
     """在启用 BFF 校验时，是否允许该路径直连 FastAPI。"""
     if not allow_direct_itsm_access():
